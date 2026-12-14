@@ -20,13 +20,15 @@ send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "
 setTimeout(() => send({ jsonrpc: "2.0", method: "notifications/initialized" }), 300);
 setTimeout(() => send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }), 500);
 setTimeout(() => send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_sessions", arguments: {} } }), 800);
+setTimeout(() => send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_ports", arguments: {} } }), 1100);
 
 setTimeout(() => {
   for (const m of seen) {
     if (m.id === 1) console.log("initialize:", m.result?.serverInfo?.name, m.result?.protocolVersion);
     if (m.id === 2) console.log("tools:", (m.result?.tools ?? []).map((t) => t.name).join(", "));
     if (m.id === 3) console.log("list_sessions:", (m.result?.content?.[0]?.text ?? "").slice(0, 200).replace(/\s+/g, " "));
+    if (m.id === 4) console.log("list_ports:", (m.result?.content?.[0]?.text ?? "").slice(0, 300).replace(/\s+/g, " "));
   }
   p.kill();
   process.exit(0);
-}, 2500);
+}, 3000);

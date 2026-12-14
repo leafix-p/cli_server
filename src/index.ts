@@ -102,6 +102,50 @@ program
   });
 
 program
+  .command("ports")
+  .description("列出本机串口及占用它们的会话")
+  .option("--json", "输出 JSON")
+  .option("--url <url>", "服务地址")
+  .action(async (opts) => {
+    const cfg = loadConfig();
+    const client = makeClient(cfg, { url: opts.url });
+    const { ports } = await client.listPorts();
+    if (opts.json) return console.log(JSON.stringify(ports, null, 2));
+    if (ports.length === 0) return console.log("(没有检测到串口)");
+    for (const p of ports) {
+      const mark = p.busy ? "●" : "○";
+      const held = p.busy ? `  [会话 ${p.sessionId}]` : "";
+      console.log(`${mark} ${String(p.path).padEnd(10)} ${p.label}${held}`);
+    }
+  });
+
+program
+  .command("open")
+  .description("打开串口并接入终端：open COM11 -b 115200")
+  .argument("<port>", "串口名，如 COM11 或 /dev/ttyUSB0")
+  .option("-b, --baud <n>", "波特率", "115200")
+  .option("--name <name>", "会话别名")
+  .option("--no-attach", "只创建会话，不进入终端")
+  .option("--url <url>", "服务地址")
+  .action(async (port: string, opts) => {
+    const cfg = loadConfig();
+    const client = makeClient(cfg, { url: opts.url });
+    const session = await client.createSession(
+      { kind: "serial", path: port, baudRate: Number(opts.baud), name: opts.name },
+      { reuse: true },
+    );
+    console.log(`会话 ${session.id} 已打开 ${port} @ ${opts.baud}`);
+    if (opts.attach === false) return;
+    const code = await attach({
+      wsUrl: client.wsUrl(session.id),
+      onQuit: () => {
+        makeClient(cfg, { url: opts.url }).deleteSession(session.id).catch(() => undefined);
+      },
+    });
+    process.exit(code);
+  });
+
+program
   .command("rm")
   .argument("<id>")
   .option("--url <url>")

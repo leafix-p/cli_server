@@ -12,6 +12,8 @@ import { registerSessionRoutes } from "./routes/sessions";
 import { registerReadRoutes } from "./routes/read";
 import { registerWriteRoutes } from "./routes/write";
 import { registerLogRoutes } from "./routes/log";
+import { registerPortRoutes } from "./routes/ports";
+import type { PortLister } from "../core/ports";
 import { LockManager } from "../core/locks";
 import { registerWs } from "./ws";
 
@@ -19,6 +21,8 @@ export interface AppDeps {
   registry?: SessionRegistry;
   config?: Partial<AppConfig>;
   sessions?: SessionService;
+  /** 串口枚举器，测试可注入假实现 */
+  portLister?: PortLister;
 }
 
 export function ensureRegistry(config: AppConfig): SessionRegistry {
@@ -57,6 +61,7 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
     async (api) => {
       api.get("/health", async () => ({ ok: true, app: "ttyhub", sessions: registry.list().length }));
       registerSessionRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config });
+      registerPortRoutes(api as unknown as FastifyInstance, { auth, registry, lister: deps.portLister });
       registerReadRoutes(api as unknown as FastifyInstance, { auth, registry, config });
       registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks });
       registerLogRoutes(api as unknown as FastifyInstance, { auth, config });

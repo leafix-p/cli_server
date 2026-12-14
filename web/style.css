@@ -3,19 +3,31 @@ body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: #111; color:
 header { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #333; }
 .muted { color: #888; }
 .err { color: #f66; min-height: 18px; }
+.hint { color: #888; font-size: 12px; min-height: 16px; margin-top: 6px; }
 #loginBox { padding: 24px; max-width: 420px; }
 input { padding: 8px; background: #1c1c1c; color: #eee; border: 1px solid #444; border-radius: 4px; width: 100%; }
 select { padding: 7px; background: #1c1c1c; color: #eee; border: 1px solid #444; border-radius: 4px; }
 button { padding: 8px 12px; background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 4px; cursor: pointer; }
 button:hover { background: #383838; }
+button.primary { background: #2d4a6a; border-color: #3c608a; }
+button.primary:hover { background: #365880; }
+button:disabled { opacity: .45; cursor: default; }
 #appBox { flex: 1; display: flex; min-height: 0; }
-aside { width: 260px; border-right: 1px solid #333; padding: 8px; overflow: auto; }
-aside ul { list-style: none; padding: 0; margin: 8px 0; }
-aside li { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+aside { width: 300px; border-right: 1px solid #333; padding: 8px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+aside ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; }
+aside li { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+aside li > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 aside li:hover { background: #222; }
 aside li.active { background: #2d3a4a; }
+aside li .close { padding: 0 6px; line-height: 18px; font-size: 14px; background: transparent; border-color: transparent; color: #888; }
+aside li .close:hover { background: #4a2a2a; color: #f88; border-color: #663c3c; }
+.panel { display: flex; flex-direction: column; gap: 6px; }
+.panel-title { font-size: 12px; color: #888; letter-spacing: .04em; }
+.panel select { min-width: 0; flex: 1; }
+.panel .row input { flex: 1; min-width: 0; width: auto; }
 main { flex: 1; min-width: 0; position: relative; }
 .tab { position: absolute; inset: 0; display: none; padding: 4px; }
 .tab.active { display: block; }
 .xterm { height: 100%; }
 .row { display: flex; gap: 6px; }
+.row select { flex: 1; min-width: 0; }

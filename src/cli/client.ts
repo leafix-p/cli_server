@@ -42,8 +42,12 @@ export class ApiClient {
     return this.call("GET", "/sessions");
   }
 
-  createSession(body: Record<string, unknown>): Promise<any> {
-    return this.call("POST", "/sessions", body);
+  listPorts(): Promise<{ ports: any[] }> {
+    return this.call("GET", "/ports");
+  }
+
+  createSession(body: Record<string, unknown>, opts: { reuse?: boolean } = {}): Promise<any> {
+    return this.call("POST", `/sessions${opts.reuse ? "?reuse=true" : ""}`, body);
   }
 
   deleteSession(id: string): Promise<any> {

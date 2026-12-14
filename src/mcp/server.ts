@@ -24,7 +24,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "create_session",
     description:
-      "创建串口或终端会话。串口：{kind:serial, path:COM11, baudRate:115200}；终端：{kind:shell, shell:powershell|pwsh|cmd|bash|wsl}",
+      "创建串口或终端会话。串口：{kind:serial, path:COM11, baudRate:115200}；终端：{kind:shell, shell:powershell|pwsh|cmd|bash|wsl}。串口名可用 list_ports 查；reuse:true 时复用已打开的同一串口会话",
     inputSchema: {
       type: "object",
       required: ["kind"],
@@ -33,6 +33,7 @@ export const TOOLS: ToolDef[] = [
         path: { type: "string" },
         baudRate: { type: "number" },
         name: { type: "string" },
+        reuse: { type: "boolean", description: "同一设备已有会话时直接复用而不是报 409" },
         cwd: { type: "string" },
         shell: {
           type: "string",
@@ -43,6 +44,11 @@ export const TOOLS: ToolDef[] = [
         rows: { type: "number" },
       },
     },
+  },
+  {
+    name: "list_ports",
+    description: "列出本机串口（path、label、是否已被会话占用），打开串口前先调用它拿端口名",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "list_sessions",
@@ -110,8 +116,10 @@ export async function callTool(
         for (const k of ["path", "baudRate", "name", "cwd", "shell", "args", "cols", "rows"]) {
           if (args[k] !== undefined) body[k] = args[k];
         }
-        return { content: text(await client.createSession(body)) };
+        return { content: text(await client.createSession(body, { reuse: args.reuse === true })) };
       }
+      case "list_ports":
+        return { content: text(await client.listPorts()) };
       case "list_sessions":
         return { content: text(await client.listSessions()) };
       case "read_session": {

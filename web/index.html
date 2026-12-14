@@ -23,11 +23,31 @@
 
   <section id="appBox" hidden>
     <aside>
-      <div class="row">
-        <select id="shellSelect" title="选择终端"></select>
-        <button id="newShell">新建终端</button>
-        <button id="refresh">刷新</button>
+      <div class="panel">
+        <div class="panel-title">调试串口</div>
+        <input id="portPath" list="portOptions" placeholder="选择或输入端口名，如 COM11" autocomplete="off" spellcheck="false" />
+        <datalist id="portOptions"></datalist>
+        <div class="row">
+          <input id="baudRate" list="baudOptions" inputmode="numeric" placeholder="波特率，如 115200" autocomplete="off" spellcheck="false" title="可选预设，也可直接输入任意波特率" />
+          <datalist id="baudOptions"></datalist>
+          <button id="openPort" class="primary">打开端口</button>
+        </div>
+        <div id="portStatus" class="hint"></div>
       </div>
+
+      <div class="panel">
+        <div class="panel-title">本地终端</div>
+        <div class="row">
+          <select id="shellSelect" title="选择终端"></select>
+          <button id="newShell">新建终端</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="refresh">刷新会话</button>
+        <button id="refreshPorts">刷新端口</button>
+      </div>
+      <div id="sessionErr" class="err"></div>
       <ul id="sessionList"></ul>
     </aside>
     <main id="tabs"></main>

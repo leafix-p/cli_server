@@ -90,18 +90,23 @@ kill <PID>
 
 打开 `http://<你的IP>:8848`，粘贴 token 登录：
 
-- 左侧「新建 shell」建一个本地 PTY 会话，或点已有会话打开标签
+- 左侧「调试串口」选端口（列表自动枚举，也可直接输入 `COM11`）和波特率（预设 9600~1500000，也可直接输入任意值），点「打开端口」就得到一个串口终端
+- 「本地终端」新建 PTY 会话（powershell / pwsh / cmd / bash / wsl）
+- 点已有会话打开标签，会话行右侧 `×` 关闭并释放设备
 - 多标签同时看多个会话
 - 用 `viewer` token 登录就是只读模式（输入被服务端丢弃）
 
 ### 方式二：本地终端 attach
 
 ```bash
-node dist/index.js create serial COM11 -b 115200 --name board
+node dist/index.js ports                       # 先看有哪些口、哪些已被占用
+node dist/index.js open COM11 -b 115200        # 打开串口并直接进入终端
 node dist/index.js ls
 node dist/index.js attach <id>
 ```
 
+- `open` 等价于 `create serial` + `attach`：同一端口已有会话时直接接上已有的，不会报 409
+- `open COM11 -b 115200 --no-attach` 只建会话不占终端
 - `Ctrl-A d` 脱离（会话保留，AI 仍可继续用）
 - `Ctrl-A q` 关闭会话（释放设备）
 
@@ -137,6 +142,8 @@ node dist/index.js create shell --shell cmd --cwd <工作目录>
 | `create serial COM11 -b 115200 [--name x]` | 创建串口会话 |
 | `create shell [--shell 预设] [-a 参数] [--cwd 目录]` | 创建终端会话 |
 | `shells` | 列出本机可用终端与解析到的路径 |
+| `ports [--json]` | 列出本机串口（含占用会话） |
+| `open <port> [-b 115200] [--name x] [--no-attach]` | 打开串口并接入终端 |
 | `ls [--json]` | 列出会话（含 `next`，可作为 AI 初始游标） |
 | `read <id> [--follow] [--cursor N]` | 增量读取输出 |
 | `send <id> "命令" [--raw] [--wait-prompt]` | 写入并等待结果 |
@@ -157,7 +164,8 @@ node dist/index.js create shell --shell cmd --cwd <工作目录>
 
 | 工具 | 作用 |
 | --- | --- |
-| `mcp__ttyhub__create_session` | `{kind:"serial", path:"COM11", baudRate:115200}` 或 `{kind:"shell", shell:"powershell"}` |
+| `mcp__ttyhub__create_session` | `{kind:"serial", path:"COM11", baudRate:115200, reuse:true}` 或 `{kind:"shell", shell:"powershell"}` |
+| `mcp__ttyhub__list_ports` | 列出本机串口及占用状态，打开串口前先查端口名 |
 | `mcp__ttyhub__list_sessions` | 列出会话，拿 `next` 当初始 cursor |
 | `mcp__ttyhub__read_session` | 增量读：`{id, cursor, silence/pattern, timeout}` |
 | `mcp__ttyhub__write_session` | 写 + 等结果：`{id, data, waitPrompt:true}` |
@@ -192,6 +200,9 @@ BASE=http://127.0.0.1:8848/api/v1
 # 建串口会话
 curl -s -X POST $BASE/sessions -H "authorization: Bearer $TOKEN" \
   -d '{"kind":"serial","path":"COM11","baudRate":115200}'
+
+# 先看本机有哪些串口（busy/sessionId 表示已被会话占用）
+curl -s $BASE/ports -H "authorization: Bearer $TOKEN"
 
 # 读增量（cursor 用上次返回的 cursor）
 curl -s -X POST $BASE/sessions/<id>/read -H "authorization: Bearer $TOKEN" \
@@ -248,6 +259,7 @@ Base：`/api/v1`。CLI/MCP 用 `Authorization: Bearer <token>`；浏览器用 Ht
 | GET | `/health` | 健康检查（匿名） |
 | POST | `/login` | token 换 cookie + csrf（匿名） |
 | GET | `/shells` | 可用终端列表（名称、路径、是否可用） |
+| GET | `/ports` | 本机串口列表（`path`/`label`/`busy`/`sessionId`） |
 | GET | `/sessions` | 会话列表（含 `head`/`next`） |
 | POST | `/sessions[?reuse=true]` | 创建；`reuse` 复用同设备会话 |
 | GET | `/sessions/:id` | 详情 |
@@ -314,6 +326,7 @@ node-pty 的 ConPTY 辅助进程在非交互会话中会崩溃并打印堆栈。
 | ring 容量 | 115200 下 8 MB ≈ 12 分钟，超出后早期数据被淘汰（journal 仍保留） |
 | MCP `create_session` | 未暴露 `encoding`，GBK 设备需用 HTTP 创建 |
 | `bash` 预设 | Windows 上解析到 `System32\bash.exe`（WSL），Git Bash 仅在存在时优先 |
+| 网页串口面板 | 固定 8N1、无流控；需要 `dataBits`/`parity`/`rtscts` 时用 HTTP 或 `create serial` |
 | ConPTY 辅助进程 | 会打印 `AttachConsole failed`，不影响主功能 |
 
 ## 开发
@@ -321,7 +334,7 @@ node-pty 的 ConPTY 辅助进程在非交互会话中会崩溃并打印堆栈。
 > 本机专属路径（项目目录、DSH profile、串口名）不写进本文件，记录在已被 gitignore 的 `.ttyhub-local.md` 里。
 
 ```bash
-npm test           # vitest，79 个用例
+npm test           # vitest，82 个用例
 npm run typecheck  # tsc --noEmit
 npm run build      # CLI + Web UI
 ```
@@ -334,11 +347,11 @@ npm run build      # CLI + Web UI
 
 ```
 src/
-  core/       ring / decoder / session / registry / locks / journal / prompt
+  core/       ring / decoder / session / registry / locks / journal / prompt / ports
   adapters/   serial（serialport）/ shell（node-pty）
   server/     fastify 路由、鉴权、WebSocket
   cli/        attach、HTTP 客户端
   mcp/        MCP stdio server
 web/          xterm.js 前端（vite 构建到 public/）
-test/         79 个 vitest 用例
+test/         82 个 vitest 用例
 ```
