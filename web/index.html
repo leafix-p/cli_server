@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TTYHub</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <strong>TTYHub</strong>
+    <span id="status" class="muted">未登录</span>
+    <button id="logout" hidden>退出</button>
+  </header>
+
+  <section id="loginBox">
+    <h2>输入 token 登录</h2>
+    <p class="muted">operator 可读写删；agent 可读写；viewer 只读。</p>
+    <input id="tokenInput" type="password" placeholder="粘贴 token" autocomplete="off" />
+    <button id="loginBtn">登录</button>
+    <div id="loginErr" class="err"></div>
+  </section>
+
+  <section id="appBox" hidden>
+    <aside>
+      <div class="row">
+        <select id="shellSelect" title="选择终端"></select>
+        <button id="newShell">新建终端</button>
+        <button id="refresh">刷新</button>
+      </div>
+      <ul id="sessionList"></ul>
+    </aside>
+    <main id="tabs"></main>
+  </section>
+
+  <script type="module" src="/main.ts"></script>
+</body>
+</html>

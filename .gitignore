@@ -1,0 +1,7 @@
+node_modules/
+dist/
+public/
+*.log
+.ttyhub/
+.DS_Store
+.ttyhub-local.md
