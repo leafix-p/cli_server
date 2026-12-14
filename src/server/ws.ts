@@ -34,7 +34,9 @@ export function resolveWsIdentity(req: FastifyRequest, auth: Auth): { role: Role
 
 function snapshot(session: Session, maxBytes = 8192): string {
   const page = session.read0(Math.max(0, session.head - 1), maxBytes, { split: false });
-  const buf = Buffer.concat(page.chunks.map((c) => Buffer.from(c.data)));
+  // 只回放设备/进程输出；sys 事件是给 AI 和日志看的，混进终端会变成一行 JSON 噪音
+  const out = page.chunks.filter((c) => c.dir === "out");
+  const buf = Buffer.concat(out.map((c) => Buffer.from(c.data)));
   return buf.subarray(Math.max(0, buf.length - maxBytes)).toString("base64");
 }
 
