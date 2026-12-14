@@ -321,7 +321,7 @@ node-pty 的 ConPTY 辅助进程在非交互会话中会崩溃并打印堆栈。
 > 本机专属路径（项目目录、DSH profile、串口名）不写进本文件，记录在已被 gitignore 的 `.ttyhub-local.md` 里。
 
 ```bash
-npm test           # vitest，70 个用例
+npm test           # vitest，79 个用例
 npm run typecheck  # tsc --noEmit
 npm run build      # CLI + Web UI
 ```
@@ -340,5 +340,5 @@ src/
   cli/        attach、HTTP 客户端
   mcp/        MCP stdio server
 web/          xterm.js 前端（vite 构建到 public/）
-test/         70 个 vitest 用例
+test/         79 个 vitest 用例
 ```
