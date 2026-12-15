@@ -1,11 +1,11 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  TTYHub 一键启动脚本。
+  cli server 一键启动脚本。
 
 .DESCRIPTION
   自动挑一个空闲端口启动 broker，打印三个 token 和访问地址。
-  如果已经有 TTYHub 在跑，会先问你要不要停掉重开。
+  如果已经有 cli server 在跑，会先问你要不要停掉重开。
 
 .PARAMETER Port
   指定端口。启动时该端口必须空闲；配合 -Stop 使用时只停该端口上的实例。
@@ -225,7 +225,7 @@ function Get-RunningInstances {
     }
   } catch { }
 
-  # 2) 兜底：配置文件端口 / 默认端口是否已有 TTYHub 响应
+  # 2) 兜底：配置文件端口 / 默认端口是否已有 cli server 响应
   $candidates = @($script:ConfigPort, 8848) | Select-Object -Unique
   foreach ($port in $candidates) {
     if ($found | Where-Object { $_.Port -eq $port }) { continue }
@@ -279,7 +279,7 @@ function Remove-StateIfPid($pidList) {
 function Show-Access([int]$port, [string]$bindAddr, $tokens, [string]$logPath) {
   $lan = Get-LanIp
   Write-Host ''
-  Write-Host ('  TTYHub 运行中（端口 {0}）' -f $port) -ForegroundColor Green
+  Write-Host ('  cli server 运行中（端口 {0}）' -f $port) -ForegroundColor Green
   Write-Host ''
   Write-Host '  访问地址'
   Write-Host ('    本机    http://127.0.0.1:{0}' -f $port)
@@ -328,10 +328,10 @@ try { $interactive = -not [Console]::IsInputRedirected } catch { $interactive = 
 if ($Status) {
   $instances = @(Get-RunningInstances)
   if ($instances.Count -eq 0) {
-    Write-Host '当前没有 TTYHub 在运行' -ForegroundColor Yellow
+    Write-Host '当前没有 cli server 在运行' -ForegroundColor Yellow
     exit 0
   }
-  Write-Host '运行中的 TTYHub：' -ForegroundColor Green
+  Write-Host '运行中的 cli server：' -ForegroundColor Green
   foreach ($i in $instances) {
     $sess = if ($null -ne $i.Sessions) { "$($i.Sessions) 个会话" } else { '健康检查无响应' }
     Write-Host ('  PID {0,-7} 端口 {1,-6} {2}' -f $i.Pid, $i.Port, $sess)
@@ -345,7 +345,7 @@ if ($Stop) {
   $targets = @(Get-RunningInstances)
   if ($Port -gt 0) { $targets = @($targets | Where-Object { $_.Port -eq $Port }) }
   if ($targets.Count -eq 0) {
-    Write-Host '没有找到要停止的 TTYHub 实例' -ForegroundColor Yellow
+    Write-Host '没有找到要停止的 cli server 实例' -ForegroundColor Yellow
     exit 0
   }
   $stoppedPids = @()
@@ -375,7 +375,7 @@ if ($instances.Count -gt 0 -and -not $Force) {
   foreach ($i in $instances) { if ($null -ne $i.Sessions) { $total += $i.Sessions } }
 
   Write-Host ''
-  Write-Host '检测到 TTYHub 已经在运行：' -ForegroundColor Yellow
+  Write-Host '检测到 cli server 已经在运行：' -ForegroundColor Yellow
   foreach ($i in $instances) {
     $sess = if ($null -ne $i.Sessions) { "$($i.Sessions) 个会话" } else { '健康检查无响应' }
     Write-Host ('  PID {0,-7} 端口 {1,-6} {2}' -f $i.Pid, $i.Port, $sess)
@@ -458,7 +458,7 @@ if ($others.Count -gt 0 -and $chosen -ne $script:ConfigPort) {
 
 # 7) 启动
 Write-Host ''
-Write-Host ("启动 TTYHub：端口 {0}，监听 {1}" -f $chosen, $bindAddr) -ForegroundColor Cyan
+Write-Host ("启动 cli server：端口 {0}，监听 {1}" -f $chosen, $bindAddr) -ForegroundColor Cyan
 
 if ($Foreground) {
   Write-Host '  前台运行，Ctrl+C 停止' -ForegroundColor DarkGray

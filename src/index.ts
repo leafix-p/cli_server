@@ -31,7 +31,7 @@ program
       const res = await fetch(`http://127.0.0.1:${cfg.port}/api/v1/health`);
       const json = (await res.json()) as { app?: string };
       if (json?.app === "ttyhub") {
-        console.error(`已有 TTYHub 实例监听 ${cfg.port}，请先停止它或换端口`);
+        console.error(`已有 cli server 实例监听 ${cfg.port}，请先停止它或换端口`);
         process.exit(1);
       }
     } catch {
@@ -39,7 +39,7 @@ program
     }
     const app = buildApp({ config: cfg });
     await app.listen({ port: cfg.port, host: cfg.bind });
-    console.log(`TTYHub 已启动: http://${cfg.bind}:${cfg.port}`);
+    console.log(`cli server 已启动: http://${cfg.bind}:${cfg.port}`);
     console.log(`  operator token: ${cfg.tokens.operator}`);
     console.log(`  agent    token: ${cfg.tokens.agent}`);
     console.log(`  viewer   token: ${cfg.tokens.viewer}`);

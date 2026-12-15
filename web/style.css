@@ -1,5 +1,5 @@
 /* =========================================================================
-   TTYHub — 界面样式
+   cli server — 界面样式
    设计取向（Apple 式）：材质分层 + 单一强调色 + 尺寸相关字距 +
    按下即反馈 + 克制的深度（发丝边 + 阴影）。
    颜色全部走令牌，跟随系统浅色/深色；并为降低动效/透明度/对比度降级。
@@ -217,6 +217,7 @@ header {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: none;
 }
 
 .brand-mark {
@@ -232,6 +233,39 @@ header {
   font-weight: 630;
   letter-spacing: -0.005em;
   color: var(--text);
+  white-space: nowrap;
+}
+
+/* GitHub 仓库入口：与右侧图标按钮同尺寸同反馈，图标是实心标记 */
+header .github-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+header .github-link:hover {
+  background-color: var(--ghost-hover);
+  color: var(--text);
+}
+
+header .github-link:active {
+  background-color: var(--btn-active);
+}
+
+header .github-link svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
 }
 
 .spacer {
@@ -1679,6 +1713,35 @@ dialog.sheet.cwd-sheet {
 @media (max-width: 420px) {
   .baud-picker {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 窄屏页头：收紧间距，容纳「cli server」品牌、GitHub 图标与右侧操作 */
+@media (max-width: 400px) {
+  header {
+    gap: 8px;
+    padding: 0 10px 0 12px;
+  }
+}
+
+/* 超窄屏（≤350px）：进一步收紧间距，保证右侧图标按钮保持可点击尺寸 */
+@media (max-width: 350px) {
+  header {
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .brand {
+    gap: 6px;
+  }
+
+  #status {
+    padding: 0 7px 0 6px;
+    font-size: 11px;
+  }
+
+  #logout {
+    padding: 0 7px;
   }
 }
 
