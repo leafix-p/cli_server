@@ -1,8 +1,11 @@
 import { SerialPort } from "serialport";
+import { Readable } from "node:stream";
 import { Journal } from "../core/journal";
 import { SerialAdapter } from "../adapters/serial";
 import { ShellAdapter } from "../adapters/shell";
 import { resolveShell } from "../core/shells";
+import { AppError } from "../core/errors";
+import { deviceKeyOfPort } from "../core/ports";
 import type { AppConfig } from "../config";
 import type { Session } from "../core/session";
 import type { SessionRegistry } from "../core/registry";
@@ -16,16 +19,30 @@ export interface CreateRequest {
   deviceKey?: string;
 }
 
+/** 会话设置：改名只改元数据；改连接参数会重开串口 / 重启终端进程。 */
+export interface ReconfigureRequest {
+  name?: string;
+  path?: string;
+  baudRate?: number;
+  shell?: string;
+  cwd?: string;
+}
+
 export interface SessionService {
   create(input: CreateRequest): Promise<Session>;
   write(session: Session, bytes: Uint8Array, source: "human" | "agent"): Promise<void>;
   signal(session: Session, kind: string): Promise<void>;
   resize?(session: Session, cols: number, rows: number): void;
+  /** 重建连接：串口关闭后重新打开；shell 只记事件，不重启进程。 */
+  reconnect?(session: Session): Promise<void>;
+  reconfigure?(session: Session, patch: ReconfigureRequest): Promise<void>;
+  /** 导出完整日志（服务端 journal 的 out 数据流），没有 journal 时返回 null */
+  exportStream?(session: Session): Readable | null;
   close(session: Session): Promise<void>;
 }
 
 interface Attached {
-  adapter: { write(b: Uint8Array): Promise<void>; close(): Promise<void> } | null;
+  adapter: SerialAdapter | null;
   shell: ShellAdapter | null;
 }
 
@@ -51,54 +68,133 @@ export class DefaultSessionService implements SessionService {
     this.journals.set(session.id, journal);
     session.subscribe((chunk) => journal.append(chunk));
 
-    const hooks = {
-      onData: (b: Uint8Array) => session.appendOut(b, input.kind === "serial" ? "device" : "process"),
-      onSys: (event: string, detail?: unknown) => session.appendSys(event, detail),
-      onExit: () => session.setState("closed"),
-    };
     try {
       if (input.kind === "serial") {
-        const adapter = new SerialAdapter(
-          {
-            path: input.params.path as string | undefined,
-            match: input.params.match as { vendorId?: string; productId?: string } | undefined,
-            baudRate: (input.params.baudRate as number) ?? 115200,
-            dataBits: input.params.dataBits as 8 | undefined,
-            stopBits: input.params.stopBits as 1 | 2 | undefined,
-            parity: input.params.parity as "none" | undefined,
-            rtscts: input.params.rtscts as boolean | undefined,
-            encoding: this.config.defaults.encoding,
-          },
-          { onData: hooks.onData, onSys: hooks.onSys },
-          (opts) => new SerialPort(opts as ConstructorParameters<typeof SerialPort>[0]) as never,
-        );
+        const adapter = this.buildSerial(session, input.params);
         await adapter.open();
         this.attached.set(session.id, { adapter, shell: null });
-        session.setState("running");
       } else {
-        const spec = resolveShell(
-          input.params.shell as string | undefined,
-          this.config.shell.default,
-        );
-        const shell = new ShellAdapter(
-          {
-            shell: spec.command,
-            args: [...spec.args, ...((input.params.args as string[] | undefined) ?? [])],
-            cwd: input.params.cwd as string | undefined,
-            cols: (input.params.cols as number) ?? 120,
-            rows: (input.params.rows as number) ?? 30,
-          },
-          hooks,
-        );
+        const shell = this.buildShell(session, input.params);
         await shell.start();
         this.attached.set(session.id, { adapter: null, shell });
-        session.setState("running");
       }
+      session.setState("running");
     } catch (err) {
       this.registry.remove(session.id);
       throw err;
     }
     return session;
+  }
+
+  private buildSerial(session: Session, params: Record<string, unknown>): SerialAdapter {
+    return new SerialAdapter(
+      {
+        path: params.path as string | undefined,
+        match: params.match as { vendorId?: string; productId?: string } | undefined,
+        baudRate: (params.baudRate as number) ?? 115200,
+        dataBits: params.dataBits as 8 | undefined,
+        stopBits: params.stopBits as 1 | 2 | undefined,
+        parity: params.parity as "none" | undefined,
+        rtscts: params.rtscts as boolean | undefined,
+        encoding: this.config.defaults.encoding,
+      },
+      {
+        onData: (b: Uint8Array) => session.appendOut(b, "device"),
+        onSys: (event: string, detail?: unknown) => session.appendSys(event, detail),
+      },
+      (opts) => new SerialPort(opts as ConstructorParameters<typeof SerialPort>[0]) as never,
+    );
+  }
+
+  private buildShell(session: Session, params: Record<string, unknown>): ShellAdapter {
+    const spec = resolveShell(params.shell as string | undefined, this.config.shell.default);
+    return new ShellAdapter(
+      {
+        shell: spec.command,
+        args: [...spec.args, ...((params.args as string[] | undefined) ?? [])],
+        cwd: params.cwd as string | undefined,
+        cols: (params.cols as number) ?? 120,
+        rows: (params.rows as number) ?? 30,
+      },
+      {
+        onData: (b: Uint8Array) => session.appendOut(b, "process"),
+        onSys: (event: string, detail?: unknown) => session.appendSys(event, detail),
+        onExit: () => session.setState("closed"),
+      },
+    );
+  }
+
+  async reconfigure(session: Session, patch: ReconfigureRequest): Promise<void> {
+    const rec = this.attached.get(session.id);
+    if (!rec) throw new AppError("SESSION_NOT_FOUND", "session is not attached");
+
+    const next: Record<string, unknown> = { ...session.params };
+    const detail: Record<string, unknown> = {};
+    if (patch.name !== undefined) {
+      session.name = patch.name;
+      detail.name = patch.name;
+    }
+
+    if (session.kind === "serial") {
+      if (patch.path !== undefined) next.path = patch.path;
+      if (patch.baudRate !== undefined) next.baudRate = patch.baudRate;
+      const changed = patch.path !== undefined || patch.baudRate !== undefined;
+      if (changed) {
+        const path = next.path as string | undefined;
+        const baudRate = (next.baudRate as number | undefined) ?? 115200;
+        if (!path) throw new AppError("BAD_REQUEST", "serial session needs a path");
+        if (!Number.isSafeInteger(baudRate) || baudRate <= 0) {
+          throw new AppError("BAD_REQUEST", "baudRate must be a positive integer");
+        }
+        session.appendSys("reconfigure", { ...detail, path, baudRate });
+        // 换端口等于换设备：先确认新端口没被别的会话占着（旧映射稍后一起迁移）
+        const nextKey = deviceKeyOfPort(path);
+        const holder = this.registry.findByDevice(nextKey);
+        if (holder && holder.id !== session.id) {
+          throw new AppError("SESSION_EXISTS", `device ${nextKey} held by ${holder.id}`, { existingId: holder.id });
+        }
+        session.setState("reconnecting");
+        await rec.adapter?.close();
+        try {
+          rec.adapter = this.buildSerial(session, next);
+          await rec.adapter.open();
+          session.params = next;
+          this.registry.rebindDevice(session.id, nextKey);
+          session.setState("running");
+        } catch (err) {
+          // 新参数没连上：配置保持原样，并尝试按旧参数把原端口接回来
+          rec.adapter = this.buildSerial(session, session.params);
+          try {
+            await rec.adapter.open();
+            session.setState("running");
+          } catch {
+            session.setState("failed");
+          }
+          throw err;
+        }
+        return;
+      }
+    } else {
+      if (patch.shell !== undefined) next.shell = patch.shell;
+      if (patch.cwd !== undefined) next.cwd = patch.cwd;
+      const changed = patch.shell !== undefined || patch.cwd !== undefined;
+      if (changed) {
+        session.appendSys("reconfigure", { ...detail, shell: next.shell, cwd: next.cwd });
+        await rec.shell?.close();
+        try {
+          rec.shell = this.buildShell(session, next);
+          await rec.shell.start();
+          session.params = next;
+          session.setState("running");
+        } catch (err) {
+          session.setState("failed");
+          throw err;
+        }
+        return;
+      }
+    }
+
+    if (Object.keys(detail).length > 0) session.appendSys("reconfigure", detail);
   }
 
   async write(session: Session, bytes: Uint8Array, source: Source): Promise<void> {
@@ -118,6 +214,31 @@ export class DefaultSessionService implements SessionService {
 
   resize(session: Session, cols: number, rows: number): void {
     this.attached.get(session.id)?.shell?.resize(cols, rows);
+  }
+
+  exportStream(session: Session): Readable | null {
+    const journal = this.journals.get(session.id);
+    if (!journal) return null;
+    return Readable.from(journal.outText(), { encoding: "utf8" });
+  }
+
+  async reconnect(session: Session): Promise<void> {
+    const rec = this.attached.get(session.id);
+    if (!rec) throw new AppError("SESSION_NOT_FOUND", "session is not attached");
+    session.appendSys("reconnect", { by: "user" });
+    if (!rec.adapter) {
+      // 本地终端没有「连接」可重开：进程还在原地，客户端自己重订阅就够了
+      return;
+    }
+    session.setState("reconnecting");
+    try {
+      await rec.adapter.close();
+      await rec.adapter.open();
+      session.setState("running");
+    } catch (err) {
+      session.setState("failed");
+      throw err;
+    }
   }
 
   async close(session: Session): Promise<void> {

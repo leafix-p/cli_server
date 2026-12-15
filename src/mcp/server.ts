@@ -12,6 +12,8 @@ export interface McpOptions {
   url?: string;
   token?: string;
   ensureServer?: boolean;
+  /** 默认会话：read/write 等可以省略 id，直接作用于它 */
+  session?: string;
 }
 
 export interface ToolDef {
@@ -57,12 +59,11 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "read_session",
-    description: "增量读取会话输出；cursor 使用上次返回的 cursor",
+    description: "增量读取会话输出；cursor 使用上次返回的 cursor。省略 id 时用启动参数 --session 指定的默认会话",
     inputSchema: {
       type: "object",
-      required: ["id"],
       properties: {
-        id: { type: "string" },
+        id: { type: "string", description: "省略时用默认会话" },
         cursor: { type: ["number", "string"] },
         silence: { type: "number" },
         pattern: { type: "string" },
@@ -73,12 +74,12 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "write_session",
-    description: "向会话写入并可选等待输出；一次调用拿到命令结果",
+    description: "向会话写入并可选等待输出；一次调用拿到命令结果。省略 id 时用启动参数 --session 指定的默认会话",
     inputSchema: {
       type: "object",
-      required: ["id", "data"],
+      required: ["data"],
       properties: {
-        id: { type: "string" },
+        id: { type: "string", description: "省略时用默认会话" },
         data: { type: "string" },
         mode: { type: "string", enum: ["line", "raw"] },
         waitPrompt: { type: "boolean" },
@@ -89,17 +90,20 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "signal_session",
-    description: "发送 Ctrl-C 或 break",
+    description: "发送 Ctrl-C 或 break。省略 id 时用启动参数 --session 指定的默认会话",
     inputSchema: {
       type: "object",
-      required: ["id", "kind"],
-      properties: { id: { type: "string" }, kind: { type: "string", enum: ["int", "break"] } },
+      required: ["kind"],
+      properties: {
+        id: { type: "string", description: "省略时用默认会话" },
+        kind: { type: "string", enum: ["int", "break"] },
+      },
     },
   },
   {
     name: "close_session",
-    description: "关闭并销毁会话",
-    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+    description: "关闭并销毁会话。省略 id 时用启动参数 --session 指定的默认会话",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "省略时用默认会话" } } },
   },
 ];
 
@@ -107,8 +111,15 @@ export async function callTool(
   client: ApiClient,
   name: string,
   args: Record<string, unknown>,
+  defaultSession?: string,
 ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   const text = (v: unknown) => [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 2) }];
+  const requireId = (): string | { content: { type: "text"; text: string }[]; isError: true } => {
+    const id = (args.id as string | undefined) ?? defaultSession;
+    if (id) return id;
+    const msg = `missing id：当前 MCP 没有 --session 默认会话，请显式传 id（先 list_sessions 拿会话 id）`;
+    return { content: text(msg) as { type: "text"; text: string }[], isError: true };
+  };
   try {
     switch (name) {
       case "create_session": {
@@ -123,12 +134,14 @@ export async function callTool(
       case "list_sessions":
         return { content: text(await client.listSessions()) };
       case "read_session": {
+        const id = requireId();
+        if (typeof id !== "string") return id;
         const until: Record<string, unknown> = {};
         if (args.silence !== undefined) until.silence = args.silence;
         if (args.pattern !== undefined) until.pattern = args.pattern;
         return {
           content: text(
-            await client.read(args.id as string, {
+            await client.read(id, {
               cursor: args.cursor ?? 0,
               until: Object.keys(until).length ? until : { silence: 800 },
               timeout: args.timeout ?? 25000,
@@ -138,6 +151,8 @@ export async function callTool(
         };
       }
       case "write_session": {
+        const id = requireId();
+        if (typeof id !== "string") return id;
         const waitFor = args.pattern
           ? { pattern: args.pattern }
           : args.waitPrompt
@@ -145,7 +160,7 @@ export async function callTool(
             : undefined;
         return {
           content: text(
-            await client.write(args.id as string, {
+            await client.write(id, {
               data: args.data,
               mode: args.mode ?? "line",
               waitFor,
@@ -154,10 +169,16 @@ export async function callTool(
           ),
         };
       }
-      case "signal_session":
-        return { content: text(await client.signal(args.id as string, args.kind as string)) };
-      case "close_session":
-        return { content: text(await client.deleteSession(args.id as string)) };
+      case "signal_session": {
+        const id = requireId();
+        if (typeof id !== "string") return id;
+        return { content: text(await client.signal(id, args.kind as string)) };
+      }
+      case "close_session": {
+        const id = requireId();
+        if (typeof id !== "string") return id;
+        return { content: text(await client.deleteSession(id)) };
+      }
       default:
         return { content: text(`unknown tool: ${name}`), isError: true };
     }
@@ -199,7 +220,7 @@ export async function startMcpServer(opts: McpOptions): Promise<void> {
   const server = new Server({ name: "ttyhub", version: "0.1.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (req) =>
-    callTool(client, req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>),
+    callTool(client, req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, opts.session),
   );
   await server.connect(new StdioServerTransport());
 }

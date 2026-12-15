@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync } from "node:fs";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import type { Chunk } from "./types";
 
 const FLUSH_BYTES = 64 * 1024;
@@ -99,6 +100,24 @@ export class Journal {
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  /** 导出：按 seq 顺序流式吐出 out 方向的内容，不把整个文件读进内存 */
+  async *outText(): AsyncGenerator<string> {
+    await this.flush();
+    if (!existsSync(this.file)) return;
+    const reader = createInterface({ input: createReadStream(this.file), crlfDelay: Infinity });
+    for await (const line of reader) {
+      if (!line) continue;
+      let row: Row;
+      try {
+        row = JSON.parse(line) as Row;
+      } catch {
+        continue;
+      }
+      if (row.dir !== "out") continue;
+      yield Buffer.from(row.data, "base64").toString("utf8");
+    }
   }
 
   async close(): Promise<void> {

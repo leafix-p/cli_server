@@ -78,6 +78,14 @@ export class SessionRegistry {
     return id ? this.sessions.get(id) : undefined;
   }
 
+  /** 会话换了端口后同步占用映射：旧的解绑，新的绑上。 */
+  rebindDevice(id: string, deviceKey: string | undefined): void {
+    for (const [key, owner] of this.byDevice) {
+      if (owner === id) this.byDevice.delete(key);
+    }
+    if (deviceKey) this.byDevice.set(deviceKey, id);
+  }
+
   remove(id: string): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;

@@ -17,7 +17,7 @@ export interface SessionOptions {
 export class Session {
   readonly id: string;
   readonly kind: "serial" | "shell";
-  readonly name?: string;
+  name?: string;
   readonly createdBy: "operator" | "agent";
   readonly lineGuard = new LineGuard();
   params: Record<string, unknown>;

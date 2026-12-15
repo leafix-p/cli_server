@@ -278,10 +278,16 @@ program
   .description("以 MCP stdio 方式提供服务（需先 ttyhub serve）")
   .option("--url <url>")
   .option("--token <token>")
+  .option("--session <id>", "默认会话：read/write 等工具可以省略 id")
   .option("--ensure-server", "服务未启动时尝试拉起")
   .action(async (opts) => {
     const { startMcpServer } = await import("./mcp/server");
-    await startMcpServer({ url: opts.url, token: opts.token, ensureServer: opts.ensureServer });
+    await startMcpServer({
+      url: opts.url,
+      token: opts.token,
+      ensureServer: opts.ensureServer,
+      session: opts.session,
+    });
   });
 
 program.parseAsync().catch((err) => {
