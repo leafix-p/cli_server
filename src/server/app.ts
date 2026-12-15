@@ -13,6 +13,7 @@ import { registerReadRoutes } from "./routes/read";
 import { registerWriteRoutes } from "./routes/write";
 import { registerLogRoutes } from "./routes/log";
 import { registerPortRoutes } from "./routes/ports";
+import { registerFsRoutes } from "./routes/fs";
 import type { PortLister } from "../core/ports";
 import { LockManager } from "../core/locks";
 import { registerWs } from "./ws";
@@ -65,6 +66,7 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
       registerReadRoutes(api as unknown as FastifyInstance, { auth, registry, config });
       registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks });
       registerLogRoutes(api as unknown as FastifyInstance, { auth, config });
+      registerFsRoutes(api as unknown as FastifyInstance, { auth });
     },
     { prefix: "/api/v1" },
   );

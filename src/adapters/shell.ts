@@ -15,6 +15,16 @@ export interface ShellHooks {
   onExit(code: number): void;
 }
 
+/** 等待旧 PTY 真正退出的默认上限：超时后放弃等待并断开其回调，避免重启被挂起的进程拖死。 */
+export const SHELL_CLOSE_TIMEOUT_MS = 2000;
+
+export interface ShellAdapterDeps {
+  /** 测试可注入假的 spawn；默认走 node-pty */
+  spawn?: typeof pty.spawn;
+  /** 测试可缩短关闭等待上限 */
+  closeTimeoutMs?: number;
+}
+
 export function defaultShell(): string {
   if (process.platform === "win32") return process.env.ComSpec ?? "cmd.exe";
   return process.env.SHELL ?? "/bin/bash";
@@ -23,44 +33,90 @@ export function defaultShell(): string {
 export class ShellAdapter {
   private proc: pty.IPty | null = null;
   private closed = false;
+  private closing: Promise<void> | null = null;
+  private readonly exitWaiters: (() => void)[] = [];
 
   constructor(
     private readonly opts: ShellOptions,
     private readonly hooks: ShellHooks,
+    private readonly deps: ShellAdapterDeps = {},
   ) {}
 
   async start(): Promise<void> {
     const { shell, args, cwd, cols, rows, env } = this.opts;
-    this.proc = pty.spawn(shell ?? defaultShell(), args ?? [], {
+    const spawn = this.deps.spawn ?? pty.spawn;
+    const proc = spawn(shell ?? defaultShell(), args ?? [], {
       name: "xterm-256color",
       cols,
       rows,
       cwd: cwd ?? process.cwd(),
       env: { ...process.env, ...env } as Record<string, string>,
     });
-    this.proc.onData((d: string) => this.hooks.onData(Buffer.from(d, "utf8")));
-    this.proc.onExit(({ exitCode }) => {
-      this.hooks.onExit(exitCode);
-      this.hooks.onSys("exited", { exitCode });
-      this.proc = null;
+    this.proc = proc;
+    this.closed = false;
+    this.closing = null;
+    // 回调只认当前这一次 start 的 proc：旧 PTY 迟到的 data/exit 既不能写进新会话，也不能改新会话状态。
+    proc.onData((d: string) => {
+      if (this.proc !== proc) return;
+      this.hooks.onData(Buffer.from(d, "utf8"));
     });
-    this.hooks.onSys("started", { shell: shell ?? defaultShell(), pid: this.proc.pid });
+    proc.onExit(({ exitCode }) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      try {
+        this.hooks.onExit(exitCode);
+        this.hooks.onSys("exited", { exitCode });
+      } finally {
+        for (const notify of this.exitWaiters.splice(0)) notify();
+      }
+    });
+    this.hooks.onSys("started", { shell: shell ?? defaultShell(), pid: proc.pid });
   }
 
   async write(bytes: Uint8Array): Promise<void> {
-    if (!this.proc) return;
+    if (!this.proc || this.closed) return;
     this.proc.write(Buffer.from(bytes).toString("utf8"));
   }
 
   resize(cols: number, rows: number): void {
+    if (this.closed) return;
     this.proc?.resize(cols, rows);
   }
 
-  async close(): Promise<void> {
+  /**
+   * 终止当前 PTY 并等待它真正退出（onExit 触发）后再返回；超过 closeTimeoutMs 仍未退出则放弃等待。
+   * 无论正常退出还是超时，close() 返回后旧 proc 的任何迟到回调都会被忽略；重复调用共享同一次关闭。
+   */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     const proc = this.proc;
-    this.proc = null;
-    if (proc) proc.kill();
+    if (!proc) {
+      this.closing = Promise.resolve();
+      return this.closing;
+    }
+    this.closing = this.closeAndWait(proc);
+    return this.closing;
+  }
+
+  private async closeAndWait(proc: pty.IPty): Promise<void> {
+    const exited = new Promise<void>((resolve) => {
+      this.exitWaiters.push(resolve);
+    });
+    try {
+      proc.kill();
+    } catch {
+      /* 进程可能已在退出途中：继续等 onExit，或由下面的超时兜底 */
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.deps.closeTimeoutMs ?? SHELL_CLOSE_TIMEOUT_MS);
+    });
+    await Promise.race([exited, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    // 超时情形下旧 PTY 之后仍可能触发 onExit/data：这里先摘掉引用，让上面的 proc 身份校验拦掉。
+    if (this.proc === proc) this.proc = null;
+    for (const notify of this.exitWaiters.splice(0)) notify();
   }
 
   get isClosed(): boolean {

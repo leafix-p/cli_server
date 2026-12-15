@@ -106,16 +106,25 @@
             <span class="field-label">端口</span>
             <button type="button" id="sheetPortRefresh" class="ghost small" title="重新检测当前连接的串口设备">重新检测</button>
           </div>
-          <div id="sheetPortList" class="port-list" role="group" aria-label="已连接的串口设备"></div>
-          <input id="sheetPort" list="portOptions" placeholder="COM11 或 /dev/ttyUSB0" autocomplete="off" spellcheck="false" />
-          <datalist id="portOptions"></datalist>
-          <div id="sheetPortHint" class="hint"></div>
+          <select id="sheetPortSelect" class="port-select" aria-label="检测到的串口设备" hidden></select>
+          <button type="button" id="sheetPortSingle" class="port-single" aria-pressed="false" hidden></button>
+          <input id="sheetPort" type="text" placeholder="COM11 或 /dev/ttyUSB0" autocomplete="off" spellcheck="false" aria-label="手动输入端口设备节点" aria-describedby="sheetPortHint" />
+          <div id="sheetPortHint" class="hint" aria-live="polite"></div>
         </div>
-        <label class="field">
+        <div class="field">
           <span class="field-label">波特率</span>
-          <input id="sheetBaud" list="baudOptions" inputmode="numeric" placeholder="115200" autocomplete="off" spellcheck="false" />
-          <datalist id="baudOptions"></datalist>
-        </label>
+          <div class="baud-picker">
+            <label class="baud-part">
+              <span class="sub-label">常用预设</span>
+              <select id="sheetBaudPreset" aria-label="常用波特率预设"></select>
+            </label>
+            <label class="baud-part">
+              <span class="sub-label">自定义</span>
+              <input id="sheetBaud" type="text" inputmode="numeric" placeholder="如 250000" autocomplete="off" spellcheck="false" aria-label="自定义波特率数值" aria-describedby="sheetBaudHint" />
+            </label>
+          </div>
+          <div id="sheetBaudHint" class="hint">点选预设立即更新；也可输入任意正整数波特率</div>
+        </div>
       </div>
 
       <div id="shellFields" hidden>
@@ -123,10 +132,17 @@
           <span class="field-label">终端</span>
           <select id="sheetShell"></select>
         </label>
-        <label class="field">
-          <span class="field-label">工作目录（可选）</span>
-          <input id="sheetCwd" type="text" placeholder="默认为服务进程的当前目录" autocomplete="off" spellcheck="false" />
-        </label>
+        <div class="field">
+          <label class="field-label" for="sheetCwd">工作目录（可选）</label>
+          <div class="cwd-field">
+            <input id="sheetCwd" type="text" placeholder="默认为服务进程的当前目录" autocomplete="off" spellcheck="false" />
+            <button type="button" id="sheetCwdBrowse" class="cwd-browse" title="选择工作目录" aria-label="选择工作目录" aria-haspopup="dialog" aria-controls="cwdPickerDialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1c.7 0 1.36.28 1.85.78L12.2 6.5H18A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17Z" />
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
 
       <p id="sheetNote" class="sheet-note" hidden></p>
@@ -137,6 +153,48 @@
         <button type="submit" id="sheetSubmit" class="primary">创建</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- 工作目录路径选择器：叠在添加/编辑会话弹窗之上，只选目录，不改动原表单直到确认 -->
+  <dialog id="cwdPickerDialog" class="sheet cwd-sheet" aria-labelledby="cwdPickerTitle">
+    <div class="sheet-form cwd-picker">
+      <div class="sheet-head">
+        <h2 id="cwdPickerTitle">选择工作目录</h2>
+        <p class="sheet-sub">浏览本机文件夹；确认后只填入工作目录，不会立即创建或修改会话</p>
+      </div>
+
+      <div class="cwd-current">
+        <svg class="cwd-current-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1c.7 0 1.36.28 1.85.78L12.2 6.5H18A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17Z" />
+        </svg>
+        <code id="cwdPickerPath" class="cwd-path" aria-live="polite">—</code>
+      </div>
+
+      <div id="cwdPickerRoots" class="cwd-roots" role="group" aria-label="根目录快捷入口" hidden></div>
+
+      <div class="cwd-toolbar">
+        <button type="button" id="cwdPickerUp" class="ghost small cwd-up" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+          上一级
+        </button>
+        <span id="cwdPickerStatus" class="hint cwd-status" role="status" aria-live="polite"></span>
+      </div>
+
+      <div id="cwdPickerError" class="cwd-error" role="alert" hidden>
+        <span id="cwdPickerErrorText" class="cwd-error-text"></span>
+        <div class="cwd-error-actions">
+          <button type="button" id="cwdPickerRetry" class="ghost small">重试</button>
+          <button type="button" id="cwdPickerDefault" class="ghost small">回到默认目录</button>
+        </div>
+      </div>
+
+      <div id="cwdPickerList" class="cwd-list" role="group" aria-label="子目录" aria-busy="false" hidden></div>
+
+      <div class="sheet-foot cwd-foot">
+        <button type="button" id="cwdPickerCancel" class="ghost">取消</button>
+        <button type="button" id="cwdPickerConfirm" class="primary cwd-confirm" disabled>选择当前文件夹</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="mcpDialog" class="sheet" aria-labelledby="mcpTitle">
@@ -174,6 +232,13 @@
       </div>
     </div>
   </dialog>
+
+  <!-- 终端选区浮动菜单：挂在 body 顶层并 fixed 定位，不会被终端卡片的 overflow 裁切 -->
+  <div id="termSelectionMenu" class="term-menu" role="group" aria-label="终端选区操作" hidden>
+    <button type="button" id="termMenuCopy" class="term-menu-item" data-action="copy" title="复制选中的文本">复制</button>
+    <button type="button" id="termMenuPaste" class="term-menu-item" data-action="paste" title="粘贴剪贴板内容到这个终端（等同 Ctrl+V）">粘贴</button>
+    <button type="button" id="termMenuCut" class="term-menu-item" data-action="cut" title="复制并清除选区（不会删除终端里的内容）">剪切</button>
+  </div>
 
   <script type="module" src="/main.ts"></script>
 </body>

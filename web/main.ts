@@ -24,8 +24,28 @@ interface ShellInfo {
   available: boolean;
 }
 
+interface FsDirEntry {
+  name: string;
+  path: string;
+}
+
+interface FsRoot {
+  name: string;
+  path: string;
+}
+
+interface FsDirsView {
+  path: string;
+  parent: string | null;
+  roots: FsRoot[];
+  directories: FsDirEntry[];
+}
+
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1500000];
 const DEFAULT_BAUD = 115200;
+/** 下拉里的「自定义」哨兵值：永远不作为设备节点或波特率提交 */
+const PORT_MANUAL_VALUE = "__ttyhub_manual_port__";
+const BAUD_CUSTOM_VALUE = "__ttyhub_custom_baud__";
 const STORAGE_PORT = "ttyhub.lastPort";
 const STORAGE_BAUD = "ttyhub.lastBaud";
 const STORAGE_SHELL = "ttyhub.lastShell";
@@ -113,6 +133,17 @@ let role = "";
 let activeId: string | null = null;
 let lastSessions: SessionInfo[] = [];
 let portCache: PortInfo[] = [];
+type PortViewMode = "none" | "single" | "select";
+let portViewMode: PortViewMode = "none";
+/** 上次真正写入 DOM 的端口列表签名；轮询结果一样就不碰 DOM，打开中的下拉不会被关掉 */
+let portRenderSig: string | null = null;
+/** 是否至少成功拿到过一次检测结果（成功返回 0 个设备也算），用来区分「真的没有设备」和「检测失败」 */
+let portHasSnapshot = false;
+/** 最近一次检测是否失败；失败不清缓存/不重建控件，仅更新提示并在下次成功后自动恢复 */
+let portDetectionFailed = false;
+let portManualOption: HTMLOptionElement | null = null;
+let portFetchSeq = 0;
+let baudCustomOption: HTMLOptionElement | null = null;
 let shellCache: ShellInfo[] = [];
 let sheet: { mode: "create" | "edit"; session: SessionInfo | null } = { mode: "create", session: null };
 let sheetKind: "serial" | "shell" = "serial";
@@ -193,72 +224,182 @@ function applyRole(): void {
 
 /** 串口设备：自动枚举当前连接着的设备；弹窗开着时每 2 秒再刷一次 */
 async function refreshPortList(): Promise<void> {
+  const seq = ++portFetchSeq;
+  let next: PortInfo[];
   try {
-    portCache = ((await api("/api/v1/ports")) as { ports: PortInfo[] }).ports;
+    const data = (await api("/api/v1/ports")) as { ports?: PortInfo[] };
+    next = Array.isArray(data.ports) ? data.ports : [];
   } catch {
+    // 并发刷新只认最后发出的请求；过期请求的失败不能标记当前检测状态
+    if (seq !== portFetchSeq) return;
+    portDetectionFailed = true;
+    if (portHasSnapshot) {
+      // 已有成功结果：保留上一份列表、当前选择和打开中的下拉，只把提示区改成非破坏性的失败状态
+      updatePortHint();
+      return;
+    }
+    // 从未成功过：没有可用缓存，但也不能冒充「真的 0 个设备」；渲染一次空列表 + 明确失败提示
     portCache = [];
+    const failedSig = portSignature(portCache);
+    if (failedSig !== portRenderSig) {
+      portRenderSig = failedSig;
+      renderPortDevices();
+    } else {
+      updatePortHint();
+    }
+    return;
   }
-  renderPortDevices();
+  // 晚到的旧成功响应不能覆盖新结果或用户当前选择
+  if (seq !== portFetchSeq) return;
+  portHasSnapshot = true;
+  portDetectionFailed = false;
+  portCache = next;
+  const sig = portSignature(next);
+  if (sig !== portRenderSig) {
+    portRenderSig = sig;
+    renderPortDevices();
+  } else {
+    // 数据没变（包括「首次失败 → 成功返回 0 个」或「缓存失败 → 恢复」）：不重建控件，只恢复提示
+    updatePortHint();
+  }
 }
 
-function renderPortDevices(): void {
-  const datalist = $("portOptions") as HTMLDataListElement;
-  datalist.innerHTML = "";
-  for (const p of portCache) {
-    const opt = document.createElement("option");
-    // 只放完整设备节点，避免浏览器把展示文字写进输入框
-    opt.value = p.path;
-    datalist.appendChild(opt);
+function portSignature(ports: PortInfo[]): string {
+  return JSON.stringify(ports.map((p) => [p.path, p.label, p.busy, p.sessionId]));
+}
+
+function formatPortOption(p: PortInfo): string {
+  const parts = [p.path];
+  // 占用状态紧跟路径，窄屏截断友好名时也能看清「已打开」
+  if (p.busy) parts.push("已打开");
+  if (p.label && p.label !== p.path) parts.push(p.label);
+  return parts.join(" · ");
+}
+
+/** 只更新提示区文案；轮询失败/恢复时不重建列表、不关闭下拉、不动当前选择 */
+function updatePortHint(): void {
+  const hint = $("sheetPortHint");
+  const count = portCache.length;
+  let text: string;
+  if (portDetectionFailed) {
+    text = portHasSnapshot
+      ? "检测失败，当前显示上次检测结果"
+      : "串口检测失败，请手动填写完整设备节点，或点「重新检测」重试";
+  } else if (count === 0) {
+    text = "没有检测到串口设备，请手动填写完整设备节点（如 COM11 或 /dev/ttyUSB0）";
+  } else if (count === 1) {
+    text = "检测到 1 个设备，可点选或手动输入其他设备节点";
+  } else {
+    text = `检测到 ${count} 个设备，可下拉选择或手动输入其他节点`;
   }
+  if (hint.textContent !== text) hint.textContent = text;
+}
 
-  const list = $("sheetPortList");
-  list.innerHTML = "";
+/**
+ * 检测结果只有三种布局：
+ * - 0 个：只留手动输入和提示；
+ * - 1 个：一行紧凑的设备按钮，点选即可；
+ * - 2 个及以上：一个原生 select 收纳全部设备，不再平铺多行。
+ * 手动输入框始终保留，select 里的「手动输入」选项只负责把焦点交过去。
+ */
+function renderPortDevices(): void {
+  const select = $("sheetPortSelect") as HTMLSelectElement;
+  const single = $("sheetPortSingle") as HTMLButtonElement;
   const input = $("sheetPort") as HTMLInputElement;
-  const current = input.value.trim();
-  for (const p of portCache) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "port-row";
-    row.dataset.path = p.path;
-    row.setAttribute("aria-pressed", String(p.path === current));
+  const active = document.activeElement;
+  const count = portCache.length;
+  const nextMode: PortViewMode = count === 0 ? "none" : count === 1 ? "single" : "select";
 
+  portManualOption = null;
+  if (nextMode === "select") {
+    const options = document.createDocumentFragment();
+    for (const p of portCache) {
+      const opt = document.createElement("option");
+      opt.value = p.path;
+      opt.textContent = formatPortOption(p);
+      options.appendChild(opt);
+    }
+    const manual = document.createElement("option");
+    manual.value = PORT_MANUAL_VALUE;
+    manual.textContent = "手动输入其他设备节点…";
+    options.appendChild(manual);
+    select.replaceChildren(options);
+    portManualOption = manual;
+
+    single.hidden = true;
+    single.replaceChildren();
+    single.removeAttribute("data-path");
+    single.removeAttribute("title");
+    select.hidden = false;
+  } else if (nextMode === "single") {
+    const p = portCache[0]!;
+    const children: HTMLElement[] = [];
     const path = document.createElement("span");
     path.className = "port-path";
     path.textContent = p.path;
-    row.appendChild(path);
-
+    children.push(path);
     if (p.label && p.label !== p.path) {
       const label = document.createElement("span");
       label.className = "port-label";
       label.textContent = p.label;
-      row.appendChild(label);
+      children.push(label);
     }
     if (p.busy) {
       const flag = document.createElement("span");
       flag.className = "port-flag";
       flag.textContent = "已打开";
-      row.appendChild(flag);
+      children.push(flag);
     }
-    row.onclick = () => {
-      input.value = p.path;
-      syncPortSelection();
-    };
-    list.appendChild(row);
+    single.replaceChildren(...children);
+    single.dataset.path = p.path;
+    single.title = `选择 ${formatPortOption(p)}`;
+
+    select.hidden = true;
+    select.replaceChildren();
+    single.hidden = false;
+  } else {
+    select.hidden = true;
+    select.replaceChildren();
+    single.hidden = true;
+    single.replaceChildren();
+    single.removeAttribute("data-path");
+    single.removeAttribute("title");
   }
 
-  list.hidden = portCache.length === 0;
-  $("sheetPortHint").textContent =
-    portCache.length === 0
-      ? "没有检测到串口设备，请手动填写完整设备节点（如 COM11 或 /dev/ttyUSB0）"
-      : `检测到 ${portCache.length} 个设备`;
+  portViewMode = nextMode;
+  updatePortHint();
+  syncPortSelection();
+
+  // 数据变化导致布局切换时，如果焦点正落在被隐藏的控件上，交给新布局里的可见控件
+  if (dialogEl().open) {
+    if (active === select && nextMode !== "select") {
+      (nextMode === "single" ? single : input).focus();
+    } else if (active === single && nextMode !== "single") {
+      (nextMode === "select" ? select : input).focus();
+    }
+  }
 }
 
 function syncPortSelection(): void {
   const input = $("sheetPort") as HTMLInputElement;
+  const single = $("sheetPortSingle") as HTMLButtonElement;
   const current = input.value.trim();
-  for (const row of $("sheetPortList").querySelectorAll<HTMLButtonElement>(".port-row")) {
-    row.setAttribute("aria-pressed", String(row.dataset.path === current));
+  if (portViewMode === "single") {
+    const p = portCache[0];
+    single.setAttribute("aria-pressed", String(Boolean(p && p.path === current)));
+    return;
   }
+  if (portViewMode !== "select" || !portManualOption) return;
+  const select = $("sheetPortSelect") as HTMLSelectElement;
+  if (portCache.some((p) => p.path === current)) {
+    portManualOption.textContent = "手动输入其他设备节点…";
+    select.value = current;
+  } else {
+    // 当前值不在检测列表（编辑旧会话、未枚举设备、刚拔掉）时保留为一个可选项
+    portManualOption.textContent = current ? `${current} · 手动输入` : "手动输入其他设备节点…";
+    select.value = PORT_MANUAL_VALUE;
+  }
+  select.title = select.selectedOptions[0]?.textContent ?? "";
 }
 
 let portPollTimer: number | null = null;
@@ -404,6 +545,10 @@ interface TabRecord {
   };
   saving: LiveSave | null;
   statusTimer: number | null;
+  /** 释放这个终端选区菜单的 DOM/xterm 监听；销毁标签时必须调用 */
+  disposeSelectionUi: () => void;
+  /** 剪贴板兜底临时移走焦点时，屏蔽 xterm 的焦点上报（ESC[O / ESC[I），复制不向 PTY 发数据 */
+  suppressFocusReports: boolean;
   /** 不可见时先把输出攒在这里，切回来再一次性写进终端（按需渲染） */
   pending: Uint8Array[];
   pendingBytes: number;
@@ -481,6 +626,326 @@ function setBarStatus(rec: TabRecord, text: string, kind: "info" | "ok" | "err" 
 
 function sendWs(rec: TabRecord, message: unknown): void {
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify(message));
+}
+
+/* ---------------------------------------------------------------- 终端选区浮动菜单 */
+
+type TerminalMenuAction = "copy" | "paste" | "cut";
+
+/** 当前菜单归属的终端；null 表示菜单未打开。动作只认这份引用，不读 activeId */
+let selectionMenuOwner: TabRecord | null = null;
+/** 弹出菜单时的选区原文（含纯空格/制表符）；选区被清空或内容变化即视为失效 */
+let selectionMenuText = "";
+/** 这些按键在 xterm 中会滚动视口或移动选区；用户按下时收起菜单，不把输出自动滚动混进来 */
+const TERMINAL_SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+
+function terminalAlive(rec: TabRecord): boolean {
+  return terminals.get(rec.id) === rec;
+}
+
+/** 只有 operator / agent 可写；viewer（以及任何未知角色）只能复制 */
+function canWriteTerminal(): boolean {
+  return role === "operator" || role === "agent";
+}
+
+function hideSelectionMenu(): void {
+  const menu = document.getElementById("termSelectionMenu") as HTMLDivElement | null;
+  if (menu) {
+    menu.hidden = true;
+    menu.removeAttribute("data-session");
+    menu.style.left = "";
+    menu.style.top = "";
+  }
+  selectionMenuOwner = null;
+  selectionMenuText = "";
+}
+
+/** fixed 菜单按视口夹紧：默认在指针右下，放不下就翻到左侧/上方，最后再兜底夹进视口 */
+function positionSelectionMenu(menu: HTMLElement, clientX: number, clientY: number): void {
+  const margin = 8;
+  const offsetX = 8;
+  const offsetY = 12;
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let x = clientX + offsetX;
+  let y = clientY + offsetY;
+  if (x + width > vw - margin) x = clientX - width - offsetX;
+  if (y + height > vh - margin) y = clientY - height - offsetY;
+  const maxX = Math.max(margin, vw - width - margin);
+  const maxY = Math.max(margin, vh - height - margin);
+  x = Math.min(Math.max(margin, x), maxX);
+  y = Math.min(Math.max(margin, y), maxY);
+  menu.style.left = `${Math.round(x)}px`;
+  menu.style.top = `${Math.round(y)}px`;
+}
+
+function showSelectionMenu(rec: TabRecord, clientX: number, clientY: number): void {
+  if (!terminalAlive(rec) || !rec.tab.classList.contains("active")) return;
+  const menu = $("termSelectionMenu");
+  const copy = $("termMenuCopy") as HTMLButtonElement;
+  const paste = $("termMenuPaste") as HTMLButtonElement;
+  const cut = $("termMenuCut") as HTMLButtonElement;
+  const writable = canWriteTerminal();
+
+  copy.disabled = false;
+  copy.setAttribute("aria-disabled", "false");
+  copy.title = "复制选中的文本";
+  paste.disabled = !writable;
+  paste.setAttribute("aria-disabled", String(!writable));
+  paste.title = writable ? "粘贴剪贴板内容到这个终端（等同 Ctrl+V）" : "只读会话不能粘贴";
+  cut.disabled = !writable;
+  cut.setAttribute("aria-disabled", String(!writable));
+  cut.title = writable ? "复制并清除选区（不会删除终端里的内容）" : "只读会话不能剪切";
+
+  selectionMenuOwner = rec;
+  selectionMenuText = rec.term.getSelection();
+  menu.dataset.session = rec.id;
+  menu.hidden = false;
+  // 先放到左上角量尺寸，再同步定到指针附近，浏览器不会画出中间位置
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  positionSelectionMenu(menu, clientX, clientY);
+}
+
+/** 仅当会话仍是当前可见标签时归还焦点，避免异步剪贴板操作把焦点抢回旧标签 */
+function refocusTerminal(rec: TabRecord): void {
+  if (terminalAlive(rec) && rec.tab.classList.contains("active")) rec.term.focus();
+}
+
+async function copySelectionFor(rec: TabRecord, cut: boolean): Promise<void> {
+  if (!terminalAlive(rec)) return;
+  const text = rec.term.getSelection();
+  if (!text) {
+    setBarStatus(rec, cut ? "剪切失败：没有选中的文本" : "没有可复制的选中文本", "err", 3200);
+    refocusTerminal(rec);
+    return;
+  }
+  // 只有走隐藏 textarea 兜底时才需要临时屏蔽焦点上报；优先 Clipboard API 时完全不碰焦点
+  const ok = await copyText(text, {
+    onFallbackStart: () => {
+      rec.suppressFocusReports = true;
+    },
+    onFallbackEnd: () => {
+      rec.suppressFocusReports = false;
+    },
+  });
+  if (!terminalAlive(rec)) return;
+  if (ok) {
+    if (cut) {
+      // 终端输出历史是 PTY 的只读镜像：剪切 = 复制成功后只清本地选区，不向 PTY 发任何字节
+      rec.term.clearSelection();
+      setBarStatus(rec, "已复制并清除选区", "ok", 2600);
+    } else {
+      setBarStatus(rec, "已复制选中文本", "ok", 2200);
+    }
+  } else {
+    // 复制失败：保留选区（剪切也不清），给出明确错误反馈
+    setBarStatus(rec, cut ? "剪切失败：无法写入剪贴板，选区已保留" : "复制失败：无法写入剪贴板", "err", 5000);
+  }
+  refocusTerminal(rec);
+}
+
+async function pasteClipboardInto(rec: TabRecord): Promise<void> {
+  if (!terminalAlive(rec)) return;
+  if (!canWriteTerminal()) {
+    setBarStatus(rec, "只读会话不能粘贴", "err", 4000);
+    refocusTerminal(rec);
+    return;
+  }
+  const feedback = (text: string, kind: "info" | "ok" | "err", clearMs: number) => {
+    if (terminalAlive(rec)) setBarStatus(rec, text, kind, clearMs);
+  };
+  let clipboard: Clipboard | undefined;
+  try {
+    clipboard = navigator.clipboard as Clipboard | undefined;
+  } catch {
+    clipboard = undefined;
+  }
+  if (!clipboard || typeof clipboard.readText !== "function") {
+    feedback("当前页面无法读取剪贴板，请用 Ctrl+V 粘贴", "err", 5200);
+    refocusTerminal(rec);
+    return;
+  }
+  let text: string;
+  try {
+    text = await clipboard.readText();
+  } catch {
+    // 读取被拒绝/失败：不写入任何内容，更不能把旧剪贴板或旧选区当成成功
+    feedback("读取剪贴板被拒绝，请用 Ctrl+V 粘贴", "err", 5200);
+    refocusTerminal(rec);
+    return;
+  }
+  if (!terminalAlive(rec)) return;
+  if (typeof text !== "string" || text.length === 0) {
+    feedback("剪贴板为空，没有可粘贴的内容", "err", 4200);
+    refocusTerminal(rec);
+    return;
+  }
+  // 没有可用输入通道时不要假装粘贴成功：xterm onData -> sendWs 需要 OPEN 的连接
+  if (!rec.ws || rec.ws.readyState !== WebSocket.OPEN) {
+    feedback("终端连接已断开，无法粘贴", "err", 4500);
+    refocusTerminal(rec);
+    return;
+  }
+  // 走 xterm 的 paste 流程：保留换行归一化、bracketed paste 与 onData -> 服务端权限校验
+  rec.term.paste(text);
+  feedback("已粘贴剪贴板内容", "ok", 2200);
+  refocusTerminal(rec);
+}
+
+async function runSelectionMenuAction(action: TerminalMenuAction, owner: TabRecord): Promise<void> {
+  if (!terminalAlive(owner)) return;
+  if (action === "copy") return copySelectionFor(owner, false);
+  if (action === "cut") return copySelectionFor(owner, true);
+  return pasteClipboardInto(owner);
+}
+
+/**
+ * 每个终端自己的选区手势监听：只在左键按下到释放之间记录归属，释放后才弹菜单，
+ * 拖拽过程中不会被打断。返回释放函数，disposeTab 必须调用以移除 window 监听和 xterm 订阅。
+ */
+function bindTerminalSelectionUi(rec: TabRecord): () => void {
+  const root = rec.term.element;
+  if (!root) return () => {};
+  const screen = root.querySelector<HTMLElement>(".xterm-screen");
+  const viewport = root.querySelector<HTMLElement>(".xterm-viewport");
+  let pointerDown = false;
+  let downX = 0;
+  let downY = 0;
+
+  const onMouseDown = (ev: MouseEvent) => {
+    if (ev.button !== 0) return;
+    // 点在选区画面之外（滚动条/终端根上的非内容区域）是用户拖动滚动，不当作新的选区手势
+    if (screen && ev.target instanceof Node && !screen.contains(ev.target)) {
+      if (selectionMenuOwner === rec) hideSelectionMenu();
+      return;
+    }
+    // 原生滚动条可能仍位于 .xterm-screen 命中区域内：按滚动条槽位几何排除，避免释放时误判成新选区
+    if (viewport) {
+      const box = viewport.getBoundingClientRect();
+      const barW = Math.max(0, viewport.offsetWidth - viewport.clientWidth);
+      const barH = Math.max(0, viewport.offsetHeight - viewport.clientHeight);
+      const inside = ev.clientX >= box.left && ev.clientX <= box.right && ev.clientY >= box.top && ev.clientY <= box.bottom;
+      const onVerticalBar = barW > 0 && ev.clientX >= box.right - barW - 0.5;
+      const onHorizontalBar = barH > 0 && ev.clientY >= box.bottom - barH - 0.5;
+      if (inside && (onVerticalBar || onHorizontalBar)) {
+        if (selectionMenuOwner === rec) hideSelectionMenu();
+        return;
+      }
+    }
+    pointerDown = true;
+    downX = ev.clientX;
+    downY = ev.clientY;
+    // 新一轮点击/拖拽开始就收起旧菜单（菜单按钮自己的按下由 document 处理器排除）
+    if (selectionMenuOwner) hideSelectionMenu();
+  };
+
+  // 必须在 window 冒泡阶段：xterm 在 document 上的 mouseup 会先完成最终选区更新
+  const onWindowMouseUp = (ev: MouseEvent) => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    if (ev.button !== 0) return;
+    if (!terminalAlive(rec) || !rec.tab.classList.contains("active")) {
+      if (selectionMenuOwner === rec) hideSelectionMenu();
+      return;
+    }
+    const text = rec.term.getSelection();
+    // 只把真正的空字符串当无选区：纯空格/制表符也是有效文本，应弹菜单并原样复制
+    if (text.length === 0) {
+      if (selectionMenuOwner === rec) hideSelectionMenu();
+      return;
+    }
+    const x = ev.clientX || downX;
+    const y = ev.clientY || downY;
+    showSelectionMenu(rec, x, y);
+  };
+
+  const onSelectionChange = () => {
+    if (selectionMenuOwner !== rec) return;
+    const text = rec.term.getSelection();
+    // 选区被清空、失效或内容改变才收起；输出导致的自动滚动若不改变选区文本则保持菜单
+    if (text.length === 0 || text !== selectionMenuText) hideSelectionMenu();
+  };
+  // 只用可靠的用户输入信号判断「主动滚动」，不再订阅 term.onScroll：
+  // 实时输出换行触发的自动滚动不会派发 wheel/touch/keydown，菜单与 owner 得以保持。
+  const onUserScroll = () => {
+    if (selectionMenuOwner === rec) hideSelectionMenu();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (TERMINAL_SCROLL_KEYS.has(ev.key)) onUserScroll();
+  };
+
+  root.addEventListener("mousedown", onMouseDown, true);
+  root.addEventListener("wheel", onUserScroll, { capture: true, passive: true });
+  root.addEventListener("touchstart", onUserScroll, { capture: true, passive: true });
+  root.addEventListener("touchmove", onUserScroll, { capture: true, passive: true });
+  root.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("mouseup", onWindowMouseUp);
+  const selectionSub = rec.term.onSelectionChange(onSelectionChange);
+
+  return () => {
+    pointerDown = false;
+    root.removeEventListener("mousedown", onMouseDown, true);
+    root.removeEventListener("wheel", onUserScroll, true);
+    root.removeEventListener("touchstart", onUserScroll, true);
+    root.removeEventListener("touchmove", onUserScroll, true);
+    root.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("mouseup", onWindowMouseUp);
+    selectionSub.dispose();
+  };
+}
+
+function initTerminalSelectionMenu(): void {
+  const menu = $("termSelectionMenu");
+  const actions: [TerminalMenuAction, HTMLButtonElement][] = [
+    ["copy", $("termMenuCopy") as HTMLButtonElement],
+    ["paste", $("termMenuPaste") as HTMLButtonElement],
+    ["cut", $("termMenuCut") as HTMLButtonElement],
+  ];
+  // 鼠标点菜单不把焦点从终端 textarea 移走，选区高亮不闪、也不触发焦点上报
+  menu.addEventListener("mousedown", (ev) => ev.preventDefault());
+  for (const [action, button] of actions) {
+    button.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const owner = selectionMenuOwner;
+      if (!owner || button.disabled) return;
+      hideSelectionMenu();
+      void runSelectionMenuAction(action, owner);
+    });
+  }
+
+  // 点击菜单外部：pointerdown 覆盖鼠标/触摸/xterm 自定义滚动条滑块（原生滑块只派发 pointerdown），
+  // 同时保留 mousedown 以兼容只派发鼠标事件的旧环境；都在终端开始新选区之前收起旧菜单
+  const dismissOutside = (ev: Event) => {
+    if (!selectionMenuOwner) return;
+    const target = ev.target;
+    if (target instanceof Node && menu.contains(target)) return;
+    hideSelectionMenu();
+  };
+  document.addEventListener("pointerdown", dismissOutside, true);
+  document.addEventListener("mousedown", dismissOutside, true);
+
+  // Esc 收起菜单并只把焦点还给仍在的所属终端；不把 ESC 发送给 PTY
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      if (!selectionMenuOwner || ev.key !== "Escape") return;
+      const owner = selectionMenuOwner;
+      ev.preventDefault();
+      ev.stopPropagation();
+      hideSelectionMenu();
+      refocusTerminal(owner);
+    },
+    true,
+  );
+
+  // 视口变化后旧坐标不再可靠，直接收起，避免悬浮在错误位置
+  window.addEventListener("resize", () => {
+    if (selectionMenuOwner) hideSelectionMenu();
+  });
 }
 
 /**
@@ -817,11 +1282,17 @@ function createTab(s: SessionInfo): TabRecord {
     buttons: { reconnect, export: exportButton, save: saveButton, mcp: mcpButton },
     saving: null,
     statusTimer: null,
+    disposeSelectionUi: () => {},
+    suppressFocusReports: false,
     pending: [],
     pendingBytes: 0,
   };
-  term.onData((data) => sendWs(rec, { type: "input", data: bytesToB64(utf8.encode(data)) }));
+  term.onData((data) => {
+    if (rec.suppressFocusReports && (data === "\x1b[O" || data === "\x1b[I")) return;
+    sendWs(rec, { type: "input", data: bytesToB64(utf8.encode(data)) });
+  });
   term.onResize(({ cols, rows }) => sendWs(rec, { type: "resize", cols, rows }));
+  rec.disposeSelectionUi = bindTerminalSelectionUi(rec);
   reconnect.onclick = () => void reconnectSession(rec);
   exportButton.onclick = () => void exportLog(rec);
   saveButton.onclick = () => void toggleLiveSave(rec);
@@ -833,6 +1304,8 @@ function createTab(s: SessionInfo): TabRecord {
 }
 
 function openTab(s: SessionInfo): void {
+  // 切到任何标签（包括重新点当前标签）都先收起上一标签的选区菜单，不把旧菜单带过来
+  hideSelectionMenu();
   activeId = s.id;
   for (const el of document.querySelectorAll("aside li")) el.classList.remove("active");
   document.querySelector(`aside li[data-id="${s.id}"]`)?.classList.add("active");
@@ -850,6 +1323,13 @@ function disposeTab(id: string): void {
   const rec = terminals.get(id);
   if (!rec) return;
   terminals.delete(id);
+  if (selectionMenuOwner === rec) hideSelectionMenu();
+  rec.disposeSelectionUi();
+  rec.disposeSelectionUi = () => {};
+  if (rec.statusTimer !== null) {
+    clearTimeout(rec.statusTimer);
+    rec.statusTimer = null;
+  }
   rec.pending = [];
   rec.pendingBytes = 0;
   void stopLiveSave(rec);
@@ -894,13 +1374,34 @@ function syncSheetKind(): void {
   }
 }
 
-function readBaud(): number {
-  const text = (($("sheetBaud") as HTMLInputElement).value || "").trim();
-  const value = Number(text);
-  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value <= 0) {
-    throw new Error("波特率必须是正整数");
-  }
+/** 只接受正的安全整数；解析与输入校验共用同一套规则 */
+function parsePositiveInt(text: string): number | null {
+  const trimmed = (text || "").trim();
+  const value = Number(trimmed);
+  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(value) || value <= 0) return null;
   return value;
+}
+
+function readBaud(): number {
+  const value = parsePositiveInt(($("sheetBaud") as HTMLInputElement).value);
+  if (value === null) throw new Error("波特率必须是正整数");
+  return value;
+}
+
+/** 波特率下拉始终和输入框同步：预设高亮预设项，其他值（含历史/非法）归到「自定义」项 */
+function syncBaudPreset(): void {
+  if (!baudCustomOption) return;
+  const input = $("sheetBaud") as HTMLInputElement;
+  const select = $("sheetBaudPreset") as HTMLSelectElement;
+  const value = parsePositiveInt(input.value);
+  if (value !== null && BAUD_RATES.includes(value)) {
+    baudCustomOption.textContent = "自定义数值…";
+    select.value = String(value);
+  } else {
+    baudCustomOption.textContent = value !== null ? `${value}（自定义）` : "自定义数值…";
+    select.value = BAUD_CUSTOM_VALUE;
+  }
+  select.title = select.selectedOptions[0]?.textContent ?? "";
 }
 
 /** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填 */
@@ -928,6 +1429,7 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
     editing?.kind === "serial" ? (editing.params?.path ?? "") : (localStorage.getItem(STORAGE_PORT) ?? "");
   const baud = editing?.kind === "serial" ? editing.params?.baudRate : undefined;
   ($("sheetBaud") as HTMLInputElement).value = String(baud ?? localStorage.getItem(STORAGE_BAUD) ?? DEFAULT_BAUD);
+  syncBaudPreset();
   ($("sheetCwd") as HTMLInputElement).value = editing?.kind === "shell" ? (editing.params?.cwd ?? "") : "";
 
   const note = $("sheetNote");
@@ -940,8 +1442,8 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
 
   await Promise.all([refreshPortList(), refreshShellList()]);
   const portInput = $("sheetPort") as HTMLInputElement;
-  // 没填过就自动选一个：优先没被占用的设备
-  if (!portInput.value) {
+  // 新建且没填过才自动首选（优先空闲设备）；编辑会话的已有 path 和用户手输值一律不动
+  if (sheet.mode === "create" && !portInput.value.trim()) {
     const preferred = portCache.find((p) => !p.busy) ?? portCache[0];
     if (preferred) portInput.value = preferred.path;
   }
@@ -994,7 +1496,8 @@ async function submitSheet(ev: Event): Promise<void> {
       }
     } else {
       const shell = ($("sheetShell") as HTMLSelectElement).value;
-      const cwd = (($("sheetCwd") as HTMLInputElement).value || "").trim();
+      // 工作目录是完整文件系统路径：只有空字符串表示未填，非空值（含合法首尾空格）原样提交
+      const cwd = ($("sheetCwd") as HTMLInputElement).value || "";
       if (editing) {
         const body: Record<string, unknown> = {};
         if (name !== (editing.name ?? "")) body.name = name;
@@ -1041,14 +1544,291 @@ function afterReconfigure(id: string, note: string): void {
   setBarStatus(rec, note, "ok", 5000);
 }
 
+/* ---------------------------------------------------------------- 工作目录选择器 */
+
+/** 静态文件夹图标；动态目录名/路径一律用 textContent 写入，避免把服务端字符串当 HTML */
+const CWD_ITEM_ICON =
+  '<svg class="cwd-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.1c.7 0 1.36.28 1.85.78L12.2 6.5H18A2.5 2.5 0 0 1 20.5 9v8A2.5 2.5 0 0 1 18 19.5H6A2.5 2.5 0 0 1 3.5 17Z"/></svg>';
+
+let cwdPickerSeq = 0;
+let cwdPickerView: FsDirsView | null = null;
+let cwdPickerLoading = false;
+let cwdPickerError = "";
+/** 最近一次请求的 path；undefined 表示不传 path（服务端默认目录），供「重试」复用 */
+let cwdPickerLastRequested: string | undefined;
+let cwdPickerFocusOnClose: "input" | "trigger" = "trigger";
+
+function parseFsDirsView(value: unknown): FsDirsView {
+  if (!value || typeof value !== "object") throw new Error("目录接口返回的数据格式异常");
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.path !== "string" || raw.path === "") throw new Error("目录接口返回的数据格式异常");
+  if (!(raw.parent === null || typeof raw.parent === "string")) throw new Error("目录接口返回的数据格式异常");
+  if (!Array.isArray(raw.roots) || !Array.isArray(raw.directories)) throw new Error("目录接口返回的数据格式异常");
+  const roots: FsRoot[] = [];
+  for (const item of raw.roots) {
+    if (item && typeof item === "object" && typeof item.name === "string" && typeof item.path === "string") {
+      roots.push({ name: item.name, path: item.path });
+    }
+  }
+  const directories: FsDirEntry[] = [];
+  for (const item of raw.directories) {
+    if (item && typeof item === "object" && typeof item.name === "string" && typeof item.path === "string") {
+      directories.push({ name: item.name, path: item.path });
+    }
+  }
+  return { path: raw.path, parent: raw.parent, roots, directories };
+}
+
+function cwdPickerErrorMessage(err: unknown): string {
+  // 不裁剪后端消息本体：路径可能合法地带首尾空格，错误文案里的路径也原样呈现
+  const raw = err instanceof Error ? err.message || "" : "";
+  const trimmed = raw.trim();
+  if (!trimmed || /failed to fetch|networkerror|load failed/i.test(trimmed)) {
+    return "无法连接到服务，请检查连接后重试";
+  }
+  if (/^\d{3}$/.test(trimmed)) return `读取目录失败（HTTP ${trimmed}）`;
+  return raw;
+}
+
+function renderCwdPicker(): void {
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  const activeBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const activeKey = activeBefore?.dataset.focusKey ?? null;
+  const view = cwdPickerView;
+  const loading = cwdPickerLoading;
+  const pathEl = $("cwdPickerPath");
+  pathEl.textContent = view ? view.path : loading ? "正在读取…" : "—";
+  pathEl.title = view ? view.path : "";
+
+  const rootsBox = $("cwdPickerRoots");
+  rootsBox.replaceChildren();
+  rootsBox.hidden = !view || view.roots.length === 0;
+  if (view && view.roots.length > 0) {
+    const fragment = document.createDocumentFragment();
+    for (const root of view.roots) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "cwd-root";
+      button.textContent = root.name;
+      button.title = `打开 ${root.path}`;
+      button.dataset.path = root.path;
+      button.dataset.focusKey = `root:${root.path}`;
+      button.setAttribute("aria-pressed", String(root.path === view.path));
+      button.addEventListener("click", () => void loadCwdDir(root.path));
+      fragment.appendChild(button);
+    }
+    rootsBox.appendChild(fragment);
+  }
+
+  const up = $("cwdPickerUp") as HTMLButtonElement;
+  up.disabled = !view || !view.parent;
+
+  const status = $("cwdPickerStatus");
+  status.dataset.loading = String(loading);
+  if (loading) status.textContent = "正在读取目录…";
+  else if (view) status.textContent = view.directories.length === 0 ? "此目录下没有子目录" : `共 ${view.directories.length} 个子目录`;
+  else status.textContent = "";
+
+  $("cwdPickerErrorText").textContent = cwdPickerError;
+  $("cwdPickerError").hidden = cwdPickerError === "";
+
+  const list = $("cwdPickerList");
+  list.replaceChildren();
+  list.hidden = !view;
+  list.setAttribute("aria-busy", String(loading));
+  if (view) {
+    if (view.directories.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "cwd-empty";
+      empty.textContent = "此目录下没有子目录，可选择当前文件夹";
+      list.appendChild(empty);
+    } else {
+      const fragment = document.createDocumentFragment();
+      for (const entry of view.directories) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "cwd-item";
+        button.dataset.path = entry.path;
+        button.dataset.focusKey = `dir:${entry.path}`;
+        button.title = entry.path;
+        button.innerHTML = CWD_ITEM_ICON;
+        const name = document.createElement("span");
+        name.className = "cwd-item-name";
+        name.textContent = entry.name;
+        const chevron = document.createElement("span");
+        chevron.className = "cwd-item-chevron";
+        chevron.setAttribute("aria-hidden", "true");
+        chevron.textContent = "›";
+        button.append(name, chevron);
+        button.addEventListener("click", () => void loadCwdDir(entry.path));
+        fragment.appendChild(button);
+      }
+      list.appendChild(fragment);
+    }
+  }
+
+  const confirm = $("cwdPickerConfirm") as HTMLButtonElement;
+  confirm.disabled = loading || !view;
+  if (confirm.disabled) {
+    confirm.title = loading ? "目录读取完成后才能确认" : "当前没有可选择的目录";
+  } else if (view) {
+    confirm.title = `选择 ${view.path}`;
+  }
+
+  // 重建根/子目录按钮时把键盘焦点接住：同一入口还在就回到同一入口，否则落到新列表首项或确认按钮
+  if (dialog.open && activeBefore && document.activeElement !== activeBefore) {
+    let target: HTMLElement | null = null;
+    if (activeKey) {
+      target =
+        Array.from(dialog.querySelectorAll<HTMLElement>("[data-focus-key]")).find(
+          (el) => el.dataset.focusKey === activeKey && !(el as HTMLButtonElement).disabled && el.offsetParent !== null,
+        ) ?? null;
+      if (!target && (activeKey.startsWith("dir:") || activeKey.startsWith("root:"))) {
+        target =
+          list.querySelector<HTMLElement>(".cwd-item") ??
+          (!confirm.disabled ? confirm : !up.disabled ? up : ($("cwdPickerCancel") as HTMLButtonElement));
+      }
+    }
+    if (!target && activeBefore.id) {
+      const byId = document.getElementById(activeBefore.id) as HTMLElement | null;
+      if (byId && dialog.contains(byId) && byId.offsetParent !== null && !(byId as HTMLButtonElement).disabled) {
+        target = byId;
+      }
+    }
+    if (!target && (activeBefore.id === "cwdPickerRetry" || activeBefore.id === "cwdPickerDefault")) {
+      target =
+        list.querySelector<HTMLElement>(".cwd-item") ??
+        (!confirm.disabled ? confirm : !up.disabled ? up : ($("cwdPickerCancel") as HTMLButtonElement));
+    }
+    target?.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * 读取一个目录。新请求立即递增序号；只有最后一次请求的响应能写入界面，
+ * 失败时保留上一个有效目录与列表（初始就失败则没有可确认的目录）。
+ */
+async function loadCwdDir(requestedPath?: string): Promise<void> {
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  if (!dialog.open) return;
+  // 只有 undefined/空字符串才回退服务端默认目录；非空路径（包括首尾空格）必须逐字符保留
+  const requested = requestedPath ?? "";
+  const seq = ++cwdPickerSeq;
+  cwdPickerLastRequested = requested === "" ? undefined : requested;
+  cwdPickerLoading = true;
+  cwdPickerError = "";
+  renderCwdPicker();
+  try {
+    const endpoint =
+      cwdPickerLastRequested === undefined
+        ? "/api/v1/fs/dirs"
+        : `/api/v1/fs/dirs?path=${encodeURIComponent(cwdPickerLastRequested)}`;
+    const data: unknown = await api(endpoint);
+    if (seq !== cwdPickerSeq || !dialog.open) return;
+    const view = parseFsDirsView(data);
+    cwdPickerView = view;
+    cwdPickerError = "";
+    cwdPickerLoading = false;
+    renderCwdPicker();
+  } catch (err) {
+    if (seq !== cwdPickerSeq || !dialog.open) return;
+    cwdPickerLoading = false;
+    cwdPickerError = cwdPickerErrorMessage(err);
+    renderCwdPicker();
+  }
+}
+
+function openCwdPicker(): void {
+  // viewer 不会进入可编辑弹窗；这里再守一道，避免任何程序化调用绕过只读限制
+  if (role !== "operator" && role !== "agent") return;
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  if (dialog.open) return;
+  cwdPickerFocusOnClose = "trigger";
+  cwdPickerView = null;
+  cwdPickerError = "";
+  cwdPickerLastRequested = undefined;
+  cwdPickerLoading = true;
+  renderCwdPicker();
+  dialog.showModal();
+  const initial = ($("sheetCwd") as HTMLInputElement).value;
+  void loadCwdDir(initial === "" ? undefined : initial);
+}
+
+function finishCwdPickerClose(): void {
+  cwdPickerSeq++;
+  cwdPickerLoading = false;
+  cwdPickerView = null;
+  cwdPickerError = "";
+  cwdPickerLastRequested = undefined;
+  renderCwdPicker();
+  const wantInput = cwdPickerFocusOnClose === "input";
+  cwdPickerFocusOnClose = "trigger";
+  // 外层会话弹窗仍开着才恢复焦点；确认后落在工作目录输入框，其余情况回到文件夹按钮
+  if (!dialogEl().open) return;
+  if (wantInput) {
+    const input = $("sheetCwd") as HTMLInputElement;
+    if (!input.isConnected) return;
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  } else {
+    const trigger = $("sheetCwdBrowse") as HTMLButtonElement;
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  }
+}
+
+function closeCwdPicker(focusOnClose: "input" | "trigger"): void {
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  cwdPickerFocusOnClose = focusOnClose;
+  cwdPickerSeq++;
+  cwdPickerLoading = false;
+  if (dialog.open) dialog.close();
+  else finishCwdPickerClose();
+}
+
+function confirmCwdPicker(): void {
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  const view = cwdPickerView;
+  if (!dialog.open || cwdPickerLoading || !view) return;
+  const input = $("sheetCwd") as HTMLInputElement;
+  input.value = view.path;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  closeCwdPicker("input");
+}
+
+function initCwdPicker(): void {
+  $("sheetCwdBrowse").addEventListener("click", openCwdPicker);
+  $("cwdPickerCancel").addEventListener("click", () => closeCwdPicker("trigger"));
+  $("cwdPickerConfirm").addEventListener("click", confirmCwdPicker);
+  $("cwdPickerUp").addEventListener("click", () => {
+    const parent = cwdPickerView?.parent;
+    if (parent) void loadCwdDir(parent);
+  });
+  $("cwdPickerRetry").addEventListener("click", () => void loadCwdDir(cwdPickerLastRequested));
+  $("cwdPickerDefault").addEventListener("click", () => void loadCwdDir(undefined));
+  const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  dialog.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeCwdPicker("trigger");
+  });
+  dialog.addEventListener("close", finishCwdPickerClose);
+}
+
 function initBaudOptions(): void {
-  const list = $("baudOptions") as HTMLDataListElement;
-  list.innerHTML = "";
+  const select = $("sheetBaudPreset") as HTMLSelectElement;
+  select.replaceChildren();
   for (const b of BAUD_RATES) {
     const opt = document.createElement("option");
     opt.value = String(b);
-    list.appendChild(opt);
+    opt.textContent = String(b);
+    select.appendChild(opt);
   }
+  const custom = document.createElement("option");
+  custom.value = BAUD_CUSTOM_VALUE;
+  custom.textContent = "自定义数值…";
+  select.appendChild(custom);
+  baudCustomOption = custom;
+  syncBaudPreset();
 }
 
 /* ---------------------------------------------------------------- MCP 连接 */
@@ -1111,8 +1891,18 @@ async function openMcp(rec: TabRecord): Promise<void> {
   }
 }
 
-/** 剪贴板在非安全上下文（局域网 http）不可用，退回 execCommand */
-async function copyText(text: string): Promise<boolean> {
+interface CopyFallbackHooks {
+  /** 即将使用隐藏 textarea 兜底（会把焦点短暂移出原控件） */
+  onFallbackStart?: () => void;
+  /** 兜底结束且原焦点已恢复 */
+  onFallbackEnd?: () => void;
+}
+
+/**
+ * 复制文本：优先异步 Clipboard API；局域网 http 等非安全上下文退回 execCommand。
+ * 兜底会临时聚焦隐藏 textarea，结束后恢复原焦点，且无论成功失败都清理临时节点。
+ */
+async function copyText(text: string, hooks?: CopyFallbackHooks): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
@@ -1121,19 +1911,30 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     /* 继续用兜底方案 */
   }
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let area: HTMLTextAreaElement | null = null;
+  hooks?.onFallbackStart?.();
   try {
-    const area = document.createElement("textarea");
+    area = document.createElement("textarea");
     area.value = text;
     area.setAttribute("readonly", "");
     area.style.position = "fixed";
+    area.style.left = "-9999px";
     area.style.top = "-1000px";
     document.body.appendChild(area);
     area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    try {
+      area?.remove();
+      if (previous && previous !== document.body && previous.isConnected) previous.focus({ preventScroll: true });
+    } catch {
+      /* 恢复焦点失败也不能跳过后面的状态清理 */
+    } finally {
+      hooks?.onFallbackEnd?.();
+    }
   }
 }
 
@@ -1214,6 +2015,41 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-close]")) 
 $("sheetPortRefresh").onclick = () => void refreshPortList();
 ($("sheetPort") as HTMLInputElement).addEventListener("input", syncPortSelection);
 
+const portSelect = $("sheetPortSelect") as HTMLSelectElement;
+const portInput = $("sheetPort") as HTMLInputElement;
+portSelect.addEventListener("change", () => {
+  if (portSelect.value === PORT_MANUAL_VALUE) {
+    // 「手动输入」不是设备节点：只把焦点交给输入框并全选，方便直接改
+    portInput.focus();
+    portInput.select();
+    syncPortSelection();
+    return;
+  }
+  portInput.value = portSelect.value;
+  syncPortSelection();
+});
+$("sheetPortSingle").onclick = () => {
+  const only = portCache[0];
+  if (!only) return;
+  portInput.value = only.path;
+  syncPortSelection();
+};
+
+const baudPreset = $("sheetBaudPreset") as HTMLSelectElement;
+const baudInput = $("sheetBaud") as HTMLInputElement;
+baudInput.addEventListener("input", syncBaudPreset);
+baudPreset.addEventListener("change", () => {
+  if (baudPreset.value === BAUD_CUSTOM_VALUE) {
+    // 选「自定义数值…」只负责把焦点交给输入框并全选，不改写当前值
+    baudInput.focus();
+    baudInput.select();
+    syncBaudPreset();
+    return;
+  }
+  baudInput.value = baudPreset.value;
+  syncBaudPreset();
+});
+
 $("mcpCopy").onclick = async () => {
   if (!lastMcp) return;
   const ok = await copyText(JSON.stringify(lastMcp.config, null, 2));
@@ -1234,7 +2070,17 @@ for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("di
 }
 
 const sheetDialog = dialogEl();
-sheetDialog.addEventListener("close", stopPortPolling);
+sheetDialog.addEventListener("close", () => {
+  stopPortPolling();
+  // 外层会话弹窗被程序化关闭时，别把目录选择器留在顶层成为孤儿
+  const picker = document.getElementById("cwdPickerDialog") as HTMLDialogElement | null;
+  if (picker?.open) {
+    cwdPickerSeq++;
+    picker.close();
+  }
+});
 
 applyTheme(currentTheme());
 initBaudOptions();
+initTerminalSelectionMenu();
+initCwdPicker();

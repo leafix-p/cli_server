@@ -982,6 +982,58 @@ main {
   background-color: transparent !important;
 }
 
+/* 终端选区浮动菜单：body 顶层 + fixed，脱离终端卡片的 overflow 裁剪 */
+.term-menu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border-radius: var(--r-md);
+  background-color: var(--surface-2);
+  background-image: var(--card-sheen);
+  box-shadow: inset 0 0 0 1px var(--line-strong), 0 18px 40px -16px var(--shadow-deep),
+    0 4px 12px -6px var(--shadow-soft);
+  color: var(--text);
+  animation: term-menu-in 120ms var(--ease);
+}
+
+@keyframes term-menu-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.term-menu-item {
+  flex: none;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.term-menu-item:hover:not(:disabled) {
+  background-color: var(--btn-hover);
+}
+
+.term-menu-item:active:not(:disabled) {
+  transform: none;
+  background-color: var(--btn-active);
+}
+
+.term-menu-item:disabled {
+  opacity: 0.34;
+  color: var(--text-2);
+  cursor: default;
+}
+
 #tabs:empty::after {
   content: "从左侧选择会话，或打开一个端口";
   position: absolute;
@@ -1101,7 +1153,46 @@ dialog.sheet[open] {
   margin-bottom: 0;
 }
 
-/* 串口设备：自动检测到的列表 + 完整设备节点输入 */
+/* 本地终端：工作目录输入 + 文件夹选择按钮 */
+.cwd-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cwd-field input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cwd-browse {
+  flex: none;
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--r-sm);
+  background-color: var(--control-bg);
+  box-shadow: inset 0 0 0 1px var(--line-strong), var(--field-inset);
+  color: var(--text-2);
+}
+
+.cwd-browse:hover {
+  background-color: var(--control-hover);
+  color: var(--text);
+}
+
+.cwd-browse svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 串口设备：检测结果按数量收纳（见 main.ts），手动输入框始终保留 */
 .field-row {
   display: flex;
   align-items: center;
@@ -1109,49 +1200,59 @@ dialog.sheet[open] {
   gap: 8px;
 }
 
-.port-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 138px;
-  overflow-y: auto;
+.port-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.port-row {
+/* 只检测到 1 个设备时的紧凑一行，点选即可填入 */
+.port-single {
   display: flex;
   align-items: baseline;
+  justify-content: flex-start;
   gap: 8px;
   width: 100%;
+  max-width: 100%;
   height: auto;
+  min-height: 32px;
   padding: 6px 9px;
-  justify-content: flex-start;
-  border-radius: 7px;
-  background-color: transparent;
-  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--r-sm);
+  background-color: var(--control-bg);
+  box-shadow: inset 0 0 0 1px var(--line-strong), var(--field-inset);
   color: var(--text-2);
   font: 400 12px/1.35 var(--font-ui);
   text-align: left;
 }
 
-.port-row:hover {
-  background-color: var(--surface-3);
+.port-single:hover {
+  background-color: var(--control-hover);
   color: var(--text);
 }
 
-.port-row[aria-pressed="true"] {
+.port-single:active {
+  transform: none;
+}
+
+.port-single[aria-pressed="true"],
+.port-single[aria-pressed="true"]:hover {
   background-color: var(--accent-soft);
   box-shadow: inset 0 0 0 1px var(--accent-line);
   color: var(--text);
 }
 
-.port-row .port-path {
+.port-single .port-path {
   flex: none;
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
-.port-row .port-label {
+.port-single .port-label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1161,14 +1262,51 @@ dialog.sheet[open] {
   text-overflow: ellipsis;
 }
 
-.port-row[aria-pressed="true"] .port-label {
+.port-single[aria-pressed="true"] .port-label {
   color: var(--text-2);
 }
 
-.port-row .port-flag {
+.port-single .port-flag {
   flex: none;
   color: var(--warn);
   font-size: 10px;
+  font-weight: 500;
+}
+
+/* 波特率：显式可点的原生 select 预设 + 任意正整数输入，两者实时同步 */
+.baud-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  align-items: end;
+  gap: 8px;
+}
+
+.baud-part {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.baud-part .sub-label {
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+}
+
+#sheetBaudPreset {
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+
+#sheetBaud {
+  width: 100%;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 /* MCP 连接信息 */
@@ -1253,6 +1391,260 @@ dialog.sheet[open] {
   padding-top: 2px;
 }
 
+/* ---------------------------------------------------------------- 工作目录选择器 */
+
+dialog.sheet.cwd-sheet {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.cwd-picker {
+  gap: 12px;
+}
+
+.cwd-current {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  background-color: var(--chip-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.cwd-current-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cwd-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font: 500 12px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.cwd-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cwd-root {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background-color: var(--chip-bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-2);
+  font: 500 11.5px/1 var(--font-mono);
+}
+
+.cwd-root:hover {
+  background-color: var(--btn-hover);
+  color: var(--text);
+}
+
+.cwd-root[aria-pressed="true"],
+.cwd-root[aria-pressed="true"]:hover {
+  background-color: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  color: var(--text);
+}
+
+.cwd-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.cwd-up {
+  flex: none;
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.cwd-up svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cwd-status {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+}
+
+.cwd-status[data-loading="true"] {
+  color: var(--text-2);
+}
+
+.cwd-status[data-loading="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 1.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: cwd-spin 700ms linear infinite;
+}
+
+@keyframes cwd-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cwd-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm);
+  background-color: var(--danger-halo);
+  box-shadow: inset 0 0 0 1px var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cwd-error-text {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.cwd-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cwd-error .ghost {
+  background-color: var(--surface-2);
+  color: var(--text);
+}
+
+.cwd-error .ghost:hover {
+  background-color: var(--surface-3);
+  color: var(--text);
+}
+
+.cwd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 72px;
+  max-height: min(320px, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: var(--r-md);
+  background-color: var(--control-bg);
+  box-shadow: inset 0 0 0 1px var(--line-strong), var(--field-inset);
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.cwd-list[aria-busy="true"] {
+  opacity: 0.62;
+}
+
+.cwd-empty {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 80px;
+  padding: 16px 10px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.cwd-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font: 400 12.5px/1.2 var(--font-ui);
+  text-align: left;
+}
+
+.cwd-item:hover {
+  background-color: var(--btn-hover);
+  color: var(--text);
+}
+
+.cwd-item:active {
+  transform: none;
+  background-color: var(--btn-active);
+}
+
+.cwd-item-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke var(--t-fast) var(--ease);
+}
+
+.cwd-item:hover .cwd-item-icon {
+  stroke: var(--accent);
+}
+
+.cwd-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cwd-item-chevron {
+  flex: none;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.cwd-foot {
+  align-items: center;
+}
+
+.cwd-confirm {
+  min-width: 132px;
+}
+
 /* ---------------------------------------------------------------- 滚动条 */
 
 * {
@@ -1282,6 +1674,13 @@ dialog.sheet[open] {
 }
 
 /* ---------------------------------------------------------------- 自适应与可访问性 */
+
+/* 窄屏下预设与自定义上下排，避免 7 位波特率和「自定义」标签被挤压 */
+@media (max-width: 420px) {
+  .baud-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 @media (max-width: 900px) {
   aside {
