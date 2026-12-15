@@ -6,3 +6,4 @@ public/
 tmp_cli/
 .DS_Store
 .ttyhub-local.md
+release/

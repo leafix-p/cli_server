@@ -92,6 +92,9 @@ function Fail([string]$msg) {
 }
 
 function Get-NodePath {
+  # 预编译发布包自带 runtime\node.exe 时优先使用；源码工作区没有该目录，仍走系统 Node.js 24+。
+  $bundled = Join-Path $Root 'runtime\node.exe'
+  if (Test-Path -LiteralPath $bundled) { return $bundled }
   $cmd = Get-Command node -ErrorAction SilentlyContinue
   if (-not $cmd) { Fail '找不到 node，请先安装 Node.js 24+ 并加进 PATH' }
   return $cmd.Source
