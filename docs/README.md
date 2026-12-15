@@ -37,7 +37,8 @@
 
 | 图片 | 内容 |
 | --- | --- |
-| `images/main.png` | 主界面：左侧会话列表，右侧串口实时输出 |
+| `images/main.png` | 主界面：左侧会话列表，右侧本地终端实时输出（图中为三个本地 PowerShell 会话） |
+| `images/main-light.png` | 亮色主题主界面（1440×900，三个本地 PowerShell 会话的真实输出） |
 | `images/add-session.png` | 「添加会话」弹窗（图中为本地终端） |
 | `images/mcp-connection.png` | 「MCP 连接」弹窗：当前会话的连接配置 |
 

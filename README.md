@@ -2,7 +2,7 @@
 
 > 一个进程独占设备，人和 AI 都只是订阅者。
 
-![cli server 主界面：左侧为会话列表，右侧为串口实时输出](docs/images/main.png)
+![cli server 主界面：左侧为会话列表，右侧为本地终端实时输出](docs/images/main.png)
 
 cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由服务进程独占设备并持有会话，人通过浏览器或本地终端、AI 通过 MCP 或 HTTP/WebSocket 作为订阅者同时接入。设备输出写入环形缓冲和磁盘 journal，每个客户端各自维护游标增量读取，互不抢设备、互不吞字节；AI 的一次写入调用就能同时等待结果并取回输出。
 

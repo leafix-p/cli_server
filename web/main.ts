@@ -56,11 +56,11 @@ const STORAGE_TOKEN = "ttyhub.token";
 
 /** xterm 主题：深色/浅色各一套，颜色值和 style.css 的令牌保持一致。 */
 const TERM_THEME_DARK: ITheme = {
-  background: "#0d0e11",
-  foreground: "#e7e9ee",
-  cursor: "#0a84ff",
-  cursorAccent: "#0d0e11",
-  selectionBackground: "rgba(10, 132, 255, 0.28)",
+  background: "#303030",
+  foreground: "#dcdcdc",
+  cursor: "#f3f3f3",
+  cursorAccent: "#303030",
+  selectionBackground: "rgba(255, 255, 255, 0.22)",
   black: "#3a3d44",
   red: "#ff6b6b",
   green: "#5ee08a",
@@ -80,11 +80,11 @@ const TERM_THEME_DARK: ITheme = {
 };
 
 const TERM_THEME_LIGHT: ITheme = {
-  background: "#ffffff",
-  foreground: "#17171a",
-  cursor: "#0071e3",
-  cursorAccent: "#ffffff",
-  selectionBackground: "rgba(0, 113, 227, 0.2)",
+  background: "#f9f9f9",
+  foreground: "#282828",
+  cursor: "#181818",
+  cursorAccent: "#f9f9f9",
+  selectionBackground: "rgba(24, 24, 24, 0.18)",
   black: "#1c1c1e",
   red: "#c4271f",
   green: "#1a7f37",
@@ -92,7 +92,8 @@ const TERM_THEME_LIGHT: ITheme = {
   blue: "#0550ae",
   magenta: "#8250df",
   cyan: "#0f766e",
-  white: "#d0d0d6",
+  // 亮底上 ANSI white / brightWhite 必须反向压暗：原来的近白 #d0d0d6 在 #f9f9f9 上仅约 1.46:1。
+  white: "#4a4a52",
   brightBlack: "#5a5a63",
   brightRed: "#d13a30",
   brightGreen: "#1f9a45",
@@ -100,7 +101,7 @@ const TERM_THEME_LIGHT: ITheme = {
   brightBlue: "#0a63c9",
   brightMagenta: "#a24fd0",
   brightCyan: "#1488a0",
-  brightWhite: "#7e7e88",
+  brightWhite: "#3f3f48",
 };
 
 const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
@@ -118,7 +119,7 @@ function termTheme(): ITheme {
 function applyTheme(mode: "light" | "dark"): void {
   document.documentElement.dataset.theme = mode;
   const meta = document.getElementById("themeColor");
-  if (meta) meta.setAttribute("content", mode === "light" ? "#f6f6f9" : "#0a0b0d");
+  if (meta) meta.setAttribute("content", mode === "light" ? "#ffffff" : "#131313");
   const toggle = document.getElementById("themeToggle");
   if (toggle) {
     const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
@@ -186,6 +187,7 @@ async function login(token: string, remember: boolean): Promise<void> {
   csrf = json.csrfToken;
   role = json.role;
   rememberToken(token, remember);
+  document.body.classList.add("authed");
   $("loginBox").hidden = true;
   $("appBox").hidden = false;
   $("logout").hidden = false;
@@ -369,13 +371,15 @@ function renderPortDevices(): void {
   portViewMode = nextMode;
   updatePortHint();
   syncPortSelection();
+  syncEnhancedSelect(select);
 
   // 数据变化导致布局切换时，如果焦点正落在被隐藏的控件上，交给新布局里的可见控件
   if (dialogEl().open) {
-    if (active === select && nextMode !== "select") {
+    const selectTrigger = customSelects.get(select)?.trigger;
+    if ((active === select || active === selectTrigger) && nextMode !== "select") {
       (nextMode === "single" ? single : input).focus();
     } else if (active === single && nextMode !== "single") {
-      (nextMode === "select" ? select : input).focus();
+      (nextMode === "select" ? (selectTrigger ?? select) : input).focus();
     }
   }
 }
@@ -383,14 +387,18 @@ function renderPortDevices(): void {
 function syncPortSelection(): void {
   const input = $("sheetPort") as HTMLInputElement;
   const single = $("sheetPortSingle") as HTMLButtonElement;
+  const select = $("sheetPortSelect") as HTMLSelectElement;
   const current = input.value.trim();
   if (portViewMode === "single") {
     const p = portCache[0];
     single.setAttribute("aria-pressed", String(Boolean(p && p.path === current)));
+    syncEnhancedSelect(select);
     return;
   }
-  if (portViewMode !== "select" || !portManualOption) return;
-  const select = $("sheetPortSelect") as HTMLSelectElement;
+  if (portViewMode !== "select" || !portManualOption) {
+    syncEnhancedSelect(select);
+    return;
+  }
   if (portCache.some((p) => p.path === current)) {
     portManualOption.textContent = "手动输入其他设备节点…";
     select.value = current;
@@ -400,6 +408,7 @@ function syncPortSelection(): void {
     select.value = PORT_MANUAL_VALUE;
   }
   select.title = select.selectedOptions[0]?.textContent ?? "";
+  syncEnhancedSelect(select);
 }
 
 let portPollTimer: number | null = null;
@@ -440,6 +449,17 @@ async function refreshShellList(): Promise<void> {
     select.appendChild(opt);
   }
   if (current) select.value = current;
+  syncEnhancedSelect(select);
+}
+
+const SESSION_ICON_TERMINAL =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m8 9.5 3 2.5-3 2.5M13.5 14.5h3"/></svg>';
+const SESSION_ICON_SERIAL =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3.5v4M16 3.5v4M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0V7.5ZM12 16.5v4"/></svg>';
+
+/** 导航行以图标区分串口/终端类型，有自定义名称时只展示名称，完整标识保留在 title 与无障碍名称中。 */
+function sessionRowLabel(s: SessionInfo): string {
+  return s.name ? s.name : sessionLabel(s);
 }
 
 async function refreshSessions(): Promise<void> {
@@ -454,8 +474,14 @@ async function refreshSessions(): Promise<void> {
     li.title = `${sessionLabel(s)} · ${s.state}`;
     if (s.id === activeId) li.classList.add("active");
 
+    const icon = document.createElement("span");
+    icon.className = "session-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = s.kind === "serial" ? SESSION_ICON_SERIAL : SESSION_ICON_TERMINAL;
+
     const label = document.createElement("span");
-    label.textContent = sessionLabel(s);
+    label.className = "session-label";
+    label.textContent = sessionRowLabel(s);
 
     const state = document.createElement("span");
     state.className = "state";
@@ -484,7 +510,7 @@ async function refreshSessions(): Promise<void> {
       void closeSession(s.id);
     };
 
-    li.append(label, state, gear, close);
+    li.append(icon, label, state, gear, close);
     li.onclick = () => openTab(s);
     // 行本身可聚焦：Tab 进列表，上下键在会话间移动，回车打开
     li.tabIndex = 0;
@@ -534,6 +560,8 @@ interface TabRecord {
   kind: SessionInfo["kind"];
   term: Terminal;
   fit: FitAddon;
+  /** 终端可用区域（.term-body）尺寸变化观察器；销毁标签时必须 disconnect */
+  resizeObserver: ResizeObserver | null;
   ws: WebSocket | null;
   tab: HTMLElement;
   status: HTMLElement;
@@ -1261,7 +1289,7 @@ function createTab(s: SessionInfo): TabRecord {
     convertEol: false,
     fontSize: 13,
     fontFamily:
-      'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+      '"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace',
     lineHeight: 1.35,
     theme: termTheme(),
     scrollback: 5000,
@@ -1276,6 +1304,7 @@ function createTab(s: SessionInfo): TabRecord {
     kind: s.kind,
     term,
     fit,
+    resizeObserver: null,
     ws: null,
     tab,
     status,
@@ -1299,6 +1328,17 @@ function createTab(s: SessionInfo): TabRecord {
   mcpButton.onclick = () => void openMcp(rec);
 
   terminals.set(s.id, rec);
+  if (typeof ResizeObserver !== "undefined") {
+    // 状态行显隐、页头/侧栏/窗口尺寸变化都会改变终端可用高度；只重新适配仍存活且可见的标签。
+    // 观察承载 xterm 的 .term-body；fit 不改动它的尺寸，不会形成观察循环。
+    const resizeObserver = new ResizeObserver(() => {
+      if (!terminalAlive(rec) || !rec.tab.classList.contains("active")) return;
+      if (body.clientWidth === 0 || body.clientHeight === 0) return;
+      rec.fit.fit();
+    });
+    resizeObserver.observe(body);
+    rec.resizeObserver = resizeObserver;
+  }
   attachSocket(rec);
   return rec;
 }
@@ -1323,6 +1363,8 @@ function disposeTab(id: string): void {
   const rec = terminals.get(id);
   if (!rec) return;
   terminals.delete(id);
+  rec.resizeObserver?.disconnect();
+  rec.resizeObserver = null;
   if (selectionMenuOwner === rec) hideSelectionMenu();
   rec.disposeSelectionUi();
   rec.disposeSelectionUi = () => {};
@@ -1402,6 +1444,7 @@ function syncBaudPreset(): void {
     select.value = BAUD_CUSTOM_VALUE;
   }
   select.title = select.selectedOptions[0]?.textContent ?? "";
+  syncEnhancedSelect(select);
 }
 
 /** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填 */
@@ -1451,6 +1494,7 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   const shellSelect = $("sheetShell") as HTMLSelectElement;
   const wanted = editing?.kind === "shell" ? editing.params?.shell : localStorage.getItem(STORAGE_SHELL);
   if (wanted) shellSelect.value = wanted;
+  syncEnhancedSelect(shellSelect);
 
   if (!dialogEl().open) dialogEl().showModal();
   startPortPolling();
@@ -1814,6 +1858,419 @@ function initCwdPicker(): void {
   dialog.addEventListener("close", finishCwdPickerClose);
 }
 
+/* ---------------------------------------------------------------- 自定义下拉菜单 */
+
+/**
+ * 原生 select 继续作为唯一的值/表单状态来源；可见的触发器和浮层只是它的呈现层。
+ * 选项、方向键、输入法/读屏语义与原有 change 监听均保留，菜单外观对齐登录后 Platform 实拍：
+ * 圆角实色浮层、分组标题、选中项对勾 + 高亮、分隔线后带图标的操作项。
+ */
+const CUSTOM_SELECT_ICONS = {
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  terminal: SESSION_ICON_TERMINAL,
+  serial: SESSION_ICON_SERIAL,
+} as const;
+
+interface CustomSelectConfig {
+  heading: string;
+  optionIcon: string;
+  actionValues: ReadonlySet<string>;
+  placeholder: string;
+  minWidth: number;
+}
+
+interface CustomSelectController {
+  select: HTMLSelectElement;
+  wrap: HTMLDivElement;
+  trigger: HTMLButtonElement;
+  valueEl: HTMLSpanElement;
+  menu: HTMLDivElement;
+  menuId: string;
+  headingId: string;
+  config: CustomSelectConfig;
+  open: boolean;
+  activeIndex: number;
+  optionEls: HTMLDivElement[];
+  typeBuffer: string;
+  typeTimer: number | null;
+  observer: MutationObserver;
+}
+
+const customSelects = new Map<HTMLSelectElement, CustomSelectController>();
+const customSelectConfigs = new Map<string, CustomSelectConfig>([
+  [
+    "sheetPortSelect",
+    {
+      heading: "SERIAL PORTS",
+      optionIcon: CUSTOM_SELECT_ICONS.serial,
+      actionValues: new Set([PORT_MANUAL_VALUE]),
+      placeholder: "选择串口设备",
+      minWidth: 260,
+    },
+  ],
+  [
+    "sheetBaudPreset",
+    {
+      heading: "BAUD RATES",
+      optionIcon: "",
+      actionValues: new Set([BAUD_CUSTOM_VALUE]),
+      placeholder: "选择波特率",
+      minWidth: 260,
+    },
+  ],
+  [
+    "sheetShell",
+    {
+      heading: "SHELLS",
+      optionIcon: CUSTOM_SELECT_ICONS.terminal,
+      actionValues: new Set<string>(),
+      placeholder: "选择终端",
+      minWidth: 260,
+    },
+  ],
+]);
+let customSelectSeq = 0;
+
+function syncEnhancedSelect(select: HTMLSelectElement): void {
+  const c = customSelects.get(select);
+  if (!c) return;
+  c.wrap.hidden = select.hidden;
+  const disabled = select.disabled || select.options.length === 0;
+  c.trigger.disabled = disabled;
+  if (disabled || select.hidden) closeCustomSelect(c);
+  const chosen = select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
+  const label = chosen?.textContent ?? c.config.placeholder;
+  c.valueEl.textContent = label;
+  c.trigger.title = label;
+  rebuildCustomSelectMenu(c);
+  if (c.open) {
+    c.activeIndex = select.selectedIndex >= 0 ? select.selectedIndex : 0;
+    positionCustomSelectMenu(c);
+    setCustomSelectActive(c, c.activeIndex, true);
+  }
+}
+
+function rebuildCustomSelectMenu(c: CustomSelectController): void {
+  const options = Array.from(c.select.options);
+  const selectedIndex = c.select.selectedIndex;
+  c.menu.replaceChildren();
+  c.optionEls = [];
+
+  const heading = document.createElement("div");
+  heading.className = "ui-select-heading";
+  heading.id = c.headingId;
+  heading.textContent = c.config.heading;
+  c.menu.append(heading);
+
+  let dividerAdded = false;
+  options.forEach((option, index) => {
+    const action = c.config.actionValues.has(option.value);
+    if (action && !dividerAdded && index > 0) {
+      const divider = document.createElement("div");
+      divider.className = "ui-select-divider";
+      divider.setAttribute("role", "separator");
+      c.menu.append(divider);
+      dividerAdded = true;
+    }
+    const selected = index === selectedIndex;
+    const el = document.createElement("div");
+    el.className = "ui-select-option";
+    el.id = `${c.menuId}-opt-${index}`;
+    el.dataset.index = String(index);
+    el.setAttribute("role", "option");
+    el.setAttribute("aria-selected", String(selected));
+    if (option.disabled) el.setAttribute("aria-disabled", "true");
+
+    const icon = document.createElement("span");
+    icon.className = "ui-select-option-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = selected ? CUSTOM_SELECT_ICONS.check : action ? CUSTOM_SELECT_ICONS.plus : c.config.optionIcon;
+
+    const text = document.createElement("span");
+    text.className = "ui-select-option-label";
+    text.textContent = option.textContent ?? option.label;
+    el.title = text.textContent;
+    el.append(icon, text);
+    c.menu.append(el);
+    c.optionEls.push(el);
+  });
+
+  if (options.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "ui-select-empty";
+    empty.textContent = c.config.placeholder;
+    c.menu.append(empty);
+  }
+}
+
+function openCustomSelect(c: CustomSelectController): void {
+  if (c.trigger.disabled || c.select.hidden || c.select.options.length === 0) return;
+  for (const other of customSelects.values()) {
+    if (other !== c) closeCustomSelect(other);
+  }
+  c.open = true;
+  c.trigger.setAttribute("aria-expanded", "true");
+  c.menu.hidden = false;
+  rebuildCustomSelectMenu(c);
+  c.activeIndex = c.select.selectedIndex >= 0 ? c.select.selectedIndex : 0;
+  positionCustomSelectMenu(c);
+  setCustomSelectActive(c, c.activeIndex, true);
+}
+
+function closeCustomSelect(c: CustomSelectController, focusTrigger = false): void {
+  if (c.typeTimer !== null) {
+    clearTimeout(c.typeTimer);
+    c.typeTimer = null;
+  }
+  c.typeBuffer = "";
+  if (!c.open) return;
+  c.open = false;
+  c.activeIndex = -1;
+  c.trigger.setAttribute("aria-expanded", "false");
+  c.trigger.removeAttribute("aria-activedescendant");
+  c.menu.hidden = true;
+  for (const el of c.optionEls) el.classList.remove("is-active");
+  if (focusTrigger && !c.trigger.disabled) c.trigger.focus({ preventScroll: true });
+}
+
+function closeCustomSelects(): void {
+  for (const c of customSelects.values()) closeCustomSelect(c);
+}
+
+function positionCustomSelectMenu(c: CustomSelectController): void {
+  if (!c.open) return;
+  const rect = c.trigger.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  const gap = 8;
+  const edge = 8;
+  const width = Math.min(Math.max(rect.width, c.config.minWidth), Math.max(160, vw - edge * 2));
+  const left = Math.min(Math.max(rect.left, edge), Math.max(edge, vw - width - edge));
+  const spaceBelow = Math.max(0, vh - rect.bottom - gap - edge);
+  const spaceAbove = Math.max(0, rect.top - gap - edge);
+
+  c.menu.style.visibility = "hidden";
+  c.menu.style.width = `${Math.round(width)}px`;
+  c.menu.style.left = `${Math.round(left)}px`;
+  c.menu.style.right = "auto";
+  c.menu.style.top = "0px";
+  c.menu.style.maxHeight = "none";
+  const natural = c.menu.offsetHeight;
+  const fitsBelow = natural <= spaceBelow;
+  const fitsAbove = natural <= spaceAbove;
+  const below = fitsBelow || (!fitsAbove && spaceBelow >= spaceAbove);
+  const available = below ? spaceBelow : spaceAbove;
+  c.menu.style.maxHeight = `${Math.max(0, Math.min(natural, available))}px`;
+  const height = c.menu.offsetHeight;
+  const rawTop = below ? rect.bottom + gap : rect.top - gap - height;
+  const top = Math.min(Math.max(edge, rawTop), Math.max(edge, vh - height - edge));
+  c.menu.style.top = `${Math.round(top)}px`;
+  c.menu.style.visibility = "";
+}
+
+function setCustomSelectActive(c: CustomSelectController, index: number, scroll: boolean): void {
+  if (!c.open || c.optionEls.length === 0) {
+    c.trigger.removeAttribute("aria-activedescendant");
+    return;
+  }
+  const next = Math.max(0, Math.min(index, c.optionEls.length - 1));
+  c.activeIndex = next;
+  c.optionEls.forEach((el, i) => el.classList.toggle("is-active", i === next));
+  const active = c.optionEls[next];
+  if (!active) return;
+  c.trigger.setAttribute("aria-activedescendant", active.id);
+  if (scroll) active.scrollIntoView({ block: "nearest" });
+}
+
+function moveCustomSelectActive(c: CustomSelectController, key: string): void {
+  const count = c.optionEls.length;
+  if (count === 0) return;
+  let next = c.activeIndex;
+  if (key === "Home") next = 0;
+  else if (key === "End") next = count - 1;
+  else {
+    const dir = key === "ArrowDown" ? 1 : -1;
+    next = (Math.max(0, c.activeIndex) + dir + count) % count;
+  }
+  // 跳过禁用项；全部禁用时保持原位。
+  for (let tries = 0; tries < count; tries += 1) {
+    const el = c.optionEls[next];
+    if (el && el.getAttribute("aria-disabled") !== "true") break;
+    next = key === "Home" || key === "End" ? next : (next + (key === "ArrowDown" ? 1 : -1) + count) % count;
+  }
+  setCustomSelectActive(c, next, true);
+}
+
+function chooseCustomSelectOption(c: CustomSelectController, index: number): void {
+  const option = c.select.options[index];
+  if (!option || option.disabled) return;
+  const previous = c.select.value;
+  const action = c.config.actionValues.has(option.value);
+  if (previous !== option.value) c.select.value = option.value;
+  closeCustomSelect(c);
+  // 只对真实变化或操作项派发 change：与原生 select 一致，并驱动页面既有的焦点迁移/输入同步。
+  if (action || previous !== option.value) c.select.dispatchEvent(new Event("change", { bubbles: true }));
+  syncEnhancedSelect(c.select);
+  const active = document.activeElement;
+  if (!active || active === c.trigger || active === document.body || !active.isConnected) {
+    c.trigger.focus({ preventScroll: true });
+  }
+}
+
+function handleCustomSelectKey(c: CustomSelectController, ev: KeyboardEvent): void {
+  if (c.trigger.disabled) return;
+  const key = ev.key;
+  if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
+    ev.preventDefault();
+    if (!c.open) openCustomSelect(c);
+    else moveCustomSelectActive(c, key);
+    return;
+  }
+  if (key === "Enter" || key === " ") {
+    ev.preventDefault();
+    if (!c.open) openCustomSelect(c);
+    else if (c.activeIndex >= 0) chooseCustomSelectOption(c, c.activeIndex);
+    return;
+  }
+  if (key === "Escape") {
+    if (c.open) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeCustomSelect(c, true);
+    }
+    return;
+  }
+  if (key === "Tab") {
+    if (c.open) closeCustomSelect(c);
+    return;
+  }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || key.length !== 1) return;
+  // 英文字母/数字首字定位；连续键入时匹配更长的前缀。
+  if (c.typeTimer !== null) clearTimeout(c.typeTimer);
+  c.typeBuffer += key.toLocaleLowerCase();
+  const query = c.typeBuffer;
+  c.typeTimer = window.setTimeout(() => {
+    c.typeTimer = null;
+    c.typeBuffer = "";
+  }, 650);
+  if (!c.open) openCustomSelect(c);
+  const labels = c.optionEls.map((el) => (el.textContent ?? "").trim().toLocaleLowerCase());
+  const start = Math.max(0, c.activeIndex);
+  for (let step = 1; step <= labels.length; step += 1) {
+    const idx = (start + step) % labels.length;
+    if (labels[idx]?.startsWith(query)) {
+      ev.preventDefault();
+      setCustomSelectActive(c, idx, true);
+      return;
+    }
+  }
+}
+
+function enhanceCustomSelect(select: HTMLSelectElement, config: CustomSelectConfig): void {
+  if (customSelects.has(select)) return;
+  customSelectSeq += 1;
+  const menuId = `ui-select-menu-${customSelectSeq}`;
+  const headingId = `ui-select-heading-${customSelectSeq}`;
+
+  const wrap = document.createElement("div");
+  wrap.className = "ui-select";
+  select.parentNode?.insertBefore(wrap, select);
+  wrap.appendChild(select);
+  select.classList.add("ui-select-native");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "ui-select-trigger";
+  trigger.id = `${select.id}-trigger`;
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-controls", menuId);
+  const nativeLabel = select.getAttribute("aria-label");
+  if (nativeLabel) trigger.setAttribute("aria-label", nativeLabel);
+  const valueEl = document.createElement("span");
+  valueEl.className = "ui-select-value";
+  const chevrons = document.createElement("span");
+  chevrons.className = "ui-select-chevrons";
+  chevrons.setAttribute("aria-hidden", "true");
+  chevrons.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9.5 5-5 5 5M7 14.5l5 5 5-5"/></svg>';
+  trigger.append(valueEl, chevrons);
+
+  const menu = document.createElement("div");
+  menu.className = "ui-select-menu";
+  menu.id = menuId;
+  menu.hidden = true;
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-labelledby", headingId);
+
+  wrap.append(trigger, menu);
+  const c: CustomSelectController = {
+    select,
+    wrap,
+    trigger,
+    valueEl,
+    menu,
+    menuId,
+    headingId,
+    config,
+    open: false,
+    activeIndex: -1,
+    optionEls: [],
+    typeBuffer: "",
+    typeTimer: null,
+    observer: new MutationObserver(() => syncEnhancedSelect(select)),
+  };
+  customSelects.set(select, c);
+
+  trigger.addEventListener("click", () => {
+    if (c.open) closeCustomSelect(c, true);
+    else openCustomSelect(c);
+  });
+  trigger.addEventListener("keydown", (ev) => handleCustomSelectKey(c, ev));
+  // 阻止按下选项时把焦点从触发器带走；点击仍会正常触发。
+  menu.addEventListener("mousedown", (ev) => ev.preventDefault());
+  menu.addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest<HTMLDivElement>(".ui-select-option") : null;
+    if (!target || target.getAttribute("aria-disabled") === "true") return;
+    chooseCustomSelectOption(c, Number(target.dataset.index));
+  });
+  c.observer.observe(select, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden", "disabled"] });
+  syncEnhancedSelect(select);
+}
+
+function initCustomSelects(): void {
+  for (const [id, config] of customSelectConfigs) {
+    const select = document.getElementById(id);
+    if (select instanceof HTMLSelectElement) enhanceCustomSelect(select, config);
+  }
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      const target = ev.target instanceof Node ? ev.target : null;
+      for (const c of customSelects.values()) {
+        if (c.open && (!target || !c.wrap.contains(target))) closeCustomSelect(c);
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    "scroll",
+    (ev) => {
+      const target = ev.target instanceof Node ? ev.target : null;
+      for (const c of customSelects.values()) {
+        if (c.open && (!target || !c.menu.contains(target))) closeCustomSelect(c);
+      }
+    },
+    true,
+  );
+  window.addEventListener("resize", () => {
+    for (const c of customSelects.values()) if (c.open) positionCustomSelectMenu(c);
+  });
+}
+
 function initBaudOptions(): void {
   const select = $("sheetBaudPreset") as HTMLSelectElement;
   select.replaceChildren();
@@ -2071,6 +2528,7 @@ for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("di
 
 const sheetDialog = dialogEl();
 sheetDialog.addEventListener("close", () => {
+  closeCustomSelects();
   stopPortPolling();
   // 外层会话弹窗被程序化关闭时，别把目录选择器留在顶层成为孤儿
   const picker = document.getElementById("cwdPickerDialog") as HTMLDialogElement | null;
@@ -2082,5 +2540,6 @@ sheetDialog.addEventListener("close", () => {
 
 applyTheme(currentTheme());
 initBaudOptions();
+initCustomSelects();
 initTerminalSelectionMenu();
 initCwdPicker();

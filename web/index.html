@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <meta name="theme-color" id="themeColor" content="#0a0b0d" />
+  <meta name="theme-color" id="themeColor" content="#131313" />
   <title>cli server</title>
   <link rel="stylesheet" href="/style.css" />
   <script>
@@ -19,14 +19,14 @@
       const light = stored ? stored === "light" : matchMedia("(prefers-color-scheme: light)").matches;
       document.documentElement.dataset.theme = light ? "light" : "dark";
       const meta = document.getElementById("themeColor");
-      if (meta) meta.setAttribute("content", light ? "#f6f6f9" : "#0a0b0d");
+      if (meta) meta.setAttribute("content", light ? "#ffffff" : "#131313");
     })();
   </script>
 </head>
 <body>
   <header>
     <span class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-mark" aria-hidden="true">›_</span>
       <strong>cli server</strong>
     </span>
     <a
@@ -81,13 +81,13 @@
   <section id="appBox" hidden>
     <aside>
       <div class="sessions">
+        <button id="addSession" class="add-session" type="button">
+          <span aria-hidden="true">＋</span> 添加会话
+        </button>
         <div class="list-head">
           <span class="panel-title">会话</span>
           <button id="refresh" class="ghost small" title="刷新会话列表">刷新</button>
         </div>
-        <button id="addSession" class="add-session" type="button">
-          <span aria-hidden="true">＋</span> 添加会话
-        </button>
         <div id="sessionErr" class="err"></div>
         <ul id="sessionList"></ul>
       </div>
@@ -126,10 +126,10 @@
         <div class="field">
           <span class="field-label">波特率</span>
           <div class="baud-picker">
-            <label class="baud-part">
+            <div class="baud-part">
               <span class="sub-label">常用预设</span>
               <select id="sheetBaudPreset" aria-label="常用波特率预设"></select>
-            </label>
+            </div>
             <label class="baud-part">
               <span class="sub-label">自定义</span>
               <input id="sheetBaud" type="text" inputmode="numeric" placeholder="如 250000" autocomplete="off" spellcheck="false" aria-label="自定义波特率数值" aria-describedby="sheetBaudHint" />
@@ -140,10 +140,10 @@
       </div>
 
       <div id="shellFields" hidden>
-        <label class="field">
+        <div class="field">
           <span class="field-label">终端</span>
-          <select id="sheetShell"></select>
-        </label>
+          <select id="sheetShell" aria-label="本地终端类型"></select>
+        </div>
         <div class="field">
           <label class="field-label" for="sheetCwd">工作目录（可选）</label>
           <div class="cwd-field">
