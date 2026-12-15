@@ -1,4 +1,5 @@
 import * as pty from "node-pty";
+import { ensureDefaultWorkdir } from "../core/workspace";
 
 export interface ShellOptions {
   shell?: string;
@@ -49,7 +50,7 @@ export class ShellAdapter {
       name: "xterm-256color",
       cols,
       rows,
-      cwd: cwd ?? process.cwd(),
+      cwd: cwd || ensureDefaultWorkdir(),
       env: { ...process.env, ...env } as Record<string, string>,
     });
     this.proc = proc;

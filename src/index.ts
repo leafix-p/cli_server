@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { buildApp } from "./server/app";
-import { loadConfig, saveConfig, newToken, type AppConfig } from "./config";
+import { defaultConfigPath, loadConfig, saveConfig, newToken, type AppConfig } from "./config";
 import { ApiClient, ApiError } from "./cli/client";
 import { attach } from "./cli/attach";
 
@@ -24,7 +24,8 @@ program
   .option("-b, --bind <addr>", "监听地址")
   .option("--restore", "启动时恢复会话元数据")
   .action(async (opts) => {
-    const cfg = loadConfig(opts.config);
+    const configFile = opts.config ?? defaultConfigPath();
+    const cfg = loadConfig(configFile);
     if (opts.port) cfg.port = Number(opts.port);
     if (opts.bind) cfg.bind = opts.bind;
     try {
@@ -37,7 +38,7 @@ program
     } catch {
       /* 无实例，正常启动 */
     }
-    const app = buildApp({ config: cfg });
+    const app = buildApp({ config: cfg, configFile });
     await app.listen({ port: cfg.port, host: cfg.bind });
     console.log(`cli server 已启动: http://${cfg.bind}:${cfg.port}`);
     console.log(`  operator token: ${cfg.tokens.operator}`);

@@ -7,7 +7,7 @@
 | 文档 | 讲什么 | 适合谁 |
 | --- | --- | --- |
 | [安装与启动](getting-started.md) | 环境、安装构建、前台/后台启动与停止、Windows `run.cmd` 一键脚本、三种 token | 第一次部署的人 |
-| [网页控制台](web-console.md) | 登录与记住 token、主题、添加/设置会话、目录选择器、多标签终端、选区菜单、日志导出与实时保存、MCP 弹窗 | 在浏览器里用的人 |
+| [网页控制台](web-console.md) | 登录与记住 token、主题、添加/设置会话、目录选择器、多标签终端、选区菜单、日志导出与实时保存、MCP 权限与本地/局域网配置、系统设置 | 在浏览器里用的人 |
 | [命令行参考](cli.md) | `serve` / `create` / `open` / `read` / `send` / `attach` 等全部命令、参数、示例与快捷键 | 用终端的人 |
 | [AI 与 MCP 接入](mcp.md) | 7 个 MCP 工具及参数、默认会话、客户端配置、DSH 接入、直接 HTTP 调用示例 | 把 AI 接到串口/终端的人 |
 | [HTTP 与 WebSocket API](http-api.md) | 所有接口、鉴权与权限、会话视图、读取/写入/等待语义、错误码、WebSocket 协议 | 写客户端或脚本的人 |
@@ -19,7 +19,7 @@
 ## 常见路线
 
 - **第一次用**：[安装与启动](getting-started.md) → [网页控制台](web-console.md)。
-- **让 AI 帮我操作串口/终端**：[AI 与 MCP 接入](mcp.md)（网页里点当前会话右上角的「MCP」即可复制配置）。
+- **让 AI 帮我操作串口/终端**：[AI 与 MCP 接入](mcp.md)（网页里点当前会话右上角的「MCP」即可配置该连接的权限并复制本地/局域网配置）。
 - **写自动化脚本 / 自己的客户端**：[HTTP 与 WebSocket API](http-api.md)，或 [命令行参考](cli.md)。
 - **改配置、查限制**：[配置、数据与限制](configuration.md)。
 - **想改代码**：[架构与核心概念](architecture.md) → [开发](development.md)。

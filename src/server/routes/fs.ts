@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs";
 import { access, constants, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { AppError } from "../../core/errors";
+import { ensureDefaultWorkdir } from "../../core/workspace";
 import type { Auth } from "../auth";
 
 export interface FsDirEntry {
@@ -269,6 +270,6 @@ export function registerFsRoutes(app: FastifyInstance, ctx: FsRouteCtx): void {
     if (requested !== undefined && typeof requested !== "string") {
       throw new AppError("BAD_REQUEST", "path must be a single string");
     }
-    return browseDirectories(requested);
+    return browseDirectories(requested, ensureDefaultWorkdir());
   });
 }

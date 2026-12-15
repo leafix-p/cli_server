@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/server/app";
+import { ensureDefaultWorkdir } from "../src/core/workspace";
 
 const H = { authorization: "Bearer op" };
 let dir = "";
@@ -75,6 +76,57 @@ describe("终端会话", () => {
     expect(r.statusCode).toBeGreaterThanOrEqual(400);
     const list = await app.inject({ method: "GET", url: "/api/v1/sessions", headers: H });
     expect(list.json().sessions.length).toBe(0);
+    await app.close();
+  });
+
+  it("工作目录：未选择回退 tmp_cli，显式路径原样保留，清空后回退默认", async () => {
+    const app = await makeApp();
+    const defaultCwd = ensureDefaultWorkdir();
+
+    const implicit = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: H,
+      payload: { kind: "shell", shell: "cmd" },
+    });
+    expect(implicit.statusCode).toBe(201);
+    expect(implicit.json().params.cwd).toBe(defaultCwd);
+    expect(path.basename(implicit.json().params.cwd)).toBe("tmp_cli");
+
+    const empty = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: H,
+      payload: { kind: "shell", shell: "cmd", cwd: "" },
+    });
+    expect(empty.statusCode).toBe(201);
+    expect(empty.json().params.cwd).toBe(defaultCwd);
+
+    const explicitCwd = path.join(dir, "chosen");
+    mkdirSync(explicitCwd, { recursive: true });
+    const explicit = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: H,
+      payload: { kind: "shell", shell: "cmd", cwd: explicitCwd },
+    });
+    expect(explicit.statusCode).toBe(201);
+    expect(explicit.json().params.cwd).toBe(explicitCwd);
+    const explicitId = explicit.json().id as string;
+
+    // 清空工作目录并保存：重启终端后回到默认 tmp_cli
+    const cleared = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/sessions/${explicitId}`,
+      headers: H,
+      payload: { cwd: "" },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().params.cwd).toBe(defaultCwd);
+
+    for (const id of [implicit.json().id, empty.json().id, explicitId]) {
+      await app.inject({ method: "DELETE", url: `/api/v1/sessions/${id}`, headers: H });
+    }
     await app.close();
   });
 });

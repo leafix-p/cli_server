@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildApp } from "../src/server/app";
+import { ensureDefaultWorkdir } from "../src/core/workspace";
 import {
   browseDirectories,
   candidateRoots,
@@ -137,28 +138,36 @@ describe("GET /api/v1/fs/dirs 本机目录浏览", () => {
     }
   });
 
-  it("缺省与空串回退 process.cwd()，相对路径按 cwd 解析并返回绝对路径", async () => {
-    const cwd = path.resolve(process.cwd());
+  it("缺省与空串回退项目根目录下的 tmp_cli，相对路径按默认工作目录解析并返回绝对路径", async () => {
+    const cwd = ensureDefaultWorkdir();
+    expect(cwd).toBe(path.join(path.resolve(process.cwd()), "tmp_cli"));
     for (const url of ["/api/v1/fs/dirs", "/api/v1/fs/dirs?path="]) {
       const r = await app.inject({ method: "GET", url, headers: as("op") });
       expect(r.statusCode).toBe(200);
       const body = r.json();
       expect(body.path).toBe(cwd);
       expect(body.parent).toBe(path.dirname(cwd));
-      expect(body.directories).toContainEqual({ name: "src", path: path.resolve(cwd, "src") });
+      expect(statSync(body.path).isDirectory()).toBe(true);
     }
 
-    // 相对路径按 process.cwd() 解析并规范化，而不是按某个临时目录或进程启动位置
-    const r = await app.inject({ method: "GET", url: dirsUrl("./src/../src/server"), headers: as("op") });
-    expect(r.statusCode).toBe(200);
-    const body = r.json();
-    expect(path.isAbsolute(body.path)).toBe(true);
-    expect(body.path).toBe(path.resolve(cwd, "src", "server"));
-    expect(body.parent).toBe(path.resolve(cwd, "src"));
-    expect(body.directories).toContainEqual({
-      name: "routes",
-      path: path.resolve(cwd, "src", "server", "routes"),
-    });
+    // 相对路径按默认工作目录解析并规范化
+    const rel = await mkdtemp(path.join(cwd, "ttyhub-fs-rel-"));
+    try {
+      await mkdir(path.join(rel, "nested", "leaf"), { recursive: true });
+      const r = await app.inject({
+        method: "GET",
+        url: dirsUrl(`./${path.basename(rel)}/nested/../nested`),
+        headers: as("op"),
+      });
+      expect(r.statusCode).toBe(200);
+      const body = r.json();
+      expect(path.isAbsolute(body.path)).toBe(true);
+      expect(body.path).toBe(path.resolve(rel, "nested"));
+      expect(body.parent).toBe(path.resolve(rel));
+      expect(body.directories).toEqual([{ name: "leaf", path: path.resolve(rel, "nested", "leaf") }]);
+    } finally {
+      await rm(rel, { recursive: true, force: true });
+    }
   });
 
   it("路径空白保真：仅缺省/null/空串回退 cwd，任何非空路径（含纯空白）原样保留不 trim", () => {
@@ -219,8 +228,8 @@ describe("GET /api/v1/fs/dirs 本机目录浏览", () => {
     expect(viaWhitespace.parent).toBe(path.resolve(spaces));
     expect(viaWhitespace.directories).toEqual([]);
 
-    // HTTP 查询串解出的纯空白不再当默认目录：按字面解析为 <process.cwd()>/<两个空格>，仓库下不存在则报可读 400
-    const cwd = path.resolve(process.cwd());
+    // HTTP 查询串解出的纯空白不再当默认目录：按字面解析为 <tmp_cli>/<两个空格>，不存在则报可读 400
+    const cwd = ensureDefaultWorkdir();
     const blank = await app.inject({ method: "GET", url: "/api/v1/fs/dirs?path=%20%20", headers: as("op") });
     expect(blank.statusCode).toBe(400);
     expect(blank.json().message).toContain(`目录不存在：${path.resolve(cwd, "  ")}`);

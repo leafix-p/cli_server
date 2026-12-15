@@ -6,6 +6,7 @@ import { ShellAdapter } from "../adapters/shell";
 import { resolveShell } from "../core/shells";
 import { AppError } from "../core/errors";
 import { deviceKeyOfPort } from "../core/ports";
+import { ensureDefaultWorkdir } from "../core/workspace";
 import type { AppConfig } from "../config";
 import type { Session } from "../core/session";
 import type { SessionRegistry } from "../core/registry";
@@ -56,11 +57,12 @@ export class DefaultSessionService implements SessionService {
   ) {}
 
   async create(input: CreateRequest): Promise<Session> {
+    const params = input.kind === "shell" ? this.withDefaultCwd(input.params) : input.params;
     const session = this.registry.create({
       id: undefined,
       name: input.name,
       kind: input.kind,
-      params: input.params,
+      params,
       createdBy: input.createdBy,
       deviceKey: input.deviceKey,
     });
@@ -70,11 +72,11 @@ export class DefaultSessionService implements SessionService {
 
     try {
       if (input.kind === "serial") {
-        const adapter = this.buildSerial(session, input.params);
+        const adapter = this.buildSerial(session, params);
         await adapter.open();
         this.attached.set(session.id, { adapter, shell: null });
       } else {
-        const shell = this.buildShell(session, input.params);
+        const shell = this.buildShell(session, params);
         await shell.start();
         this.attached.set(session.id, { adapter: null, shell });
       }
@@ -84,6 +86,13 @@ export class DefaultSessionService implements SessionService {
       throw err;
     }
     return session;
+  }
+
+  /** 本地终端未选择工作目录（缺省或空串）时落到 <项目根>/tmp_cli，并写回会话参数便于查看。 */
+  private withDefaultCwd(params: Record<string, unknown>): Record<string, unknown> {
+    const cwd = params.cwd;
+    if (typeof cwd === "string" && cwd !== "") return params;
+    return { ...params, cwd: ensureDefaultWorkdir() };
   }
 
   private buildSerial(session: Session, params: Record<string, unknown>): SerialAdapter {
@@ -112,7 +121,7 @@ export class DefaultSessionService implements SessionService {
       {
         shell: spec.command,
         args: [...spec.args, ...((params.args as string[] | undefined) ?? [])],
-        cwd: params.cwd as string | undefined,
+        cwd: (params.cwd as string | undefined) || ensureDefaultWorkdir(),
         cols: (params.cols as number) ?? 120,
         rows: (params.rows as number) ?? 30,
       },
@@ -176,7 +185,8 @@ export class DefaultSessionService implements SessionService {
       }
     } else {
       if (patch.shell !== undefined) next.shell = patch.shell;
-      if (patch.cwd !== undefined) next.cwd = patch.cwd;
+      if (patch.cwd !== undefined) next.cwd = patch.cwd === "" ? ensureDefaultWorkdir() : patch.cwd;
+      else if (next.cwd === undefined || next.cwd === "") next.cwd = ensureDefaultWorkdir();
       const changed = patch.shell !== undefined || patch.cwd !== undefined;
       if (changed) {
         session.appendSys("reconfigure", { ...detail, shell: next.shell, cwd: next.cwd });

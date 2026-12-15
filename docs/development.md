@@ -22,7 +22,7 @@ npm install
 | `npm run build` | 先 `build:cli` 再 `build:web` |
 | `npm run serve` | `node dist/index.js serve`（默认 `0.0.0.0:8848`，需已构建并在项目根运行） |
 
-测试覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、MCP、目录浏览、WebSocket 等）。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
+测试覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
 
 ## 构建产物与注意事项
 
@@ -52,13 +52,17 @@ src/
     prompt.ts         行尾提示符检测
     ports.ts          串口枚举与 PortView
     shells.ts         终端预设解析
+    workspace.ts      项目根目录查找、默认临时工作目录 <项目根>/tmp_cli
     types.ts / errors.ts
   adapters/
     serial.ts         SerialAdapter（serialport，错误映射，自动重连）
     shell.ts          ShellAdapter（node-pty，启动/写入/resize/关闭）
   server/
     app.ts            buildApp：Fastify、静态资源、/api/v1 路由、错误处理
-    auth.ts           Auth：Bearer/Cookie、requireRead/Write/Operator、CSRF
+    auth.ts           Auth：Bearer/Cookie、requireRead/Write/Operator、CSRF、独立 MCP 连接 token 解析
+    mcp-connections.ts 每个会话的 MCP 连接专属 token 与可修改角色（内存态）
+    network.ts        局域网 IPv4 排序与本地/局域网 MCP 地址推导
+    settings.ts       技术设置定义表、校验、运行时应用与配置持久化
     service.ts        DefaultSessionService：create/write/signal/resize/reconfigure/reconnect/exportStream/close
     ws.ts             /ws/sessions/:id：init 快照、实时 chunk、input、resize
     routes/
@@ -68,12 +72,13 @@ src/
       log.ts          GET log（磁盘历史）
       ports.ts        GET ports
       fs.ts           GET fs/dirs（目录浏览）
+      settings.ts     GET/PATCH settings
   cli/
     client.ts         ApiClient（HTTP 调用）
     attach.ts         本地终端 raw 模式接入（Ctrl-A d / q）
   mcp/
     server.ts         MCP stdio server、TOOLS 定义、callTool → HTTP
-web/                  index.html、main.ts、style.css（xterm.js + FitAddon）
+web/                  index.html、main.ts、settings.ts（可复用系统设置字段组件）、style.css（xterm.js + FitAddon）
 test/                 vitest 测试
 scripts/
   run.ps1             Windows 一键脚本；run.cmd 透传参数
@@ -88,6 +93,14 @@ docs/
 ```
 
 内部实现说明见 [架构与核心概念](architecture.md)。
+
+## 扩展系统设置
+
+系统设置弹窗是 schema 驱动的：`src/server/settings.ts` 中的 `DEFINITIONS` 是唯一登记处，`web/settings.ts` 按服务端返回的 `groups[].items` 自动渲染。
+
+1. **新增配置项**（常见类型）：在 `DEFINITIONS` 增加一条定义，给它 `key`、`group`、`label`、`description`、`kind`（`select` / `number` / `text` / `toggle`）、`get` / `set`、`validate`，按需提供 `options`、`min` / `max` / `step`、`unit`、`placeholder`。`get` / `set` 直接读写运行时 `AppConfig`，因此修改后会立即影响使用该配置的路由/服务；配置会随 `saveConfig` 写入 `config.json`。同时补测试到 `test/api-settings.test.ts`。
+2. **新增控件类型**：在 `web/settings.ts` 实现一个返回 `{ element, control, setDisabled }` 的渲染器，并注册到 `SETTING_FIELD_RENDERERS`；新增项样式放在 `web/style.css` 的「系统设置弹窗」段落。
+3. **不需要改的地方**：弹窗分组、标签、描述、只读角色禁用、自动保存、错误回退、焦点恢复都由通用组件处理。
 
 ## 冒烟脚本
 

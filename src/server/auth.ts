@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AppConfig, Role } from "../config";
 import { AppError } from "../core/errors";
+import type { McpConnectionStore } from "./mcp-connections";
 
 export interface Identity {
   role: Role;
@@ -8,13 +9,16 @@ export interface Identity {
 }
 
 export class Auth {
-  constructor(private readonly cfg: AppConfig) {}
+  constructor(
+    private readonly cfg: AppConfig,
+    private readonly mcpConnections?: McpConnectionStore,
+  ) {}
 
   roleOf(token: string): Role | null {
     for (const role of ["operator", "agent", "viewer"] as Role[]) {
       if (this.cfg.tokens[role] === token) return role;
     }
-    return null;
+    return this.mcpConnections?.roleOfToken(token) ?? null;
   }
 
   identity(req: FastifyRequest): Identity | null {

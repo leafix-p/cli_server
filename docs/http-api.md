@@ -104,7 +104,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | GET | `/sessions` | 读 | 会话列表 |
 | POST | `/sessions[?reuse=true]` | operator / agent | 创建会话 |
 | GET | `/sessions/:id` | 读 | 会话详情 |
-| GET | `/sessions/:id/mcp` | 读 | 生成该会话的 MCP 连接配置（token 按调用者角色） |
+| GET | `/sessions/:id/mcp` | 读 | 生成该会话的本地/局域网 MCP 连接配置（未配置权限时 token 按调用者角色） |
+| PATCH / PUT | `/sessions/:id/mcp` | operator | 配置该会话 MCP 连接的权限（viewer / agent / operator） |
 | GET | `/sessions/:id/export[?name=]` | 读 | 下载完整输出日志（流式） |
 | PATCH | `/sessions/:id` | operator / agent | 改名 / 修改连接参数（重开串口、重启终端） |
 | DELETE | `/sessions/:id` | operator；agent 仅自建 | 销毁会话并释放设备 |
@@ -114,6 +115,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | POST | `/sessions/:id/write` | operator / agent | 写入 + 读取/等待输出 |
 | POST | `/sessions/:id/signal` | operator / agent | 写入 Ctrl-C / break 字节 |
 | GET | `/sessions/:id/log` | 读 | 查询磁盘历史日志（可跨重启） |
+| GET | `/settings` | 读 | 读取系统技术设置、可选值与运行信息 |
+| PATCH | `/settings` | operator | 修改并持久化系统技术设置 |
 | WS | `/ws/sessions/:id`（无 `/api/v1`） | cookie 或 query token | 双向实时流 |
 
 “读”= operator / agent / viewer 均可。除匿名接口外，缺少有效身份一律 `401 UNAUTHORIZED`；写接口遇到 viewer 返回 `403 FORBIDDEN`（`viewer token is read-only`）。
@@ -134,7 +137,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | `rtscts` | boolean | serial | 硬件流控，默认 false |
 | `shell` | string | shell | 预设名（`powershell` / `pwsh` / `cmd` / `bash` / `wsl` 等，Linux 还支持 `sh` / `zsh`）或可执行文件绝对路径；缺省用配置 `shell.default` |
 | `args` | string[] | shell | 追加传给 shell 的参数 |
-| `cwd` | string | shell | 工作目录，默认服务进程当前目录 |
+| `cwd` | string | shell | 工作目录；未传或为空串时默认 `<项目根>/tmp_cli`（自动创建），显式路径原样使用 |
 | `cols` / `rows` | number | shell | PTY 初始列/行数，默认 120 / 30 |
 
 - **设备独占**：同一串口同一时刻只允许一个会话持有。重复创建返回 `409 SESSION_EXISTS`（`detail.existingId` 为已有会话 id）。`?reuse=true` 时若同一 `path` 已有会话，直接返回已有会话（200）而不新建；复用只对 serial 的 `path` 生效，终端会话不复用。
@@ -355,19 +358,53 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 ## MCP 连接信息
 
-`GET /sessions/:id/mcp`，读权限。返回针对该会话生成的 MCP 客户端配置，token 使用**调用者自己的角色**对应的配置 token：
+`GET /sessions/:id/mcp`，读权限。返回针对该会话生成的 MCP 客户端配置。未手动配置过连接权限时，token 使用**调用者自己的角色**对应的静态配置 token（保持原有行为）；通过下面的权限接口配置后，使用该会话 MCP 连接的独立 token，并按配置的角色返回。低权限调用者不会拿到高于自身角色的连接凭据（此时回退到调用者自己角色的静态 token）。
 
 | 字段 | 说明 |
 | --- | --- |
 | `session` | 会话视图 |
 | `label` | 给人看的名字：串口 `串口 COM3 @115200 · <name>`；终端 `终端 <params.shell 或会话 id> · <name>`（无名称时省略 ` · <name>` 部分） |
-| `role` | 调用者角色（`operator` / `agent` / `viewer`） |
-| `url` | 由请求的 `Host` 推导的 broker 地址 |
+| `role` / `permission` | 本次返回配置实际生效的连接角色（`operator` / `agent` / `viewer`） |
+| `configured` | 是否已使用为该会话配置的专属连接 token |
+| `permissions` | 当前调用者可分配的权限数组；仅 `operator` 为 `["viewer","agent","operator"]`，其他角色为空数组 |
+| `url` | 兼容旧客户端：由请求 `Host` 推导的 broker 地址，对应顶层 `command` / `args` / `config` |
 | `command` | 运行当前进程的 Node 可执行文件路径 |
-| `args` | `[<当前入口脚本>, "mcp", "--url", <url>, "--session", <会话id>, "--token", <该角色的 token>]` |
-| `config` | 可直接使用的配置：`{ "mcpServers": { "ttyhub-<id>": { "command": ..., "args": [...] } } }` |
+| `args` / `config` | 顶层向后兼容的默认配置；`args` 为 `[<入口脚本>, "mcp", "--url", <url>, "--session", <id>, "--token", <token>]`，`config` 为 `mcpServers` 片段 |
+| `local` | 本地配置：`{ available: true, url: "http://127.0.0.1:<port>", args, config }`，始终指向本机回环地址 |
+| `lan` | 局域网配置：可用时 `{ available: true, url, addresses, args, config }`（`addresses` 是探测/推导出的候选地址，`url` 为首选）；不可用时 `{ available: false, url: null, args: [], config: null, addresses: [], reason }` |
 
-网页的「MCP 连接」弹窗就是调用此接口，默认把 token 显示为 `<token>` 打码；「复制配置」时使用 `config` 的明文。注意响应本身包含真实 token，请只在可信环境传输和保存。
+局域网地址规则：`bind=127.0.0.1`（或其他回环地址）时不可用；监听具体非回环地址时使用该地址；监听 `0.0.0.0` / `::` 时优先使用请求的非回环 `Host`，否则探测实体网卡的私有 IPv4（实体网卡优先，VMware/Hyper-V/VPN/代理等虚拟网卡靠后）。`local` 与 `lan` 只有 `--url` 不同。
+
+网页的「MCP 连接」弹窗就是调用此接口，默认把 token 显示为 `<token>` 打码；「复制本地配置」「复制局域网配置」分别使用 `local.config`、`lan.config` 的明文。注意响应本身包含真实 token，请只在可信环境传输和保存。
+
+### 配置会话 MCP 连接权限
+
+`PATCH /sessions/:id/mcp` 或 `PUT /sessions/:id/mcp`，仅 **operator** 可调用（cookie 需 CSRF）。请求体 `{ "role": "viewer" | "agent" | "operator" }`（也接受同值的 `permission` 字段；其他值 `400`，`agent`/`viewer` 调用 `403`，会话不存在 `404`，匿名 `401`）。
+
+- 首次调用为该会话签发一条独立的连接 token；响应结构与 `GET` 相同，`role` 为新角色、`configured: true`。
+- 后续修改角色沿用同一 token，不轮换；已复制出去的配置立即按新角色生效。
+- 连接 token 可在 `Authorization: Bearer <token>`、WebSocket `?token=` 等所有接受静态 token 的位置使用，`/login` 也认可；会话被 `DELETE` 后立即失效。连接凭据仅保存在服务进程内存中，服务重启即失效。
+
+### 系统设置
+
+`GET /api/v1/settings`（任意已登录角色可读）返回：
+
+```json
+{
+  "groups": [{ "id": "terminal", "title": "终端与读写", "description": "...", "items": [{ "key": "defaults.lineEnding", "label": "默认行结束符", "description": "...", "type": "select", "value": "cr", "options": [{ "value": "cr", "label": "CR · \\r（回车）" }] }] }],
+  "values": { "shell.default": "powershell", "defaults.lineEnding": "cr", "defaults.readTimeoutMs": 25000, "defaults.maxBytes": 262144 },
+  "runtime": { "projectRoot": "<项目根绝对路径>", "defaultWorkdir": "<项目根>/tmp_cli" }
+}
+```
+
+`PATCH /api/v1/settings`，仅 **operator**（cookie 需 CSRF）。请求体 `{ "values": { "<key>": <value>, ... } }`，也支持单键 `{ "key": "<key>", "value": <value> }`。先全量校验，任一项未知/非法返回 `400` 且不应用任何修改；通过后立即更新运行时配置并写回当前 `serve` 的配置文件，返回新的完整设置视图。
+
+| key | 类型 / 范围 | 运行时作用 |
+| --- | --- | --- |
+| `shell.default` | 可解析的终端预设名或可执行路径 | 新建未指定 shell 的终端会话时的默认值 |
+| `defaults.lineEnding` | `cr` / `crlf` / `lf` | `mode:"line"` 写入追加的结束符 |
+| `defaults.readTimeoutMs` | 整数 1000–120000 | 未指定 `timeout` 的读取等待上限 |
+| `defaults.maxBytes` | 整数 1024–4194304 | 未指定 `maxBytes` 的单次读取上限 |
 
 ## 终端、串口与目录
 
@@ -389,7 +426,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 | 查询参数 | 说明 |
 | --- | --- |
-| `path` | 省略或空字符串 `""` 时使用服务进程的当前工作目录；相对路径相对该目录解析；支持绝对路径。Windows 下单独的 `"C:"` 视作 `C:\`。非空路径原样处理（包括首尾空格）；含 NUL 字节返回 `BAD_REQUEST`；`path` 不是单个字符串返回 `BAD_REQUEST` |
+| `path` | 省略或空字符串 `""` 时使用默认工作目录 `<项目根>/tmp_cli`；相对路径相对该默认目录解析；支持绝对路径。Windows 下单独的 `"C:"` 视作 `C:\`。非空路径原样处理（包括首尾空格）；含 NUL 字节返回 `BAD_REQUEST`；`path` 不是单个字符串返回 `BAD_REQUEST` |
 
 响应：
 

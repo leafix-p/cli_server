@@ -126,7 +126,7 @@ CLI (commander)              Web UI (xterm.js)          MCP stdio server (7 tool
 
 ### ShellAdapter（node-pty）
 
-- `start()` 用 `node-pty` 启动真实终端进程：`name: "xterm-256color"`、传入的 `cols/rows`（默认 120/30）、`cwd`（默认服务进程当前目录）、继承 `process.env`。预设与参数由 `resolveShell` 解析：`shell` 可以是预设名、PATH 中的可执行文件名或可执行文件绝对路径；最终命令行是预设参数 + 用户 `args`。
+- `start()` 用 `node-pty` 启动真实终端进程：`name: "xterm-256color"`、传入的 `cols/rows`（默认 120/30）、`cwd`（未指定或为空时由服务层落回 `<项目根>/tmp_cli`）、继承 `process.env`。预设与参数由 `resolveShell` 解析：`shell` 可以是预设名、PATH 中的可执行文件名或可执行文件绝对路径；最终命令行是预设参数 + 用户 `args`。
 - 进程输出：`onData` 把 node-pty 给出的 UTF-8 字符串转成字节后作为 `out`（`source: "process"`）；启动成功记录 `sys started {shell, pid}`；进程退出时 `onExit` 把会话状态置为 `closed` 并记录 `sys exited {exitCode}`。回调只认当前这次启动的进程，旧进程迟到的 data/exit 不会写进新会话。
 - `write` 把字节按 UTF-8 转成字符串写给 PTY；进程不存在或已关闭时静默忽略（`in` 仍会被服务层记入会话）。`resize` 调用 PTY resize，仅对终端有效。
 - `close()` 先 `kill` 当前 PTY 再等待其退出事件，最多等 `SHELL_CLOSE_TIMEOUT_MS = 2000 ms`；超时则摘除引用，使旧进程此后的回调被身份校验拦掉。重复调用共享同一次关闭。用于删除会话与终端重配/重启。

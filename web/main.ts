@@ -1,6 +1,7 @@
 import "@xterm/xterm/css/xterm.css";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { mountSettingsDialog, type SettingValue, type SettingsView } from "./settings";
 
 interface PortInfo {
   path: string;
@@ -45,6 +46,8 @@ const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1
 const DEFAULT_BAUD = 115200;
 /** 下拉里的「自定义」哨兵值：永远不作为设备节点或波特率提交 */
 const PORT_MANUAL_VALUE = "__ttyhub_manual_port__";
+/** 没有检测到设备时下拉里的禁用占位项（不是真实设备节点） */
+const PORT_PLACEHOLDER_VALUE = "__ttyhub_no_port__";
 const BAUD_CUSTOM_VALUE = "__ttyhub_custom_baud__";
 const STORAGE_PORT = "ttyhub.lastPort";
 const STORAGE_BAUD = "ttyhub.lastBaud";
@@ -134,15 +137,19 @@ let role = "";
 let activeId: string | null = null;
 let lastSessions: SessionInfo[] = [];
 let portCache: PortInfo[] = [];
-type PortViewMode = "none" | "single" | "select";
-let portViewMode: PortViewMode = "none";
+type PortSelectionMode = "none" | "detected" | "manual";
+/** 端口下拉当前的选择状态：检测到的设备 / 手动输入 / 尚未选择 */
+let portSelectionMode: PortSelectionMode = "none";
+/** 手动输入框里的草稿：切到下拉设备再切回来时不丢用户输入 */
+let portManualDraft = "";
+/** 当前选中的检测设备路径（手动模式下保留上一次检测选择，方便预填输入框） */
+let portDetectedValue = "";
 /** 上次真正写入 DOM 的端口列表签名；轮询结果一样就不碰 DOM，打开中的下拉不会被关掉 */
 let portRenderSig: string | null = null;
 /** 是否至少成功拿到过一次检测结果（成功返回 0 个设备也算），用来区分「真的没有设备」和「检测失败」 */
 let portHasSnapshot = false;
 /** 最近一次检测是否失败；失败不清缓存/不重建控件，仅更新提示并在下次成功后自动恢复 */
 let portDetectionFailed = false;
-let portManualOption: HTMLOptionElement | null = null;
 let portFetchSeq = 0;
 let baudCustomOption: HTMLOptionElement | null = null;
 let shellCache: ShellInfo[] = [];
@@ -193,6 +200,11 @@ async function login(token: string, remember: boolean): Promise<void> {
   $("logout").hidden = false;
   $("status").textContent = role === "viewer" ? "已登录: viewer（只读）" : `已登录: ${role}`;
   $("status").dataset.authed = "1";
+  $("status").setAttribute("role", "button");
+  $("status").tabIndex = 0;
+  $("status").title = "打开系统设置";
+  $("status").setAttribute("aria-haspopup", "dialog");
+  $("status").setAttribute("aria-controls", "settingsDialog");
   applyRole();
   await refreshSessions();
   updateAsideFades();
@@ -283,132 +295,158 @@ function updatePortHint(): void {
   const hint = $("sheetPortHint");
   const count = portCache.length;
   let text: string;
-  if (portDetectionFailed) {
+  if (portSelectionMode === "manual") {
+    text =
+      portDetectionFailed && !portHasSnapshot
+        ? "串口检测失败，仍可手动填写完整设备节点"
+        : "正在手动输入端口：请填写完整设备节点（如 COM11 或 /dev/ttyUSB0）";
+  } else if (portDetectionFailed) {
     text = portHasSnapshot
       ? "检测失败，当前显示上次检测结果"
-      : "串口检测失败，请手动填写完整设备节点，或点「重新检测」重试";
+      : "串口检测失败，请在下拉中选择「手动输入其他设备节点」，或点「重新检测」重试";
   } else if (count === 0) {
-    text = "没有检测到串口设备，请手动填写完整设备节点（如 COM11 或 /dev/ttyUSB0）";
-  } else if (count === 1) {
-    text = "检测到 1 个设备，可点选或手动输入其他设备节点";
+    text = "没有检测到串口设备；下拉选择「手动输入其他设备节点」后可填写完整设备节点";
   } else {
-    text = `检测到 ${count} 个设备，可下拉选择或手动输入其他节点`;
+    text = `检测到 ${count} 个设备，可下拉选择；其他节点请选「手动输入其他设备节点」`;
   }
   if (hint.textContent !== text) hint.textContent = text;
 }
 
 /**
- * 检测结果只有三种布局：
- * - 0 个：只留手动输入和提示；
- * - 1 个：一行紧凑的设备按钮，点选即可；
- * - 2 个及以上：一个原生 select 收纳全部设备，不再平铺多行。
- * 手动输入框始终保留，select 里的「手动输入」选项只负责把焦点交过去。
+ * 端口始终只有一个下拉框（增强为自定义下拉）：
+ * - 检测到的设备按顺序列出；
+ * - 末尾固定是「手动输入其他设备节点…」操作项；
+ * - 0 个设备时最前面是禁用的占位项，仍然可以从下拉选择手动输入。
+ * 手动输入框只有在已经选了「手动输入其他设备节点」时才显示并获得焦点；
+ * 选择任一检测设备时隐藏输入框并直接使用该设备节点提交。
  */
 function renderPortDevices(): void {
   const select = $("sheetPortSelect") as HTMLSelectElement;
-  const single = $("sheetPortSingle") as HTMLButtonElement;
   const input = $("sheetPort") as HTMLInputElement;
-  const active = document.activeElement;
-  const count = portCache.length;
-  const nextMode: PortViewMode = count === 0 ? "none" : count === 1 ? "single" : "select";
+  const options = document.createDocumentFragment();
+  if (portCache.length === 0) {
+    const placeholder = document.createElement("option");
+    placeholder.value = PORT_PLACEHOLDER_VALUE;
+    placeholder.textContent = "未检测到串口设备";
+    placeholder.disabled = true;
+    options.appendChild(placeholder);
+  }
+  for (const p of portCache) {
+    const opt = document.createElement("option");
+    opt.value = p.path;
+    opt.textContent = formatPortOption(p);
+    options.appendChild(opt);
+  }
+  const manual = document.createElement("option");
+  manual.value = PORT_MANUAL_VALUE;
+  manual.textContent = "手动输入其他设备节点…";
+  options.appendChild(manual);
+  select.replaceChildren(options);
 
-  portManualOption = null;
-  if (nextMode === "select") {
-    const options = document.createDocumentFragment();
-    for (const p of portCache) {
-      const opt = document.createElement("option");
-      opt.value = p.path;
-      opt.textContent = formatPortOption(p);
-      options.appendChild(opt);
+  if (portSelectionMode === "manual") {
+    select.value = PORT_MANUAL_VALUE;
+    input.value = portManualDraft;
+  } else if (portSelectionMode === "detected") {
+    if (portDetectedValue && portCache.some((p) => p.path === portDetectedValue)) {
+      select.value = portDetectedValue;
+      input.value = portDetectedValue;
+    } else if (portDetectedValue) {
+      // 选中的设备在轮询中消失：切到手动输入并保留旧节点，避免悄无声息换成别的设备
+      portSelectionMode = "manual";
+      portManualDraft = portDetectedValue;
+      select.value = PORT_MANUAL_VALUE;
+      input.value = portManualDraft;
+    } else {
+      portSelectionMode = "none";
+      select.value = PORT_PLACEHOLDER_VALUE;
+      input.value = "";
     }
-    const manual = document.createElement("option");
-    manual.value = PORT_MANUAL_VALUE;
-    manual.textContent = "手动输入其他设备节点…";
-    options.appendChild(manual);
-    select.replaceChildren(options);
-    portManualOption = manual;
-
-    single.hidden = true;
-    single.replaceChildren();
-    single.removeAttribute("data-path");
-    single.removeAttribute("title");
-    select.hidden = false;
-  } else if (nextMode === "single") {
-    const p = portCache[0]!;
-    const children: HTMLElement[] = [];
-    const path = document.createElement("span");
-    path.className = "port-path";
-    path.textContent = p.path;
-    children.push(path);
-    if (p.label && p.label !== p.path) {
-      const label = document.createElement("span");
-      label.className = "port-label";
-      label.textContent = p.label;
-      children.push(label);
-    }
-    if (p.busy) {
-      const flag = document.createElement("span");
-      flag.className = "port-flag";
-      flag.textContent = "已打开";
-      children.push(flag);
-    }
-    single.replaceChildren(...children);
-    single.dataset.path = p.path;
-    single.title = `选择 ${formatPortOption(p)}`;
-
-    select.hidden = true;
-    select.replaceChildren();
-    single.hidden = false;
   } else {
-    select.hidden = true;
-    select.replaceChildren();
-    single.hidden = true;
-    single.replaceChildren();
-    single.removeAttribute("data-path");
-    single.removeAttribute("title");
-  }
-
-  portViewMode = nextMode;
-  updatePortHint();
-  syncPortSelection();
-  syncEnhancedSelect(select);
-
-  // 数据变化导致布局切换时，如果焦点正落在被隐藏的控件上，交给新布局里的可见控件
-  if (dialogEl().open) {
-    const selectTrigger = customSelects.get(select)?.trigger;
-    if ((active === select || active === selectTrigger) && nextMode !== "select") {
-      (nextMode === "single" ? single : input).focus();
-    } else if (active === single && nextMode !== "single") {
-      (nextMode === "select" ? (selectTrigger ?? select) : input).focus();
+    // 尚未选择时：有设备就自动首选空闲设备（没有空闲取第一个）并显示在下拉里
+    const preferred = portCache.find((p) => !p.busy) ?? portCache[0];
+    if (preferred) {
+      portSelectionMode = "detected";
+      portDetectedValue = preferred.path;
+      select.value = preferred.path;
+      input.value = preferred.path;
+    } else {
+      select.value = PORT_PLACEHOLDER_VALUE;
+      input.value = "";
     }
   }
+
+  syncPortSelection();
 }
 
+/** 把当前选择状态同步到下拉、手动输入框显隐与提示。 */
 function syncPortSelection(): void {
   const input = $("sheetPort") as HTMLInputElement;
-  const single = $("sheetPortSingle") as HTMLButtonElement;
   const select = $("sheetPortSelect") as HTMLSelectElement;
-  const current = input.value.trim();
-  if (portViewMode === "single") {
-    const p = portCache[0];
-    single.setAttribute("aria-pressed", String(Boolean(p && p.path === current)));
-    syncEnhancedSelect(select);
-    return;
-  }
-  if (portViewMode !== "select" || !portManualOption) {
-    syncEnhancedSelect(select);
-    return;
-  }
-  if (portCache.some((p) => p.path === current)) {
-    portManualOption.textContent = "手动输入其他设备节点…";
-    select.value = current;
-  } else {
-    // 当前值不在检测列表（编辑旧会话、未枚举设备、刚拔掉）时保留为一个可选项
-    portManualOption.textContent = current ? `${current} · 手动输入` : "手动输入其他设备节点…";
+  const manual = portSelectionMode === "manual";
+  input.hidden = !manual;
+  if (manual) {
     select.value = PORT_MANUAL_VALUE;
+  } else if (portSelectionMode === "detected") {
+    select.value = portDetectedValue;
+    input.value = portDetectedValue;
+  } else {
+    select.value = PORT_PLACEHOLDER_VALUE;
+    input.value = "";
   }
+  updatePortHint();
   select.title = select.selectedOptions[0]?.textContent ?? "";
   syncEnhancedSelect(select);
+}
+
+/** 打开/切换会话时根据已有参数或上次记忆决定端口选择状态。 */
+function initializePortSelection(desired: string): void {
+  const input = $("sheetPort") as HTMLInputElement;
+  if (desired && portCache.some((p) => p.path === desired)) {
+    portSelectionMode = "detected";
+    portDetectedValue = desired;
+    portManualDraft = "";
+    input.value = desired;
+  } else if (desired) {
+    // 已有会话的自定义节点或上次手输的节点不在检测列表里：直接进入手动模式并回填
+    portSelectionMode = "manual";
+    portDetectedValue = "";
+    portManualDraft = desired;
+    input.value = desired;
+  } else {
+    const preferred = portCache.find((p) => !p.busy) ?? portCache[0];
+    if (preferred) {
+      portSelectionMode = "detected";
+      portDetectedValue = preferred.path;
+      portManualDraft = "";
+      input.value = preferred.path;
+    } else {
+      portSelectionMode = "none";
+      portDetectedValue = "";
+      portManualDraft = "";
+      input.value = "";
+    }
+  }
+  syncPortSelection();
+}
+
+/** 用户在下拉里选择了检测到的设备：隐藏手动输入框，直接用该节点。 */
+function chooseDetectedPort(path: string): void {
+  const input = $("sheetPort") as HTMLInputElement;
+  portSelectionMode = "detected";
+  portDetectedValue = path;
+  input.value = path;
+  syncPortSelection();
+}
+
+/** 用户在下拉里点击了「手动输入其他设备节点」：这时才显示输入框并聚焦。 */
+function enterManualPortMode(): void {
+  const input = $("sheetPort") as HTMLInputElement;
+  portSelectionMode = "manual";
+  if (!portManualDraft) portManualDraft = portDetectedValue;
+  input.value = portManualDraft;
+  syncPortSelection();
+  input.focus();
+  input.select();
 }
 
 let portPollTimer: number | null = null;
@@ -502,9 +540,12 @@ async function refreshSessions(): Promise<void> {
     };
 
     const close = document.createElement("button");
+    close.type = "button";
     close.className = "close";
-    close.textContent = "×";
+    // 用线宽统一的 SVG 而非字体里的 ×，避免不同系统字体下字形重心偏移
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
     close.title = "关闭会话并释放设备";
+    close.setAttribute("aria-label", `关闭会话 ${sessionLabel(s)}`);
     close.onclick = (ev) => {
       ev.stopPropagation();
       void closeSession(s.id);
@@ -1275,7 +1316,7 @@ function createTab(s: SessionInfo): TabRecord {
       : "当前来源不支持写本地文件，点开看替代方案",
   );
   saveButton.setAttribute("aria-pressed", "false");
-  const mcpButton = mkButton("mcp", "MCP", "复制这个会话的 MCP 连接配置");
+  const mcpButton = mkButton("mcp", "MCP", "配置这个会话的 MCP 连接权限并复制连接配置");
   actions.append(reconnect, exportButton, saveButton, mcpButton);
 
   const body = document.createElement("div");
@@ -1468,8 +1509,15 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   }
 
   ($("sheetName") as HTMLInputElement).value = editing?.name ?? "";
-  ($("sheetPort") as HTMLInputElement).value =
+  const desiredPort =
     editing?.kind === "serial" ? (editing.params?.path ?? "") : (localStorage.getItem(STORAGE_PORT) ?? "");
+  // 每次打开都从干净状态开始，等端口检测结果回来后再决定选中检测设备还是手动输入
+  portSelectionMode = "none";
+  portManualDraft = "";
+  portDetectedValue = "";
+  const portInput = $("sheetPort") as HTMLInputElement;
+  portInput.value = "";
+  portInput.hidden = true;
   const baud = editing?.kind === "serial" ? editing.params?.baudRate : undefined;
   ($("sheetBaud") as HTMLInputElement).value = String(baud ?? localStorage.getItem(STORAGE_BAUD) ?? DEFAULT_BAUD);
   syncBaudPreset();
@@ -1484,13 +1532,8 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
       : "保存后会重启该终端进程，正在跑的命令会被结束。";
 
   await Promise.all([refreshPortList(), refreshShellList()]);
-  const portInput = $("sheetPort") as HTMLInputElement;
-  // 新建且没填过才自动首选（优先空闲设备）；编辑会话的已有 path 和用户手输值一律不动
-  if (sheet.mode === "create" && !portInput.value.trim()) {
-    const preferred = portCache.find((p) => !p.busy) ?? portCache[0];
-    if (preferred) portInput.value = preferred.path;
-  }
-  syncPortSelection();
+  // 已有会话的 path / 记忆的端口在检测列表中就选中它，否则才进入手动输入并回填；空值自动首选空闲设备
+  initializePortSelection(desiredPort.trim());
   const shellSelect = $("sheetShell") as HTMLSelectElement;
   const wanted = editing?.kind === "shell" ? editing.params?.shell : localStorage.getItem(STORAGE_SHELL);
   if (wanted) shellSelect.value = wanted;
@@ -1498,9 +1541,15 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
 
   if (!dialogEl().open) dialogEl().showModal();
   startPortPolling();
-  const focusTarget = editing?.kind === "serial" ? portInput : ($("sheetName") as HTMLInputElement);
+  const portSelect = $("sheetPortSelect") as HTMLSelectElement;
+  const focusTarget =
+    editing?.kind === "serial"
+      ? (portSelectionMode as PortSelectionMode) === "manual"
+        ? portInput
+        : (customSelects.get(portSelect)?.trigger ?? portSelect)
+      : ($("sheetName") as HTMLInputElement);
   focusTarget.focus();
-  focusTarget.select();
+  if (focusTarget instanceof HTMLInputElement) focusTarget.select();
 }
 
 /** 改名只发名字；改连接参数才带 path/baudRate 或 shell/cwd */
@@ -1514,8 +1563,19 @@ async function submitSheet(ev: Event): Promise<void> {
     const name = (($("sheetName") as HTMLInputElement).value || "").trim();
     const editing = sheet.mode === "edit" ? sheet.session : null;
     if (sheetKind === "serial") {
-      const path = (($("sheetPort") as HTMLInputElement).value || "").trim();
-      if (!path) throw new Error("请选择或填写串口设备节点");
+      const path =
+        portSelectionMode === "manual"
+          ? (($("sheetPort") as HTMLInputElement).value || "").trim()
+          : portSelectionMode === "detected"
+            ? ($("sheetPortSelect") as HTMLSelectElement).value
+            : "";
+      if (!path) {
+        throw new Error(
+          portSelectionMode === "manual"
+            ? "请填写完整串口设备节点"
+            : "请选择串口设备，或在下拉中选择「手动输入其他设备节点」",
+        );
+      }
       if (/^\d+$/.test(path)) throw new Error("请填写完整设备节点，例如 COM3 或 /dev/ttyUSB0");
       const baudRate = readBaud();
       if (editing) {
@@ -1929,6 +1989,16 @@ const customSelectConfigs = new Map<string, CustomSelectConfig>([
       minWidth: 260,
     },
   ],
+  [
+    "mcpPermission",
+    {
+      heading: "MCP PERMISSION",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择连接权限",
+      minWidth: 260,
+    },
+  ],
 ]);
 let customSelectSeq = 0;
 
@@ -1945,10 +2015,18 @@ function syncEnhancedSelect(select: HTMLSelectElement): void {
   c.trigger.title = label;
   rebuildCustomSelectMenu(c);
   if (c.open) {
-    c.activeIndex = select.selectedIndex >= 0 ? select.selectedIndex : 0;
+    c.activeIndex = preferredCustomSelectIndex(c);
     positionCustomSelectMenu(c);
     setCustomSelectActive(c, c.activeIndex, true);
   }
+}
+
+/** 当前选中项可用就停在它上面；选中项是禁用占位时落到第一个可用项（取消/手动输入等）。 */
+function preferredCustomSelectIndex(c: CustomSelectController): number {
+  const options = Array.from(c.select.options);
+  const selected = c.select.selectedIndex;
+  if (selected >= 0 && options[selected] && !options[selected].disabled) return selected;
+  return options.findIndex((option) => !option.disabled);
 }
 
 function rebuildCustomSelectMenu(c: CustomSelectController): void {
@@ -2013,7 +2091,7 @@ function openCustomSelect(c: CustomSelectController): void {
   c.trigger.setAttribute("aria-expanded", "true");
   c.menu.hidden = false;
   rebuildCustomSelectMenu(c);
-  c.activeIndex = c.select.selectedIndex >= 0 ? c.select.selectedIndex : 0;
+  c.activeIndex = preferredCustomSelectIndex(c);
   positionCustomSelectMenu(c);
   setCustomSelectActive(c, c.activeIndex, true);
 }
@@ -2070,11 +2148,13 @@ function positionCustomSelectMenu(c: CustomSelectController): void {
 }
 
 function setCustomSelectActive(c: CustomSelectController, index: number, scroll: boolean): void {
-  if (!c.open || c.optionEls.length === 0) {
+  if (!c.open || c.optionEls.length === 0 || index < 0 || index >= c.optionEls.length) {
+    c.activeIndex = -1;
+    for (const el of c.optionEls) el.classList.remove("is-active");
     c.trigger.removeAttribute("aria-activedescendant");
     return;
   }
-  const next = Math.max(0, Math.min(index, c.optionEls.length - 1));
+  const next = index;
   c.activeIndex = next;
   c.optionEls.forEach((el, i) => el.classList.toggle("is-active", i === next));
   const active = c.optionEls[next];
@@ -2086,18 +2166,24 @@ function setCustomSelectActive(c: CustomSelectController, index: number, scroll:
 function moveCustomSelectActive(c: CustomSelectController, key: string): void {
   const count = c.optionEls.length;
   if (count === 0) return;
-  let next = c.activeIndex;
-  if (key === "Home") next = 0;
-  else if (key === "End") next = count - 1;
-  else {
-    const dir = key === "ArrowDown" ? 1 : -1;
-    next = (Math.max(0, c.activeIndex) + dir + count) % count;
+  if (key === "Home" || key === "End") {
+    for (let i = 0; i < count; i += 1) {
+      const index = key === "Home" ? i : count - 1 - i;
+      if (c.optionEls[index]?.getAttribute("aria-disabled") !== "true") {
+        setCustomSelectActive(c, index, true);
+        return;
+      }
+    }
+    return;
   }
+  let next = c.activeIndex;
+  const dir = key === "ArrowDown" ? 1 : -1;
+  next = (Math.max(0, c.activeIndex) + dir + count) % count;
   // 跳过禁用项；全部禁用时保持原位。
   for (let tries = 0; tries < count; tries += 1) {
     const el = c.optionEls[next];
     if (el && el.getAttribute("aria-disabled") !== "true") break;
-    next = key === "Home" || key === "End" ? next : (next + (key === "ArrowDown" ? 1 : -1) + count) % count;
+    next = (next + dir + count) % count;
   }
   setCustomSelectActive(c, next, true);
 }
@@ -2290,21 +2376,51 @@ function initBaudOptions(): void {
 
 /* ---------------------------------------------------------------- MCP 连接 */
 
+type McpRole = "viewer" | "agent" | "operator";
+type McpScope = "local" | "lan";
+interface McpConfig {
+  mcpServers: Record<string, { command: string; args: string[] }>;
+}
+interface McpVariant {
+  available: boolean;
+  url: string | null;
+  args: string[];
+  config: McpConfig | null;
+  addresses?: string[];
+  reason?: string;
+}
 interface McpInfo {
+  session: { id: string };
   label: string;
-  role: string;
+  role: McpRole;
+  permissions?: McpRole[];
+  configured?: boolean;
   url: string;
   command: string;
   args: string[];
-  config: { mcpServers: Record<string, { command: string; args: string[] }> };
+  config: McpConfig;
+  local: McpVariant;
+  lan: McpVariant;
 }
 
+const MCP_ROLE_TEXT: Record<McpRole, string> = {
+  viewer: "只读 · viewer",
+  agent: "读写 · agent",
+  operator: "完全控制 · operator",
+};
 let lastMcp: McpInfo | null = null;
 let mcpShowToken = false;
+let mcpScope: McpScope = "local";
+let mcpOpenSeq = 0;
+
+function mcpVariantFor(info: McpInfo, scope: McpScope): McpVariant {
+  return scope === "lan" ? info.lan : info.local;
+}
 
 /** 展示时把 token 打码，复制时才用真值 */
-function mcpPretty(info: McpInfo): string {
-  const clone = JSON.parse(JSON.stringify(info.config)) as McpInfo["config"];
+function mcpPretty(variant: McpVariant): string {
+  if (!variant.config) return "";
+  const clone = JSON.parse(JSON.stringify(variant.config)) as McpConfig;
   for (const entry of Object.values(clone.mcpServers)) {
     const at = entry.args.indexOf("--token");
     if (at >= 0 && at + 1 < entry.args.length) entry.args[at + 1] = "<token>";
@@ -2312,15 +2428,97 @@ function mcpPretty(info: McpInfo): string {
   return JSON.stringify(clone, null, 2);
 }
 
+function syncMcpPermissionControl(): void {
+  const select = $("mcpPermission") as HTMLSelectElement;
+  const hint = $("mcpPermissionHint");
+  const info = lastMcp;
+  if (!info) {
+    select.disabled = true;
+    syncEnhancedSelect(select);
+    hint.textContent = "仅影响这条 MCP 连接";
+    return;
+  }
+  select.value = info.role;
+  // 服务端只允许 operator 修改；其他角色打开时只读展示这条连接的实际权限
+  const canEditPermission = role === "operator" && (info.permissions?.length ?? 0) > 0;
+  select.disabled = !canEditPermission;
+  if (role === "operator" && !canEditPermission) hint.textContent = "当前运行的服务尚未加载权限配置接口，重启 serve 后可用";
+  else if (role === "operator") hint.textContent = "仅影响这条 MCP 连接；修改后立即生效";
+  else if (role === "agent") hint.textContent = "仅 operator 可修改连接权限；当前只读展示";
+  else hint.textContent = "只读角色只能查看；连接权限仅 operator 可修改";
+  syncEnhancedSelect(select);
+}
+
+/** 兼容尚未加载新接口的旧服务进程：至少保留原有单份配置预览，不把弹窗直接打崩。 */
+function normalizeMcpInfo(raw: any, sessionId: string): McpInfo {
+  const info = raw as McpInfo;
+  if (info.local && info.lan) return { ...info, session: info.session ?? { id: sessionId } };
+  return {
+    ...info,
+    session: { id: sessionId },
+    permissions: [],
+    configured: false,
+    local: { available: true, url: info.url, args: info.args, config: info.config },
+    lan: {
+      available: false,
+      url: null,
+      args: [],
+      config: null,
+      reason: "当前运行的服务尚未加载局域网配置接口，重启 serve 后可用",
+    },
+  };
+}
+
+function applyMcpInfo(info: McpInfo): void {
+  lastMcp = info;
+  if (mcpScope === "lan" && !info.lan.available) mcpScope = "local";
+  $("mcpState").textContent = "已就绪";
+  $("mcpState").dataset.ok = "true";
+  $("mcpLabel").textContent = info.label;
+  $("mcpRole").textContent = `${info.role} 权限`;
+  syncMcpPermissionControl();
+  const base = `--session ${info.session.id} 让 read/write 省略 id 时直接作用于当前会话；配置里的 token 绑定这条连接，修改权限后立即按新权限生效。`;
+  $("mcpHint").textContent = info.lan.available ? base : `${base} 局域网配置不可用：${info.lan.reason}。`;
+}
+
 function renderMcp(): void {
   if (!lastMcp) return;
-  $("mcpConfig").textContent = mcpShowToken ? JSON.stringify(lastMcp.config, null, 2) : mcpPretty(lastMcp);
+  const variant = mcpVariantFor(lastMcp, mcpScope);
+  const pre = $("mcpConfig");
+  if (!variant.available || !variant.config) {
+    pre.textContent = variant.reason ? `局域网配置不可用：${variant.reason}` : "当前连接配置不可用";
+  } else {
+    pre.textContent = mcpShowToken ? JSON.stringify(variant.config, null, 2) : mcpPretty(variant);
+  }
   ($("mcpToggleToken") as HTMLButtonElement).textContent = mcpShowToken ? "隐藏 token" : "显示 token";
+  for (const btn of $("mcpScope").querySelectorAll<HTMLButtonElement>("button")) {
+    const scope: McpScope = btn.dataset.scope === "lan" ? "lan" : "local";
+    const available = mcpVariantFor(lastMcp, scope).available;
+    btn.setAttribute("aria-pressed", String(scope === mcpScope));
+    btn.disabled = !available;
+    btn.title = available
+      ? scope === "lan"
+        ? `预览局域网地址 ${lastMcp.lan.url} 的配置`
+        : `预览本机地址 ${lastMcp.local.url} 的配置`
+      : (lastMcp.lan.reason ?? "局域网配置不可用");
+  }
+  const copyLocal = $("mcpCopyLocal") as HTMLButtonElement;
+  const copyLan = $("mcpCopyLan") as HTMLButtonElement;
+  copyLocal.disabled = !lastMcp.local.available || !lastMcp.local.config;
+  copyLan.disabled = !lastMcp.lan.available || !lastMcp.lan.config;
+  copyLocal.title = `复制通过 ${lastMcp.local.url} 连接的本机配置`;
+  copyLan.title = lastMcp.lan.available
+    ? `复制通过 ${lastMcp.lan.url} 连接的局域网配置`
+    : (lastMcp.lan.reason ?? "局域网配置不可用");
 }
 
 async function openMcp(rec: TabRecord): Promise<void> {
   const dialog = $("mcpDialog") as HTMLDialogElement;
   const err = $("mcpErr");
+  const seq = ++mcpOpenSeq;
+  lastMcp = null;
+  mcpShowToken = false;
+  mcpScope = "local";
   err.textContent = "";
   err.removeAttribute("data-ok");
   $("mcpConfig").textContent = "正在生成…";
@@ -2329,23 +2527,70 @@ async function openMcp(rec: TabRecord): Promise<void> {
   $("mcpHint").textContent = "";
   $("mcpState").textContent = "生成中";
   $("mcpState").removeAttribute("data-ok");
+  ($("mcpCopyLocal") as HTMLButtonElement).disabled = true;
+  ($("mcpCopyLan") as HTMLButtonElement).disabled = true;
+  syncMcpPermissionControl();
   if (!dialog.open) dialog.showModal();
   try {
-    const info = (await api(`/api/v1/sessions/${rec.id}/mcp`)) as McpInfo;
-    lastMcp = info;
-    mcpShowToken = false;
-    $("mcpState").textContent = "已就绪";
-    $("mcpState").dataset.ok = "true";
-    $("mcpLabel").textContent = info.label;
-    $("mcpRole").textContent = `${info.role} 权限`;
-    $("mcpHint").textContent = `--session ${rec.id} 让 read/write 省略 id 时直接作用于这个会话；token 按当前登录角色给出，复制时一并带上。`;
+    const info = normalizeMcpInfo(await api(`/api/v1/sessions/${rec.id}/mcp`), rec.id);
+    if (seq !== mcpOpenSeq) return;
+    applyMcpInfo(info);
     renderMcp();
   } catch (e) {
+    if (seq !== mcpOpenSeq) return;
+    lastMcp = null;
     $("mcpConfig").textContent = "";
     $("mcpState").textContent = "生成失败";
     err.textContent = (e as Error).message;
     err.removeAttribute("data-ok");
+    syncMcpPermissionControl();
   }
+}
+
+async function changeMcpPermission(next: McpRole): Promise<void> {
+  const info = lastMcp;
+  if (!info || next === info.role) return;
+  const select = $("mcpPermission") as HTMLSelectElement;
+  const err = $("mcpErr");
+  select.disabled = true;
+  syncEnhancedSelect(select);
+  err.textContent = "正在更新连接权限…";
+  err.removeAttribute("data-ok");
+  try {
+    const updated = (await api(`/api/v1/sessions/${info.session.id}/mcp`, {
+      method: "PATCH",
+      body: JSON.stringify({ role: next }),
+    })) as McpInfo;
+    if (lastMcp !== info) return;
+    mcpShowToken = false;
+    applyMcpInfo(updated);
+    renderMcp();
+    err.textContent = `已更新为「${MCP_ROLE_TEXT[updated.role]}」；这条连接的 token 权限已立即生效`;
+    err.dataset.ok = "true";
+  } catch (e) {
+    if (lastMcp !== info) return;
+    err.textContent = `更新权限失败：${(e as Error).message}`;
+    err.removeAttribute("data-ok");
+    syncMcpPermissionControl();
+    renderMcp();
+  }
+}
+
+async function copyMcpConfig(scope: McpScope): Promise<void> {
+  const info = lastMcp;
+  const msg = $("mcpErr");
+  if (!info) return;
+  const variant = mcpVariantFor(info, scope);
+  if (!variant.available || !variant.config) {
+    msg.textContent = variant.reason ?? "当前连接配置不可用";
+    msg.dataset.ok = "false";
+    return;
+  }
+  const ok = await copyText(JSON.stringify(variant.config, null, 2));
+  if (lastMcp !== info) return;
+  const label = scope === "lan" ? "局域网配置" : "本地配置";
+  msg.textContent = ok ? `已复制${label}到剪贴板` : "复制失败，请手动选中上面的配置";
+  msg.dataset.ok = ok ? "true" : "false";
 }
 
 interface CopyFallbackHooks {
@@ -2470,27 +2715,20 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-close]")) 
   btn.onclick = () => btn.closest("dialog")?.close();
 }
 $("sheetPortRefresh").onclick = () => void refreshPortList();
-($("sheetPort") as HTMLInputElement).addEventListener("input", syncPortSelection);
+($("sheetPort") as HTMLInputElement).addEventListener("input", () => {
+  portManualDraft = ($("sheetPort") as HTMLInputElement).value;
+});
 
 const portSelect = $("sheetPortSelect") as HTMLSelectElement;
-const portInput = $("sheetPort") as HTMLInputElement;
 portSelect.addEventListener("change", () => {
   if (portSelect.value === PORT_MANUAL_VALUE) {
-    // 「手动输入」不是设备节点：只把焦点交给输入框并全选，方便直接改
-    portInput.focus();
-    portInput.select();
-    syncPortSelection();
+    // 只有点了「手动输入其他设备节点」才显示输入框，并把焦点交过去
+    enterManualPortMode();
     return;
   }
-  portInput.value = portSelect.value;
-  syncPortSelection();
+  if (portSelect.value === PORT_PLACEHOLDER_VALUE) return;
+  chooseDetectedPort(portSelect.value);
 });
-$("sheetPortSingle").onclick = () => {
-  const only = portCache[0];
-  if (!only) return;
-  portInput.value = only.path;
-  syncPortSelection();
-};
 
 const baudPreset = $("sheetBaudPreset") as HTMLSelectElement;
 const baudInput = $("sheetBaud") as HTMLInputElement;
@@ -2507,17 +2745,73 @@ baudPreset.addEventListener("change", () => {
   syncBaudPreset();
 });
 
-$("mcpCopy").onclick = async () => {
-  if (!lastMcp) return;
-  const ok = await copyText(JSON.stringify(lastMcp.config, null, 2));
-  const msg = $("mcpErr");
-  msg.textContent = ok ? "已复制到剪贴板" : "复制失败，请手动选中上面的配置";
-  msg.dataset.ok = ok ? "true" : "false";
-};
+$("mcpPermission").addEventListener("change", () => {
+  const value = ($("mcpPermission") as HTMLSelectElement).value;
+  if (value === "viewer" || value === "agent" || value === "operator") {
+    void changeMcpPermission(value);
+  }
+});
+for (const btn of $("mcpScope").querySelectorAll<HTMLButtonElement>("button")) {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    const next: McpScope = btn.dataset.scope === "lan" ? "lan" : "local";
+    if (next === mcpScope) return;
+    mcpScope = next;
+    renderMcp();
+  });
+}
+$("mcpCopyLocal").onclick = () => void copyMcpConfig("local");
+$("mcpCopyLan").onclick = () => void copyMcpConfig("lan");
 $("mcpToggleToken").onclick = () => {
   mcpShowToken = !mcpShowToken;
   renderMcp();
 };
+$("mcpDialog").addEventListener("close", () => {
+  mcpOpenSeq++;
+  lastMcp = null;
+  mcpShowToken = false;
+});
+
+// 左下角已登录身份区：点击（或键盘 Enter/空格）打开系统设置。设置弹窗由可复用组件挂载。
+let settingsUi: ReturnType<typeof mountSettingsDialog> | null = null;
+function openSystemSettings(): void {
+  if (!role) return;
+  if (!settingsUi) {
+    settingsUi = mountSettingsDialog({
+      dialog: $("settingsDialog") as HTMLDialogElement,
+      body: $("settingsBody"),
+      err: $("settingsErr"),
+      saved: $("settingsSaved"),
+      load: async () => {
+        try {
+          return (await api("/api/v1/settings")) as SettingsView;
+        } catch (err) {
+          if (/404|not found/i.test((err as Error).message)) {
+            throw new Error("当前运行的服务尚未加载系统设置接口，请重启 serve 后使用");
+          }
+          throw err;
+        }
+      },
+      patch: async (key: string, value: SettingValue) =>
+        (await api("/api/v1/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ values: { [key]: value } }),
+        })) as SettingsView,
+      canEdit: () => role === "operator",
+      roleLabel: () => role || "未登录",
+    });
+  }
+  void settingsUi.open();
+}
+const statusTrigger = $("status");
+statusTrigger.addEventListener("click", openSystemSettings);
+statusTrigger.addEventListener("keydown", (ev) => {
+  if (!role) return;
+  if (ev.key === "Enter" || ev.key === " ") {
+    ev.preventDefault();
+    openSystemSettings();
+  }
+});
 
 // 点遮罩关闭：只看事件目标是不是 dialog 本身（键盘触发的 click 坐标是 0,0）
 for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog.sheet"))) {

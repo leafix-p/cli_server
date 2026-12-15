@@ -56,7 +56,7 @@ MCP 通过标准输入输出通信，不会往 stdout 打印日志；由客户�
 { "kind": "shell", "shell": "pwsh", "cwd": "D:/work/demo", "args": ["-NoProfile"], "cols": 120, "rows": 30 }
 ```
 
-- `baudRate` 未传时默认 115200；`shell` 未传时用配置里的 `shell.default`（Windows 为 `powershell`，Linux 为 `bash`）；`cwd` 未传时是服务进程当前目录。
+- `baudRate` 未传时默认 115200；`shell` 未传时用配置里的 `shell.default`（Windows 为 `powershell`，Linux 为 `bash`）；`cwd` 未传或为空时默认是项目根目录下的 `tmp_cli`（服务端自动创建），显式传入的路径原样使用。
 - `reuse: true` 只对串口的 `path` 生效；终端会话每次都新建。
 - 未暴露的创建参数：串口 `dataBits` / `stopBits` / `parity` / `rtscts`、会话编码 `encoding`。需要串口非 8N1、流控等时用 HTTP `POST /sessions` 创建。
 - 返回创建后的会话 JSON（`id`、`kind`、`name`、`state`、`head`、`next`、`createdBy`、`params`）。
@@ -95,19 +95,29 @@ MCP 通过标准输入输出通信，不会往 stdout 打印日志；由客户�
 MCP server 用 `--token`（默认配置里的 `agent` token）调 broker，所以：
 
 - 用默认的 agent token 创建会话时，`createdBy` 为 `agent`（显式用 operator token 时记为 `operator`）；
-- `close_session` 能否成功取决于 token：**默认的 agent token 只能关闭自己创建的会话**，对 operator 创建的会话会得到 `isError` 错误文本；用 `--token <operator-token>` 或在网页以 operator 登录后复制配置，才能关闭任意会话；
+- `close_session` 能否成功取决于 token：**默认的 agent token 只能关闭自己创建的会话**，对 operator 创建的会话会得到 `isError` 错误文本；用 `--token <operator-token>`、在网页以 operator 登录后复制配置，或把该连接的权限手动配置为 `operator`，才能关闭任意会话；
 - `viewer` 的 token 可以读，但写入、关闭会被拒绝（返回 `isError` 工具结果，不抛协议错误）。
+
+### 每条 MCP 连接的权限
+
+网页「MCP 连接」弹窗里可以为**当前会话的这条 MCP 连接**单独配置权限，而不必沿用网页登录角色：
+
+- `operator` 可选择 `viewer`（只读）、`agent`（读写，只能关闭自己创建的会话）、`operator`（完全控制，可管理任意会话）。`agent` / `viewer` 只能只读查看，不能修改。
+- 首次修改权限时，服务端为该会话签发一条**连接专属 token**（不再是任何静态角色 token）；之后修改权限沿用同一 token，已复制的配置立刻按新权限生效——降权立即收回写/删能力，升级立即获得对应能力。
+- 只有 `operator` 可以调用权限修改接口；低权限角色读取同一会话时只会拿到不高于自身角色的凭据，不会泄露高权限连接 token。会话删除后专属 token 立即失效；服务重启后会话与连接凭据一并清空（本功能不跨进程持久化）。
+- 通过 `--token` 显式传入静态或专属 token 的 MCP server 都按下文工具权限工作；专属 token 的角色以服务端当前配置为准。
 
 工具调用出错时，MCP 返回 `isError: true` 的文本结果（例如 `ApiError: FORBIDDEN: …`、`ApiError: PORT_BUSY: …`），不会使服务崩溃。
 
 ## 在网页里生成连接配置
 
-在网页控制台选中会话后点标签右上角「MCP」，弹窗会生成针对当前会话的连接配置：
+在网页控制台选中会话后点标签右上角「MCP」，弹窗会生成针对当前会话的本地与局域网两套连接配置，并可手动配置这条连接的权限：
 
 ![MCP 连接弹窗：当前会话的连接配置](images/mcp-connection.png)
 
-- 配置默认以 `<token>` 打码显示，点「显示 token」才会明文展示；点「复制配置」复制的是带真实 token 的完整 JSON。
-- 生成的内容包含 `command`（当前 Node 可执行文件）、`args`（当前入口、`mcp`、`--url`、`--session <id>`、`--token <当前角色 token>`）、以及可直接粘贴到 MCP 客户端配置里的 `mcpServers` 片段，服务器名为 `ttyhub-<会话id>`。
+- 配置默认以 `<token>` 打码显示，点「显示 token」才会明文展示；修改「连接权限」后 token 会切换为该连接的专属 token（仍默认打码，改动权限时自动重新打码）。
+- 「连接地址」可切换预览 `本地连接` / `局域网连接`，底部「复制本地配置」「复制局域网配置」分别复制带真实 token 的完整 JSON。本地地址为 `http://127.0.0.1:<端口>`；局域网地址优先使用当前浏览器的非回环 Host，从本机打开时自动探测实体网卡的私有 IPv4。仅监听回环地址（如 `--bind 127.0.0.1`）时不生成局域网配置，界面禁用对应按钮并提示原因。
+- 生成的内容包含 `command`（当前 Node 可执行文件）、`args`（当前入口、`mcp`、`--url`、`--session <id>`、`--token <连接 token>`）、以及可直接粘贴到 MCP 客户端配置里的 `mcpServers` 片段，服务器名为 `ttyhub-<会话id>`。两份配置只有 `--url` 不同；复制到其他机器使用时，目标机器仍需安装 cli_server 并具备相同的 Node/入口路径，或按实际位置调整 `command` / `args`。
 - 弹窗文案列出的目标客户端：DSH / Claude Desktop / Cursor 等任意 MCP 客户端。带真实 token 的配置等同于该角色的凭据，不要提交到仓库或发到公共渠道。
 
 ## 接入 DeepSeek Harness（DSH）
@@ -201,5 +211,5 @@ curl -s "$BASE/sessions/<id>/export" -H "authorization: Bearer $TOKEN" -o sessio
 - **用游标续读**：每次记住响应里的 `cursor`；`more:true` 立即续读；`dropped` 非空说明内存 ring 已淘汰该段，想找回完整历史查 `GET /log` 或磁盘 journal。
 - **一次写入拿结果**：本地终端用 `waitPrompt`；提示符识别不到或串口场景用 `pattern`（如让命令输出一个结束标记），或先写再用 `read_session` 等静默。
 - **独占与复用**：串口同一时刻只能有一个会话持有。需要复用已有会话时传 `reuse:true`（或 `?reuse=true`），不要重复创建。
-- **权限**：不删除别人的会话就用 agent token；需要关闭任意会话、或要让对方的 MCP 拥有 operator 权限时，才使用 operator 角色的配置。
+- **权限**：不删除别人的会话就用 agent token；需要关闭任意会话、或要让对方的 MCP 拥有 operator 权限时，才使用 operator 角色的配置或在网页里把该连接的权限配置为 `operator`。仅在需要收回权限时把对应连接降为 `viewer`，已复制的配置会立即生效。
 - **原始字节**：响应中的 `text` 是 UTF-8 解码后的派生文本，`binary:true` 时以 `data`（base64 原始字节）为准；当前会话输出解码未接通 GBK（见 [已知限制](configuration.md#已知限制)）。

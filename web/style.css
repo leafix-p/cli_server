@@ -1363,7 +1363,7 @@ dialog.sheet.cwd-sheet {
 .sheet-form #shellFields {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px; /* 与 .sheet-form 的外层节奏保持一致，避免字段间距忽大忽小 */
 }
 
 .sheet-form .field {
@@ -1552,7 +1552,11 @@ dialog.sheet.cwd-sheet {
   color: var(--color-code-text);
   font: 400 13px/20px var(--font-mono);
   letter-spacing: 0;
-  white-space: pre;
+  /* 长路径与 token 在卡片内换行显示，不再靠横向滚动条找被裁掉的内容；复制出的文本不受影响 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* 缩进后接超长路径时，break-all 让路径从首行缩进后继续排，不会把缩进单独留成一行空白 */
+  word-break: break-all;
   tab-size: 2;
   user-select: text;
 }
@@ -1907,6 +1911,31 @@ dialog.sheet.cwd-sheet {
     padding: 0 6px 0 12px;
     gap: 8px;
   }
+
+  /* 窄屏单行页头：GitHub、外观与退出归为右侧工具组，不再紧贴品牌标 */
+  header .brand {
+    order: 1;
+  }
+
+  header .spacer {
+    order: 2;
+  }
+
+  header #status {
+    order: 3;
+  }
+
+  header .github-link {
+    order: 4;
+  }
+
+  header #themeToggle {
+    order: 5;
+  }
+
+  header #logout {
+    order: 6;
+  }
 }
 
 /* 600px 及以下：页头两行网格，终端工具栏堆叠，弹窗与登录改移动节奏 */
@@ -1914,9 +1943,9 @@ dialog.sheet.cwd-sheet {
   header {
     display: grid;
     height: auto;
-    grid-template-columns: auto auto 1fr auto auto;
+    grid-template-columns: auto 1fr auto auto auto;
     grid-template-areas:
-      "brand github . theme logout"
+      "brand . github theme logout"
       "status status status status status";
     align-items: center;
     column-gap: 6px;
@@ -2026,6 +2055,11 @@ dialog.sheet.cwd-sheet {
     gap: 14px;
   }
 
+  .sheet-form #serialFields,
+  .sheet-form #shellFields {
+    gap: 14px;
+  }
+
   .sheet-foot {
     flex-wrap: wrap;
   }
@@ -2036,12 +2070,13 @@ dialog.sheet.cwd-sheet {
 
   .sheet-foot .primary,
   .sheet-foot .ghost {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .cwd-foot .cwd-confirm {
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
   }
 }
 
@@ -2448,7 +2483,8 @@ button.ui-select-trigger:hover .ui-select-chevrons {
    ========================================================================= */
 
 :root {
-  --auth-rail-w: 256px;
+  /* 272px：默认的「串口 COM3 @1500000」与未命名终端标题在行内可以完整显示，不再统一省略成 「@15...」 */
+  --auth-rail-w: 272px;
   --auth-rail-foot: 72px;
   --auth-rail-top: 52px;
   --auth-rail-bg: #131313;
@@ -3252,5 +3288,480 @@ body.authed button.term-btn[aria-pressed="true"]:active {
   :root[data-theme="light"] {
     --btn-secondary-border: #454545;
     --btn-primary-bg: #000000;
+  }
+}
+
+/* =========================================================================
+   第七轮：端口下拉/手动输入、MCP 连接权限与双配置、系统设置弹窗
+   ========================================================================= */
+
+/* 已登录身份区可点击打开系统设置：桌面在左下角，窄屏在页头 */
+#status.status-chip[data-authed] {
+  cursor: pointer;
+}
+
+#status.status-chip[data-authed]:hover {
+  background-color: var(--color-surface-hover);
+}
+
+#status.status-chip[data-authed]:active {
+  background-color: var(--color-surface-active);
+}
+
+#status.status-chip[data-authed]:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 1px;
+}
+
+body.authed > header #status.status-chip:hover {
+  background-color: var(--auth-nav-hover);
+}
+
+body.authed > header #status.status-chip:active {
+  background-color: var(--auth-nav-active);
+}
+
+body.authed > header #status.status-chip:focus-visible {
+  outline-offset: -3px;
+}
+
+/* 手动输入框只在选择「手动输入其他设备节点」后显示；隐藏时由 [hidden] 兜底 */
+#sheetPort {
+  width: 100%;
+}
+
+/* MCP 连接权限、地址范围与复制按钮 */
+.mcp-permission {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-permission-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mcp-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcp-scope-seg {
+  flex: none;
+  width: 244px;
+  max-width: 68%;
+}
+
+.mcp-scope-seg .seg-btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.mcp-scope-seg .seg-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.mcp-copy-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.mcp-copy-btn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+#mcpDialog .mcp-config {
+  max-height: 230px;
+}
+
+/* MCP 配置比其他表单宽一些：副标题、权限说明与 JSON 都好读，不出现孤字换行 */
+@media (min-width: 601px) {
+  dialog.sheet#mcpDialog {
+    width: min(520px, calc(100vw - 32px));
+  }
+}
+
+/* 系统设置弹窗：字段由 web/settings.ts 的可复用渲染器生成 */
+dialog.sheet.settings-sheet {
+  /* 所有行共用同一右栏宽度：下拉、数字输入、只读值左右边缘对齐；窄窗口按比例收缩 */
+  --setting-control-w: clamp(220px, 52%, 350px);
+  width: min(740px, calc(100vw - 32px));
+}
+
+.settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.settings-loading {
+  padding: 18px 0;
+  color: var(--color-text-secondary);
+  font: 400 14px/20px var(--font-ui);
+}
+
+.settings-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font: 400 13px/20px var(--font-ui);
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-group + .settings-group {
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.settings-group-title {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 15px/22px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.settings-group-desc {
+  margin: 0 0 4px;
+  color: var(--color-text-tertiary);
+  font: 400 12px/18px var(--font-ui);
+}
+
+.setting-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  min-width: 0;
+  padding: 10px 0;
+}
+
+.setting-row + .setting-row {
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.setting-row-info {
+  /* 只读行只有一行标签：与同高的只读值框垂直居中对齐，而不是贴着框顶 */
+  align-items: center;
+}
+
+.setting-info {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.setting-label {
+  color: var(--color-text);
+  font: 500 14px/20px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.setting-desc {
+  color: var(--color-text-tertiary);
+  font: 400 12px/18px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.setting-control {
+  flex: none;
+  width: var(--setting-control-w);
+  min-width: 0;
+  padding: 0 12px;
+}
+
+.setting-select {
+  padding-right: 36px;
+  cursor: pointer;
+}
+
+.setting-control:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.setting-number {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: var(--setting-control-w);
+  min-width: 0;
+}
+
+.setting-number-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  /* 右侧给单位留出内嵌位置：数字输入的边框与上下列表的输入框等宽对齐 */
+  padding: 0 52px 0 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-unit {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  min-width: 0;
+  color: var(--color-text-tertiary);
+  font: 400 12px/18px var(--font-ui);
+  pointer-events: none;
+}
+
+.setting-code {
+  display: block;
+  flex: none;
+  width: var(--setting-control-w);
+  min-height: var(--control-h-md);
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font: 400 12px/18px var(--font-mono);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.settings-saved[data-state="ok"] {
+  color: var(--color-success);
+}
+
+.settings-foot {
+  /* 固定右对齐；保存状态出现时只在左侧补充提示，不让「完成」左右跳动 */
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.settings-saved {
+  margin-right: auto;
+}
+
+.settings-foot .primary {
+  flex: none;
+}
+
+@media (max-width: 520px) {
+  .mcp-scope-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mcp-scope-seg {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .mcp-copy-row {
+    flex-direction: column;
+  }
+
+  .mcp-copy-btn {
+    flex: none;
+    width: 100%;
+  }
+
+  .setting-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .setting-control,
+  .setting-select,
+  .setting-text-input,
+  .setting-number {
+    width: 100%;
+  }
+
+  .setting-number .setting-number-input {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  .setting-code {
+    flex: none;
+    width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  dialog.sheet.settings-sheet {
+    width: calc(100vw - 24px);
+  }
+
+  /* 手机上的复制按钮与其它主/次按钮同为 44px 点按高度，不再被纵向 flex 压扁 */
+  body.authed button.mcp-copy-btn {
+    height: 44px;
+  }
+
+  /* 给增高后的按钮让出空间，保证 844px 高的手机一屏仍能看到完整的底部操作区 */
+  #mcpDialog .mcp-config {
+    max-height: 196px;
+  }
+}
+
+/* =========================================================================
+   第八轮：排版对齐校正
+   只调整几何、间距与控件一致性，不改变交互与信息层级。
+   ========================================================================= */
+
+/* 桌面导航栏：顶栏图标与品牌标同轴，右侧工具、会话动作与行尾对齐到同一竖线 */
+@media (min-width: 721px) {
+  body.authed > header .github-link,
+  body.authed > header #themeToggle.icon-btn {
+    top: 11px;
+  }
+
+  body.authed > header .github-link {
+    right: 40px;
+  }
+
+  body.authed > header #themeToggle.icon-btn {
+    right: 6px;
+  }
+
+  body.authed > header #status.status-chip {
+    gap: 8px;
+  }
+
+  body.authed > header #status.status-chip::after {
+    left: 48px;
+  }
+
+  body.authed > header #logout {
+    right: 6px;
+  }
+
+  /* 会话标题与「刷新」的可点区域右边缘对齐会话行的行尾 */
+  body.authed .list-head {
+    padding: 0 0 0 12px;
+  }
+}
+
+/* 会话行：状态点收成类型图标右下角的徽标，行尾只保留设置与关闭两个等距动作，把宽度还给标题 */
+body.authed aside li {
+  --auth-row-bg: var(--auth-rail-bg);
+  gap: 4px;
+  padding: 0 0 0 12px;
+}
+
+body.authed aside li:hover {
+  --auth-row-bg: var(--auth-nav-hover);
+}
+
+body.authed aside li.active,
+body.authed aside li.active:hover {
+  --auth-row-bg: var(--auth-nav-active);
+}
+
+body.authed aside li:focus-visible {
+  --auth-row-bg: var(--auth-nav-hover);
+}
+
+body.authed aside li.active:focus-visible {
+  --auth-row-bg: var(--auth-nav-active);
+}
+
+body.authed aside li .session-icon {
+  margin-right: 12px;
+}
+
+body.authed aside li::before {
+  position: absolute;
+  left: 25px;
+  top: 21px;
+  width: 7px;
+  height: 7px;
+  margin: 0;
+  box-shadow: 0 0 0 2px var(--auth-row-bg);
+}
+
+/* 关闭按钮使用与设置图标同线宽的 SVG，不再依赖不同系统字体里重心不一的 × 字形 */
+body.authed aside li .close svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 窄桌面（仍显示左侧导航，但工作区已被压窄）：工具条改为标题独占一行、按钮四等分，不把标题挤成「终端 45gr...」 */
+@media (min-width: 721px) and (max-width: 880px) {
+  body.authed .term-bar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    gap: 8px;
+  }
+
+  body.authed .term-title {
+    order: 1;
+    flex: 1 1 100%;
+  }
+
+  body.authed .term-status {
+    order: 2;
+    flex: 1 1 100%;
+    text-align: left;
+  }
+
+  body.authed .term-status:empty {
+    display: none;
+  }
+
+  body.authed .term-actions {
+    order: 3;
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  body.authed button.term-btn {
+    width: 100%;
+    padding: 0 6px;
+  }
+}
+
+/* 单行或分行的桌面工具条：四个动作按钮等宽，MCP 不再比其他按钮短一截 */
+@media (min-width: 601px) {
+  body.authed button.term-btn {
+    min-width: 74px;
   }
 }

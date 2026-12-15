@@ -3,5 +3,6 @@ dist/
 public/
 *.log
 .ttyhub/
+tmp_cli/
 .DS_Store
 .ttyhub-local.md
