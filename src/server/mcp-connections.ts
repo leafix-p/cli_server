@@ -26,6 +26,11 @@ export class McpConnectionStore {
     return this.byToken.get(token)?.role ?? null;
   }
 
+  /** 按 token 返回会话专属连接记录（供 Auth 生成 session 身份）；不识别 AgentConnection。 */
+  getByToken(token: string): McpConnection | undefined {
+    return this.byToken.get(token);
+  }
+
   get(sessionId: string): McpConnection | undefined {
     return this.bySession.get(sessionId);
   }

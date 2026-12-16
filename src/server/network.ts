@@ -7,8 +7,9 @@ export interface LanAddress {
 }
 
 const VIRTUAL_IFACE =
-  /(vmware|virtualbox|vbox|hyper-?v|vethernet|wsl|docker|^br-|veth|virbr|tailscale|zerotier|mihomo|clash|sing-box|wintun|^tun\d*|^tap\d*|npcap|loopback|bluetooth|蓝牙)/i;
-const PHYSICAL_LIKE_IFACE = /(^|[\s_-])(ethernet|wi-?fi|wlan|wireless)|\b(en|eth|wl\w+)\d+$|以太网|无线|本地连接/i;
+  /(vmware|virtualbox|vbox|hyper-?v|vethernet|wsl|docker|^br-|veth|virbr|tailscale|zerotier|mihomo|clash|sing-box|wintun|wireguard|^wg\d*|openvpn|^utun\d*|^tun\d*|^tap\d*|^ppp\d*|^vti\d*|nordlynx|^zt[a-z0-9]+|npcap|loopback|bluetooth|蓝牙)/i;
+const PHYSICAL_LIKE_IFACE =
+  /(^|[\s_-])(ethernet|wi-?fi|wlan|wireless)|\b(eth\d+|wl\w*\d+|ww\w*\d+|en[opsx]\w*\d+)\b|^\s*(en|wl|ww)\w*\d+\s*$|以太网|无线|本地连接/i;
 
 function isPrivateIPv4(ip: string): boolean {
   const parts = ip.split(".").map(Number);

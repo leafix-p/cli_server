@@ -192,7 +192,8 @@ node dist/index.js token rotate viewer
 ```
 
 - 纯本地操作，直接读写 `~/.ttyhub/config.json`；运行中的 broker 不会热加载，**轮换后要重启 serve** 才生效。
-- 详见 [配置、数据与限制](configuration.md#token-与权限)。
+- 这里只管静态三角色 token。`AgentConnection` 的创建/改权/轮换/吊销由网页「智能体接入」或 `/api/v1/agents` 管理，立即生效并写入同目录 `agents.json`，CLI 不提供管理子命令。
+- 详见 [配置、数据与限制](configuration.md#token智能体连接与权限)。
 
 ## doctor
 
@@ -212,7 +213,7 @@ node dist/index.js mcp --session <id>
 node dist/index.js mcp --url http://host:8848 --token <token>
 ```
 
-以 stdio MCP server 提供服务，工具、参数与客户端配置见 [AI 与 MCP 接入](mcp.md)。
+以 stdio MCP server 提供服务（15 个工具——含纯本地的 `get_usage` 用法查询——与 `instructions` 和 broker 的 HTTP `/mcp` 共用同一实现）；`--token` 可传 `AgentConnection` token。连接后 `initialize` 返回简版参数使用说明，智能体可调用 `get_usage({})` / `get_usage({tool})` / `get_usage({topic})` 主动查用法。工具、参数、HTTP 接入与客户端配置见 [AI 与 MCP 接入](mcp.md)。
 
 ## 哪些事 CLI 不做
 
@@ -222,5 +223,6 @@ node dist/index.js mcp --url http://host:8848 --token <token>
 - 读取/修改会话设置 `PATCH /sessions/:id`（改名、重开串口、重启终端）、手动重连 `POST /sessions/:id/reconnect`；
 - 浏览 broker 主机目录 `GET /fs/dirs`；
 - 带自定义 `until` 条件（`pattern` / `bytes` / `idle` / `prompt`）的读取。
+- 智能体连接管理的全部操作、事件长轮询 `GET /events`、租约 REST、审计查询、客户端模板渲染；MCP 工具（含 `lease_session`/`wait_events`/`read_log` 等）已可通过 `ttyhub mcp` 使用。
 
 参见 [HTTP 与 WebSocket API](http-api.md)。

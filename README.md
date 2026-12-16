@@ -1,28 +1,36 @@
 # cli server
 
-> 一个进程独占设备，人和 AI 都只是订阅者。
+> 一个进程独占设备，人和多个 AI 智能体都只是订阅者。
 
 ![cli server 主界面：左侧为会话列表，右侧为本地终端实时输出](docs/images/main.png)
 
 cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由服务进程独占设备并持有会话，人通过浏览器或本地终端、AI 通过 MCP 或 HTTP/WebSocket 作为订阅者同时接入。设备输出写入环形缓冲和磁盘 journal，每个客户端各自维护游标增量读取，互不抢设备、互不吞字节；AI 的一次写入调用就能同时等待结果并取回输出。
 
+从本版本起，broker 同时是面向多智能体客户端的标准 MCP 服务端：保留本地 stdio 入口，新增 Streamable HTTP `/mcp`；每个智能体可以获得独立、可限定范围、可吊销且重启后仍有效的连接身份，并通过事件长轮询、尾部读取与租约协作。
+
 ## 解决什么问题
 
 | 场景 | 没有 cli server 时 | 有 cli server 时 |
 | --- | --- | --- |
-| 人用串口工具看 COM11，AI 的 shell 工具也想读同一个口 | 串口是独占设备，第二个进程 open 直接失败 | 服务进程独占设备，人和 AI 作为多个订阅者接入 |
+| 人用串口工具盯着设备，AI 的 shell 工具也想读同一个口 | 串口是独占设备，第二个进程 open 直接失败 | 服务进程独占设备，人和 AI 作为多个订阅者接入 |
 | 人和 AI 都想看到输出 | 字节流是排他消费，一方读走的另一方永远看不到 | 各自维护游标增量读取，互不影响 |
 | AI 跑编译/烧录，人想实时看 | 只能抢同一个终端窗口，或反复问 AI 要日志 | 浏览器、CLI、MCP 同时订阅同一会话 |
-| AI 的每条命令都是独立进程 | `cd`、环境变量、后台服务全部丢失 | 会话由服务进程持有，不随客户端断开而结束 |
+| 多个 AI 同时操作同一批设备 | 共用一个 token，出事分不清谁做的、也无法只收回其中一个 | 每个智能体一条 `AgentConnection`：独立 token、角色、会话范围、配额与审计 |
+| 远程机器上的 AI 客户端 | 必须安装 Node 与 cli_server 才能走 stdio 桥 | MCP Streamable HTTP 直连 `http://<broker>:<端口>/mcp`，客户端无需本机安装 Node/cli_server |
 
 ## 主要能力
 
 - **会话共享**：串口和本地终端（真实 PTY）都作为会话由服务端持有；网页、CLI、MCP、curl 都是客户端。
 - **游标增量读**：每条输出带单调递增 `seq`，从上次的 `cursor` 续读不重不漏；内存环形缓冲淘汰数据时返回 `dropped`，历史仍保留在磁盘 journal。
 - **条件等待与条件写**：支持 `silence` / `pattern` / `bytes` / `idle` / `prompt`；`write` 可在一次调用里完成写入、等待和读取输出，并带输入冲突保护。
+- **尾部读取 `tailLines`**：`read_session` 与读接口可直接取最近 N 行（跨 chunk、可去 ANSI、带 ring 淘汰标注与续读 cursor），适合让 AI 快速看懂“现在屏幕上是什么”。
+- **MCP 双入口、同一套 15 个工具（含 `get_usage` 用法查询）**：`ttyhub mcp`（stdio）与 broker 的 `/mcp`（Streamable HTTP，有状态、仅 Bearer、每请求校验）共用工具定义与指令；覆盖概览、读写、尾部读取、事件长轮询、会话管理、日志/grep、租约、`whoami` 与主动查用法的 `get_usage`。连接时 `initialize` 返回简版参数使用说明，智能体可再调用 `get_usage` 按工具或主题查询完整参数、默认值与示例。
+- **多智能体身份治理**：持久化的 `AgentConnection`（`all` / `owned` / `selected` 范围、每连接 `maxSessions`、角色实时生效）；token 只保存 sha256，明文只在创建/轮换响应出现一次；吊销/轮换立即让旧 MCP 会话失效。
+- **协作原语**：进程内事件总线 + `GET /api/v1/events` 长轮询；`writerPolicy` 支持 `shared` / `exclusive-lease` / `human-only`；显式租约 `claim/renew/release/status`（默认 TTL 30 秒、写等待自动续租、operator 可强制释放）。
+- **追加式审计**：`audit.jsonl` 记录连接管理、会话操作、租约与 MCP 工具调用，token 不落盘、写入内容截断，operator 可分页筛选查询。
+- **客户端接入模板**：为通用 JSON、DSH、Claude Desktop、Claude Code、Codex、Cursor 生成可复制的完整片段；适用的 HTTP 变体直接远程接入。
+- **内置网页控制台**：多标签终端、深浅色主题、会话设置、目录选择器、系统技术设置、终端选区菜单、导出/实时保存；侧栏「智能体接入」管理连接、一次性 token、模板复制与审计，原单会话「MCP 连接」弹窗保留。
 - **串口与终端管理**：串口自动枚举、占用检测、波特率预设与自定义；会话可改名，可重开串口或重启终端以应用新参数。
-- **内置网页控制台**：多标签终端、深浅色主题、会话设置、目录选择器、系统技术设置、终端选区的复制/粘贴/剪切、导出完整日志、实时保存、按连接配置 MCP 权限并区分本地/局域网配置。
-- **AI 接入与可追溯**：提供 MCP stdio server（7 个工具）和完整的 HTTP/WebSocket API；每个会话的 journal 可跨重启查询、grep 与导出。
 
 ## 快速开始
 
@@ -35,44 +43,125 @@ npm run build          # 打包 CLI 与 Web UI
 # 只给本机用
 node dist/index.js serve --bind 127.0.0.1 --port 8848
 
-# 局域网可访问（手机、同事、其他机器上的 AI 都能连）
+# 局域网可访问（其他机器上的 AI 客户端、手机浏览器都能连）
 node dist/index.js serve --bind 0.0.0.0 --port 8848
 ```
 
-请在项目根目录启动（Web UI 从启动目录下的 `public/` 提供）。启动日志会打印三个 token，同时写入 `~/.ttyhub/config.json`。浏览器打开 `http://<你的IP>:8848`，粘贴 token 登录即可。
+请在项目根目录启动（Web UI 从启动目录下的 `public/` 提供）。启动日志会打印三个静态 token，同时写入 `~/.ttyhub/config.json`。浏览器打开 `http://<你的IP>:8848`，粘贴 token 登录；点侧栏「智能体接入」为每个 AI 新建独立连接并复制接入模板。
 
 Windows 也可以直接用项目根目录的 `run.cmd` 一键启动：自动挑选空闲端口、后台运行、打印 token 并把 operator token 复制到剪贴板。`run.cmd -Status` / `-Stop` / `-Restart` / `-Foreground` 等用法见文档。
 
-### 三种 token
+### 静态三角色 token 与智能体连接
 
-| 角色 | 能做什么 | 给谁 |
+| 凭据 | 能做什么 | 给谁 |
 | --- | --- | --- |
-| `operator` | 读写任意会话，删除任意会话 | 你自己 |
-| `agent` | 读写任意会话，只能删除自己创建的会话 | AI / MCP |
-| `viewer` | 只读，写操作被拒绝 | 手机、旁观者 |
+| 静态 `operator` token | 读写任意会话、删除任意会话、管理智能体连接与查看审计 | 你自己（浏览器登录/应急管理） |
+| 静态 `agent` token | 读写任意会话，只能删除自己创建的会话；保留旧单会话 MCP 配置用法 | 旧的单一 AI / 简单脚本 |
+| 静态 `viewer` token | 只读，写操作被拒绝 | 手机、旁观者 |
+| `AgentConnection` token | 按该连接的实时角色、`scope`（`all` / `owned` / `selected`）与 `maxSessions` 访问；token 只存哈希，可随时改权、轮换、吊销，重启后仍有效 | 每个独立的 AI / MCP 客户端 |
 
-查看：`node dist/index.js token`；轮换：`node dist/index.js token rotate agent`（轮换后需重启 serve 才生效）。
+查看/轮换静态 token：`node dist/index.js token`、`node dist/index.js token rotate agent`（静态 token 轮换后仍需重启 serve 才生效）。`AgentConnection` 在网页「智能体接入」或 `/api/v1/agents` 管理，改权/吊销/轮换立即生效；其数据保存在配置文件同目录的 `agents.json`，不含明文 token。
 
-> 服务默认监听 `0.0.0.0`，token 就是凭据，且 `operator` / `agent` 可以通过目录接口浏览 broker 主机的目录。只建议在可信局域网使用，或改绑 `127.0.0.1`。
+> 服务默认监听 `0.0.0.0`，HTTP 与 `/mcp` 均为明文且无内置 TLS/OAuth；token 就是凭据，`operator` / `agent` 还能通过目录接口浏览 broker 主机的目录。只建议在可信局域网使用，或改绑 `127.0.0.1`。详见 [安全提示](docs/configuration.md#安全提示)。
+
+## MCP 基础用法
+
+> 完整教程与逐客户端步骤见 **[MCP 详细用法手册](docs/mcp-manual.md)**；工具参数、错误码与接口细节见 [AI 与 MCP 接入](docs/mcp.md)。
+
+### 三步接入
+
+1. **启动 broker**：按上方快速开始启动（或运行 `run.cmd`），用 operator 静态 token 登录 `http://<broker-host>:8848`。忘记 token 可执行 `node dist/index.js token` 查看。
+2. **给智能体建独立身份**：侧栏「智能体接入」→「新建连接」→ 填写唯一名称、客户端类型、角色（一般选 `agent`）、范围和并发会话上限 `maxSessions`（默认 8）→ 创建后**立即保存只显示一次的明文 token**，或直接点「用此 token 生成并复制接入配置」。
+3. **粘贴到客户端并验证**：在「接入模板」选择 DSH / Claude Desktop / Claude Code / Codex / Cursor / 通用，复制配置到对应客户端并重启或重载；然后让智能体调用 `whoami` 与 `list_sessions`，能返回身份和会话列表即接入成功。
+
+新建连接的范围这样选：`owned` 只覆盖该连接**自己新建**的会话；要操作人工在网页/CLI 已建好的会话，选 `selected` 并勾选会话，或选 `all`；需要关闭或管理他人创建的会话时才用 `operator` 角色（只给可信智能体）。
+
+### 两种接入方式（同一套 15 个工具）
+
+| 方式 | 地址 / 命令 | 适用场景 |
+| --- | --- | --- |
+| Streamable HTTP | `http://<broker-host>:8848/mcp`，请求头 `Authorization: Bearer <token>` | 远程客户端，或支持 HTTP 的 Claude Code / Codex / Cursor；客户端机器无需 Node 与 cli_server |
+| stdio | `node <项目目录>/dist/index.js mcp --url http://<broker-host>:8848 --token <token>` | 只用 stdio 的 DSH / Claude Desktop，或本机兼容旧配置；客户端所在机器需有 Node 与 cli_server 文件 |
+
+通用 HTTP 配置（适用于支持 Streamable HTTP 且接受 `type:"http"` + `url` + `headers` 的 `mcpServers` 客户端；Codex 用 TOML，见手册）：
+
+```json
+{
+  "mcpServers": {
+    "ttyhub": {
+      "type": "http",
+      "url": "http://<broker-host>:8848/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TTYHUB_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+本机 stdio 通用配置（客户端与 broker 在同一台机器；`command` 填该机 Node 的绝对路径，Windows 如 `C:\Program Files\nodejs\node.exe`，Linux/macOS 用 `which node` 的结果，或直接让网页模板自动填入）：
+
+```json
+{
+  "mcpServers": {
+    "ttyhub": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "<项目目录>/dist/index.js",
+        "mcp",
+        "--url",
+        "http://<broker-host>:8848",
+        "--token",
+        "<YOUR_TTYHUB_TOKEN>"
+      ]
+    }
+  }
+}
+```
+
+> 网页模板会自动填入选定地址与（仅 stdio）broker 实际的 Node/入口绝对路径，手写时请换成实际值。**支持 HTTP 的客户端（通用 / Claude Code / Codex / Cursor）模板默认选中 Streamable HTTP**：远端或 Linux 机器无需安装 Node 或 cli_server，配置里不会出现 Windows 路径；只有明确需要本机 stdio 桥时才点「stdio 桥接」。**给远端客户端用时选「局域网 / 自定义地址」，输入框留空即自动使用当前设备的局域网 IP**（HTTP 模板为 `http://<当前设备IP>:<端口>/mcp`）；若从 `localhost/127.0.0.1` 打开控制台而 broker 已监听局域网（如 `--bind 0.0.0.0`），模板会默认自动切到该模式并填入检测到的设备 IP，避免复制出远端连不上的回环地址。broker 仅监听 `127.0.0.1` 时无法自动提供局域网地址，界面会提示以 `--bind 0.0.0.0` 重启或手填可达地址。stdio 可选 `--session <会话id>` 设默认会话（省略 `id` 时使用），可选 `--ensure-server` 在本机按默认配置自动拉起 broker；HTTP `/mcp` 没有默认会话，带 `id` 的工具必须显式传。stdio 是 MCP 协议子进程，不是给人直接运行的终端；也不要手工运行 HTTP 端点的 JSON-RPC 流程，交给 MCP 客户端即可。
+
+### 基础工作流示例
+
+接入后不必手工逐个调用工具，直接在客户端里给智能体下任务即可，例如：
+
+```text
+请用 ttyhub 的 MCP 工具协助我：
+1. 先调用 whoami 确认你的角色和范围，再调用 list_sessions 和 list_ports；
+2. 用 read_session 的 tailLines 查看每个可见会话最近 40 行（stripAnsi: true）并汇总；
+3. 在 <会话名或id> 里执行 <命令>，写入前检查 writerPolicy/lease；需要独占时先 lease_session claim，完成后 release；
+4. 如果没有可用会话，用 create_session 创建需要的终端/串口（串口先用 list_ports 选空闲端口），记住返回的新 id，再用 write_session 操作；
+5. 完成后汇报你执行了哪些操作与结果。
+```
+
+- **工具速查（15 个）**：发现/概览 `whoami`、`list_ports`、`list_sessions`；读取与等待 `read_session`（支持 `tailLines` 最近 N 行、`stripAnsi`）、`read_log`（磁盘历史与 grep）、`wait_events`（事件长轮询）；写入 `write_session`、`signal_session`；会话管理 `create_session`、`rename_session`、`reconfigure_session`、`reconnect_session`、`close_session`；协作 `lease_session`（`claim`/`renew`/`release`/`status`）；用法查询 `get_usage`（`tool?` / `topic?`，不传返回全部工具速查）。
+- **让智能体主动查用法**：连接成功后 MCP `initialize` 的 `instructions` 会返回简版参数使用说明；智能体可随时调用 `get_usage({})` 查看全部工具速查，`get_usage({"tool":"write_session"})` 查单个工具的完整参数、默认值、示例与注意事项，`get_usage({"topic":"lease"})` 查主题说明（`quickstart / sessions / reading / writing / lease / events / access / errors`）。该工具纯本地、不访问 broker、不消耗配额、不写会话审计；经 stdio 调用时 broker 暂不可达也能查询。
+- **权限与协作**：默认 `writerPolicy=shared` 无需租约；多个智能体写同一终端时把会话设为 `exclusive-lease`，按“先 claim、写完 release”使用；`human-only` 拒绝 agent 角色写入与信号；`operator` 角色始终豁免写策略，不要交给不受信任的智能体。租约默认 30 秒，写等待期间服务端自动续租，请求结束后不自动释放。
+- **安全**：每个智能体一条独立连接（建议 `role:"agent"`、`scope:"owned"` 或 `selected`、按需 `maxSessions`），不要共享 token；`/mcp` 与 REST 默认明文且无内置 TLS/OAuth，只用于本机或可信局域网；真实 token 只在创建/轮换时出现一次，不写入仓库或共享文档。升级后需重启 `serve` 加载新后端（会断开内存中的现有会话）。
+
+**→ 继续阅读：[MCP 详细用法手册](docs/mcp-manual.md)**：身份与权限选择、DSH / Claude Desktop / Claude Code / Codex / Cursor 逐客户端配置、15 个工具的参数与调用示例（含 `get_usage` 主动查用法）、多智能体协作完整演练、场景提示词、排障与已知限制。接口参考见 [AI 与 MCP 接入](docs/mcp.md)。
 
 ## 文档
 
-根 README 只做简要说明，详细文档都在 [`docs/`](docs/README.md)：
+根 README 包含简介、快速开始、MCP 基础用法与文档索引；完整教程、参考手册都在 [`docs/`](docs/README.md)：
 
 | 文档 | 内容 |
 | --- | --- |
-| [安装与启动](docs/getting-started.md) | 环境要求、安装构建、启动与停止、Windows 一键脚本、token |
-| [网页控制台](docs/web-console.md) | 登录、添加与设置会话、多标签终端、选区菜单、导出与实时保存、MCP 弹窗 |
+| [安装与启动](docs/getting-started.md) | 环境要求、安装构建、启动与停止、Windows 一键脚本、静态 token 与智能体连接 |
+| [网页控制台](docs/web-console.md) | 登录、会话与终端、MCP 弹窗、**智能体接入面板**（连接/一次性 token/模板/审计）、系统设置 |
 | [命令行参考](docs/cli.md) | 全部 CLI 命令、参数、示例与本地 attach 快捷键 |
-| [AI 与 MCP 接入](docs/mcp.md) | MCP 工具表与参数、各种客户端的连接配置、DSH 接入、HTTP 直连 |
-| [HTTP 与 WebSocket API](docs/http-api.md) | 接口全表、鉴权与权限、读取/写入语义、WebSocket 协议 |
-| [配置、数据与限制](docs/configuration.md) | `config.json` 字段、环境变量、数据落盘、已知限制与安全提示 |
-| [架构与核心概念](docs/architecture.md) | 模块分层、会话与游标、环形缓冲与 journal、输入保护、重连与持久化 |
-| [排错](docs/troubleshooting.md) | 常见报错、设备没有输出、401/403、实时保存不可用等 |
-| [开发](docs/development.md) | 测试、类型检查、构建、目录结构与冒烟脚本 |
+| [MCP 详细用法手册](docs/mcp-manual.md) | **面向使用者的分步教程**：五步跑通、给智能体建独立身份、DSH / Claude Desktop / Claude Code / Codex / Cursor 逐客户端配置、15 个工具调用示例（含 `get_usage` 主动查用法）、多智能体租约协作、场景提示词、排障与已知限制 |
+| [AI 与 MCP 接入](docs/mcp.md) | 接口与行为参考：stdio 与 Streamable HTTP `/mcp`、15 个工具全部参数、连接时 instructions 与 `get_usage` 主题、智能体连接与范围、租约/写策略、模板字段、错误速查 |
+| [HTTP 与 WebSocket API](docs/http-api.md) | 接口全表、凭据与权限、智能体管理 API、事件长轮询、租约、审计、模板、会话读写/尾部读取、WebSocket |
+| [配置、数据与限制](docs/configuration.md) | `config.json` 字段、环境变量、静态 token 与 `agents.json`、`audit.jsonl`、已知限制与安全提示 |
+| [架构与核心概念](docs/architecture.md) | 模块分层、会话/游标/ring/journal、写入并发、租约与事件总线、身份与审计、Streamable HTTP MCP |
+| [排错](docs/troubleshooting.md) | 常见报错、401/403/409/423/429、MCP HTTP 会话、作用域/配额/租约、模板与审计问题 |
+| [开发](docs/development.md) | 测试、类型检查、构建、目录结构、冒烟脚本与文档维护约定 |
 
 - 文档总索引：[docs/README.md](docs/README.md)
-- 设计文档与实施计划（初期过程稿，部分设计与当前实现不同）：[设计文档](docs/superpowers/specs/2026-12-11-ttyhub-terminal-broker-design.md)、[实施计划](docs/superpowers/plans/2026-12-11-ttyhub.md)。以现行文档和源码为准。
+- 现行多客户端 MCP 设计契约：[多客户端 MCP 接入与多智能体协作设计契约](docs/superpowers/specs/2026-12-15-mcp-multi-client-design.md)（已冻结；实现以此为准）
+- 最终验收交付报告：[多客户端 MCP 最终验收交付报告](docs/superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)（T7 独立验证 57/57 + Chrome 11/11、T8 代码审查 PASS、T9 最终复验；含已知限制与升级提示）
+- 初期过程稿（部分设计与当前实现不同）：[早期设计文档](docs/superpowers/specs/2026-12-11-ttyhub-terminal-broker-design.md)、[实施计划](docs/superpowers/plans/2026-12-11-ttyhub.md)。以现行文档和源码为准。
 - 本机专属路径、profile、串口名不写进仓库文档，记录在已被 gitignore 的 `.ttyhub-local.md`。
 
 ## 开发
@@ -83,19 +172,19 @@ npm run typecheck  # tsc --noEmit
 npm run build      # 打包 CLI（dist/）与 Web UI（public/）
 ```
 
-详见 [开发指南](docs/development.md)。
+当前全量测试 53 个文件、408 项，覆盖既有功能以及身份/审计/事件/租约/尾部读取/模板/MCP 工具/stdio/HTTP MCP。详见 [开发指南](docs/development.md)。
 
 ## 目录速览
 
 ```
 src/
-  core/       ring / decoder / session / registry / locks / journal / prompt / ports / shells
+  core/       ring / decoder / session / registry / locks / leases / journal / prompt / ports / shells
   adapters/   serial（serialport）/ shell（node-pty）
-  server/     fastify 路由、鉴权、会话服务、WebSocket
+  server/     app / auth / agents / audit / events / policy / settings / service / ws / mcp-connections 与路由
   cli/        attach、HTTP 客户端
-  mcp/        MCP stdio server
-web/          xterm.js 前端源码（vite 构建到 public/）
+  mcp/        tools（15 工具统一实现）、usage（get_usage 参数说明/主题）、server（stdio）、http（/mcp）、local-api、templates
+web/          xterm.js 前端源码（vite 构建到 public/），agents.ts 为智能体接入面板
 test/         vitest 测试
 scripts/      run.ps1 一键脚本、冒烟脚本
-docs/         使用文档、设计稿与截图
+docs/         使用文档、设计契约与截图
 ```

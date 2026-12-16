@@ -2,13 +2,18 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
 import { existsSync } from "node:fs";
+import type { NetworkInterfaceInfo } from "node:os";
 import path from "node:path";
 import { mergeConfig, type AppConfig } from "../config";
 import { AppError } from "../core/errors";
+import { LeaseManager } from "../core/leases";
 import { SessionRegistry } from "../core/registry";
 import { ensureDefaultWorkdir } from "../core/workspace";
 import { Auth } from "./auth";
 import { McpConnectionStore } from "./mcp-connections";
+import { AgentConnectionStore } from "./agents";
+import { AuditLog, registerAuditHooks } from "./audit";
+import { EventHub } from "./events";
 import { SettingsService } from "./settings";
 import { DefaultSessionService, type SessionService } from "./service";
 import { registerSessionRoutes } from "./routes/sessions";
@@ -18,6 +23,13 @@ import { registerLogRoutes } from "./routes/log";
 import { registerPortRoutes } from "./routes/ports";
 import { registerFsRoutes } from "./routes/fs";
 import { registerSettingsRoutes } from "./routes/settings";
+import { registerAgentRoutes } from "./routes/agents";
+import { registerAuditRoutes } from "./routes/audit";
+import { registerEventRoutes } from "./routes/events";
+import { registerLeaseRoutes } from "./routes/leases";
+import { registerTemplateRoutes } from "./routes/templates";
+import { registerMcpHttp } from "../mcp/http";
+import type { RestInvoker } from "../mcp/local-api";
 import type { PortLister } from "../core/ports";
 import { LockManager } from "../core/locks";
 import { registerWs } from "./ws";
@@ -30,6 +42,24 @@ export interface AppDeps {
   configFile?: string;
   /** 串口枚举器，测试可注入假实现 */
   portLister?: PortLister;
+  /** 局域网地址探测用的网卡快照；测试可注入，省略用系统实际网卡 */
+  lanInterfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+  /** AgentConnection 存储路径；显式 null 纯内存；否则 configFile 同目录 agents.json；再否则纯内存 */
+  agentsFile?: string | null;
+  /** 审计 JSONL 路径；显式 null 纯内存；否则 configFile 同目录 audit.jsonl；再否则纯内存 */
+  auditFile?: string | null;
+}
+
+export function resolveAgentsFile(deps: Pick<AppDeps, "agentsFile" | "configFile">): string | null {
+  if (deps.agentsFile !== undefined) return deps.agentsFile;
+  if (deps.configFile) return path.join(path.dirname(deps.configFile), "agents.json");
+  return null;
+}
+
+export function resolveAuditFile(deps: Pick<AppDeps, "auditFile" | "configFile">): string | null {
+  if (deps.auditFile !== undefined) return deps.auditFile;
+  if (deps.configFile) return path.join(path.dirname(deps.configFile), "audit.jsonl");
+  return null;
 }
 
 export function ensureRegistry(config: AppConfig): SessionRegistry {
@@ -43,11 +73,17 @@ export function ensureRegistry(config: AppConfig): SessionRegistry {
 export function buildApp(deps: AppDeps = {}): FastifyInstance {
   const config = mergeConfig(deps.config ?? {});
   const registry = deps.registry ?? ensureRegistry(config);
-  const sessions = deps.sessions ?? new DefaultSessionService(registry, config);
+  const events = new EventHub();
+  const sessions = deps.sessions ?? new DefaultSessionService(registry, config, events);
+  const agents = new AgentConnectionStore(resolveAgentsFile(deps), {
+    staticTokens: [config.tokens.operator, config.tokens.agent, config.tokens.viewer],
+  });
+  const audit = new AuditLog(resolveAuditFile(deps));
   const mcpConnections = new McpConnectionStore();
-  const auth = new Auth(config, mcpConnections);
+  const auth = new Auth(config, { mcpConnections, agents });
   const settings = new SettingsService(config, deps.configFile);
   const locks = new LockManager();
+  const leases = new LeaseManager();
   // 未选择工作目录时终端与目录选择器都回退到 <项目根>/tmp_cli，启动时就确保存在。
   ensureDefaultWorkdir();
 
@@ -77,23 +113,57 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
         sessions,
         config,
         mcpConnections,
+        events,
+        leases,
       });
-      registerPortRoutes(api as unknown as FastifyInstance, { auth, registry, lister: deps.portLister });
       registerReadRoutes(api as unknown as FastifyInstance, { auth, registry, config });
-      registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks });
-      registerLogRoutes(api as unknown as FastifyInstance, { auth, config });
+      registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks, leases });
+      registerLogRoutes(api as unknown as FastifyInstance, { auth, registry, config });
+      registerPortRoutes(api as unknown as FastifyInstance, { auth, registry, lister: deps.portLister });
       registerFsRoutes(api as unknown as FastifyInstance, { auth });
       registerSettingsRoutes(api as unknown as FastifyInstance, { auth, settings });
+      registerAgentRoutes(api as unknown as FastifyInstance, { auth, agents, registry, audit });
+      registerAuditRoutes(api as unknown as FastifyInstance, { auth, audit });
+      registerEventRoutes(api as unknown as FastifyInstance, { auth, events, registry });
+      registerLeaseRoutes(api as unknown as FastifyInstance, { auth, registry, leases, events, config });
+      registerTemplateRoutes(api as unknown as FastifyInstance, { auth, config, interfaces: deps.lanInterfaces });
     },
     { prefix: "/api/v1" },
   );
 
-  registerWs(app, { auth, registry, sessions });
+  registerWs(app, { auth, registry, sessions, leases, config });
+
+  app.addHook("onClose", async () => {
+    events.close();
+  });
+
+  registerAuditHooks(app, { audit, auth });
+
+  // 进程内 REST 调用器：HTTP MCP 的工具最终经根实例 inject 命中同一套 `/api/v1` 路由，
+  // 沿用调用者 Bearer 身份、scope/配额/写策略/租约/事件与审计。
+  const invokeRest: RestInvoker = async (input) => {
+    const headers: Record<string, string> = { authorization: `Bearer ${input.token}` };
+    if (input.body !== undefined) headers["content-type"] = "application/json";
+    if (input.mcpTool) headers["x-ttyhub-mcp-tool"] = input.mcpTool;
+    const res = await app.inject({
+      method: input.method,
+      url: `/api/v1${input.path}`,
+      headers,
+      ...(input.body !== undefined ? { payload: input.body as never } : {}),
+    });
+    return {
+      statusCode: res.statusCode,
+      body: res.body,
+      json: () => res.json(),
+    };
+  };
+  registerMcpHttp(app, { auth, config, agents, audit, invokeRest });
 
   app.addHook("onRequest", async (req: FastifyRequest) => {
     const url = req.url.split("?")[0] ?? "";
     if (url === "/api/v1/health" || url === "/api/v1/login") return;
-    // 认证统一在路由层用 requireRead/requireWrite 完成，这里只兜底校验写请求的 CSRF
+    // 认证统一在路由层用 requireRead/requireWrite 完成，这里只兜底校验写请求的 CSRF。
+    // `/mcp` 不在 /api/v1 下，不读取 cookie、不参与 CSRF。
     if (url.startsWith("/api/v1/")) {
       const identity = auth.identity(req);
       if (identity && identity.via === "cookie") auth.assertCsrf(req, {} as never);

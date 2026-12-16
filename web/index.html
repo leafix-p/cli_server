@@ -84,6 +84,12 @@
         <button id="addSession" class="add-session" type="button">
           <span aria-hidden="true">＋</span> 添加会话
         </button>
+        <button id="openAgents" class="agents-entry" type="button" aria-haspopup="dialog" aria-controls="agentsDialog">
+          <span class="agents-entry-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M10.2 13.8a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2" /><path d="M13.8 10.2a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2" /></svg>
+          </span>
+          <span class="agents-entry-label">智能体接入</span>
+        </button>
         <div class="list-head">
           <span class="panel-title">会话</span>
           <button id="refresh" class="ghost small" title="刷新会话列表">刷新</button>
@@ -263,6 +269,297 @@
       <div class="sheet-foot settings-foot">
         <span id="settingsSaved" class="hint settings-saved" role="status" aria-live="polite"></span>
         <button type="button" class="primary" data-close>完成</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 智能体接入：连接管理 / 一次性 token / 多客户端模板 / 审计。状态与敏感值只在 web/agents.ts 的内存里。 -->
+  <dialog id="agentsDialog" class="sheet agents-sheet" aria-labelledby="agentsTitle">
+    <div class="sheet-form agents-shell">
+      <div class="agents-head">
+        <div class="agents-head-text">
+          <h2 id="agentsTitle">智能体接入</h2>
+          <p class="sheet-sub" id="agentsSub">为每个智能体签发独立的连接身份与一次性 token，按客户端复制接入配置，并查看最近的操作审计。</p>
+        </div>
+        <button type="button" id="agentsCloseTop" class="agents-close-x" aria-label="关闭智能体接入" title="关闭智能体接入">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+
+      <div class="agents-tabs" role="tablist" aria-label="智能体接入视图">
+        <button type="button" class="agents-tab" role="tab" id="agentsTabConnections" data-agents-tab="connections" aria-controls="agentsPaneConnections" aria-selected="true">连接管理<span class="agents-tab-count" id="agentsTabCount" hidden></span></button>
+        <button type="button" class="agents-tab" role="tab" id="agentsTabTemplates" data-agents-tab="templates" aria-controls="agentsPaneTemplates" aria-selected="false" tabindex="-1">接入模板</button>
+        <button type="button" class="agents-tab" role="tab" id="agentsTabAudit" data-agents-tab="audit" aria-controls="agentsPaneAudit" aria-selected="false" tabindex="-1" hidden>审计日志</button>
+      </div>
+
+      <div id="agentsNotice" class="agents-notice" role="status" aria-live="polite" hidden></div>
+
+      <section id="agentsTokenPanel" class="agents-token-panel" aria-labelledby="agentsTokenTitle" hidden>
+        <div class="agents-token-head">
+          <div class="agents-token-heading">
+            <h3 id="agentsTokenTitle" class="agents-token-title">新 token 仅显示这一次</h3>
+            <p id="agentsTokenSub" class="agents-token-sub"></p>
+          </div>
+          <span class="mcp-chip agents-token-chip" id="agentsTokenChip">一次性明文</span>
+        </div>
+        <div class="agents-token-row">
+          <code id="agentsTokenValue" class="agents-token-value" aria-label="一次性明文 token"></code>
+          <button type="button" id="agentsTokenToggle" class="ghost small" aria-pressed="true" aria-label="隐藏一次性 token">隐藏</button>
+          <button type="button" id="agentsTokenCopy" class="primary agents-token-copy">复制 token</button>
+        </div>
+        <p class="agents-token-warn">请现在复制并保存到安全位置。关闭面板、刷新页面或点击「我已保存」后，服务端只保留哈希，无法再次查看；遗失只能轮换 token。</p>
+        <div class="agents-token-actions">
+          <button type="button" id="agentsTokenUseTpl" class="ghost small">用此 token 生成并复制接入配置 →</button>
+          <button type="button" id="agentsTokenDismiss" class="ghost small">我已保存，隐藏并清除</button>
+        </div>
+        <div id="agentsTokenMsg" class="hint agents-token-msg" role="status" aria-live="polite"></div>
+      </section>
+
+      <section id="agentsPaneConnections" class="agents-pane" role="tabpanel" aria-labelledby="agentsTabConnections" tabindex="0">
+        <div class="agents-toolbar">
+          <span id="agentsListSummary" class="hint agents-summary" role="status" aria-live="polite"></span>
+          <div class="agents-toolbar-actions">
+            <label class="agents-check" id="agentsRevokedWrap" for="agentsIncludeRevoked">
+              <input type="checkbox" id="agentsIncludeRevoked" />
+              <span>显示已吊销</span>
+            </label>
+            <button type="button" id="agentsRefresh" class="ghost small">刷新</button>
+            <button type="button" id="agentsNew" class="primary agents-new">新建连接</button>
+          </div>
+        </div>
+
+        <div id="agentsListMsg" class="agents-msg" role="status" aria-live="polite" hidden></div>
+
+        <form id="agentsForm" class="agents-form" novalidate aria-labelledby="agentsFormTitle" hidden>
+          <div class="agents-form-head">
+            <h3 id="agentsFormTitle" class="agents-section-title">新建连接</h3>
+            <p id="agentsFormSub" class="hint"></p>
+          </div>
+          <div class="agents-form-grid">
+            <label class="field agents-field-wide">
+              <span class="field-label">名称 <span class="agents-req" aria-hidden="true">*</span></span>
+              <input id="agentsName" name="name" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如 codex-builder" aria-describedby="agentsNameHint" required />
+              <span id="agentsNameHint" class="hint">1–64 个字符，不区分大小写唯一；已吊销的连接也占用其名称。</span>
+            </label>
+            <div class="field">
+              <span class="field-label">客户端类型</span>
+              <select id="agentsClient" aria-label="客户端类型">
+                <option value="generic">通用 MCP 客户端（generic）</option>
+                <option value="dsh">DSH（dsh）</option>
+                <option value="claude-desktop">Claude Desktop（claude-desktop）</option>
+                <option value="claude-code">Claude Code（claude-code）</option>
+                <option value="codex">Codex（codex）</option>
+                <option value="cursor">Cursor（cursor）</option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">角色</span>
+              <select id="agentsRole" aria-label="角色" aria-describedby="agentsRoleHint">
+                <option value="agent">读写 · agent</option>
+                <option value="viewer">只读 · viewer</option>
+                <option value="operator">完全控制 · operator</option>
+              </select>
+              <span id="agentsRoleHint" class="hint"></span>
+            </div>
+            <div class="field">
+              <span class="field-label">会话范围</span>
+              <select id="agentsScope" aria-label="会话范围" aria-describedby="agentsScopeHint">
+                <option value="owned">仅自己创建的会话（owned）</option>
+                <option value="selected">自建 + 指定会话（selected）</option>
+                <option value="all">全部会话（all）</option>
+              </select>
+              <span id="agentsScopeHint" class="hint"></span>
+            </div>
+            <label class="field">
+              <span class="field-label">会话配额 maxSessions</span>
+              <input id="agentsMaxSessions" name="maxSessions" type="number" inputmode="numeric" min="1" max="64" step="1" value="8" autocomplete="off" aria-describedby="agentsMaxHint" />
+              <span id="agentsMaxHint" class="hint">整数 1–64，默认 8；该连接进行中的会话达到上限后拒绝新建。</span>
+            </label>
+          </div>
+          <div class="field agents-sessions-field" id="agentsSessionsField" hidden>
+            <div class="field-row agents-sessions-head">
+              <span class="field-label">指定可访问的会话</span>
+              <span class="hint">scope=selected 时必填，最多 256 个；自己新建的会话自动可见。</span>
+            </div>
+            <div id="agentsSessionList" class="agents-session-list" role="group" aria-label="选择会话"></div>
+            <div class="agents-session-add">
+              <input id="agentsSessionAdd" type="text" autocomplete="off" spellcheck="false" placeholder="手动添加会话 id，多个用逗号或空格分隔" aria-label="手动添加会话 id" />
+              <button type="button" id="agentsSessionAddBtn" class="ghost small">添加</button>
+            </div>
+            <div id="agentsSessionHint" class="hint" role="status" aria-live="polite"></div>
+          </div>
+          <p id="agentsFormNote" class="sheet-note" hidden></p>
+          <div id="agentsFormErr" class="err" role="alert" aria-live="assertive"></div>
+          <div class="agents-form-foot">
+            <button type="button" id="agentsFormCancel" class="ghost">取消</button>
+            <button type="submit" id="agentsFormSubmit" class="primary">创建连接</button>
+          </div>
+        </form>
+
+        <div id="agentsListState" class="agents-state" role="status" aria-live="polite" hidden></div>
+        <div id="agentsListErr" class="agents-err-box" role="alert" hidden></div>
+        <div id="agentsList" class="agents-list" role="list" aria-label="智能体连接列表" aria-busy="false" tabindex="-1"></div>
+      </section>
+
+      <section id="agentsPaneTemplates" class="agents-pane" role="tabpanel" aria-labelledby="agentsTabTemplates" tabindex="0" hidden>
+        <div id="agentsTplContext" class="agents-tpl-context" role="status" aria-live="polite"></div>
+        <div class="agents-tpl-controls">
+          <div class="field">
+            <span class="field-label">目标客户端</span>
+            <select id="agentsTplTarget" aria-label="目标客户端"></select>
+          </div>
+          <div class="field">
+            <span class="field-label">传输方式</span>
+            <div id="agentsTplTransport" class="seg agents-tpl-seg" role="group" aria-label="传输方式">
+              <button type="button" class="seg-btn" data-transport="stdio" aria-pressed="true">stdio 桥接</button>
+              <button type="button" class="seg-btn" data-transport="http" aria-pressed="false">Streamable HTTP</button>
+            </div>
+            <span id="agentsTplTransportHint" class="hint"></span>
+          </div>
+          <div class="field agents-field-wide">
+            <span class="field-label">broker 地址（模板中的 url）</span>
+            <div id="agentsTplUrlMode" class="seg agents-tpl-addr-seg" role="group" aria-label="broker 地址来源">
+              <button type="button" class="seg-btn" data-urlmode="current" aria-pressed="true">当前访问地址</button>
+              <button type="button" class="seg-btn" data-urlmode="custom" aria-pressed="false">局域网 / 自定义地址</button>
+            </div>
+            <input id="agentsTplUrl" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8848" aria-label="局域网或自定义 broker 基地址" aria-describedby="agentsTplUrlHint" hidden />
+            <span id="agentsTplUrlHint" class="hint"></span>
+          </div>
+          <label class="field">
+            <span class="field-label">服务名 serverName（可选）</span>
+            <input id="agentsTplServerName" type="text" autocomplete="off" spellcheck="false" placeholder="ttyhub" maxlength="32" aria-describedby="agentsTplServerHint" />
+            <span id="agentsTplServerHint" class="hint">默认 ttyhub；字母或数字开头，仅含字母、数字、-、_，最长 32 字符。</span>
+          </label>
+          <label class="field">
+            <span class="field-label">限定单会话（仅 stdio，可选）</span>
+            <input id="agentsTplSession" type="text" autocomplete="off" spellcheck="false" placeholder="留空 = 全部会话；或填会话 id" aria-describedby="agentsTplSessionHint" list="agentsTplSessionList" />
+            <datalist id="agentsTplSessionList"></datalist>
+            <span id="agentsTplSessionHint" class="hint">留空生成通用配置（全部会话）；填写会话 id 会为 stdio 桥接追加 --session。HTTP 传输不支持限定单会话。</span>
+          </label>
+        </div>
+        <div class="agents-tpl-toolbar">
+          <span id="agentsTplStatus" class="mcp-chip agents-tpl-chip" role="status" aria-live="polite"></span>
+          <div class="agents-tpl-toolbar-actions">
+            <button type="button" id="agentsTplRefresh" class="ghost small">重新生成</button>
+            <button type="button" id="agentsTplToggle" class="ghost small" aria-pressed="false" hidden>显示 token</button>
+            <button type="button" id="agentsTplCopy" class="primary agents-copy-btn">复制配置</button>
+          </div>
+        </div>
+        <div id="agentsTplErr" class="agents-err-box" role="alert" hidden></div>
+        <div id="agentsTplMeta" class="agents-tpl-meta"></div>
+        <pre id="agentsTplContent" class="mcp-config agents-tpl-code" tabindex="0" aria-label="接入模板内容" aria-busy="false"></pre>
+        <div id="agentsTplEnvWrap" class="agents-tpl-env" hidden>
+          <div class="agents-tpl-env-head">
+            <span class="field-label">环境变量（在运行客户端的机器上设置）</span>
+            <div class="agents-tpl-env-actions">
+              <button type="button" id="agentsTplEnvPs" class="ghost small">复制 PowerShell 设置</button>
+              <button type="button" id="agentsTplEnvSh" class="ghost small">复制 Bash 导出</button>
+            </div>
+          </div>
+          <pre id="agentsTplEnv" class="mcp-config agents-tpl-env-code" tabindex="0" aria-label="模板所需环境变量"></pre>
+        </div>
+        <div id="agentsTplNotesWrap" class="agents-tpl-notes-wrap" hidden>
+          <h3 class="agents-section-title">使用说明</h3>
+          <ul id="agentsTplNotes" class="agents-tpl-notes"></ul>
+        </div>
+        <div id="agentsTplMsg" class="hint agents-msg" role="status" aria-live="polite"></div>
+      </section>
+
+      <section id="agentsPaneAudit" class="agents-pane" role="tabpanel" aria-labelledby="agentsTabAudit" tabindex="0" hidden>
+        <div class="agents-audit-filters">
+          <div class="field">
+            <span class="field-label">结果</span>
+            <select id="auditOk" aria-label="按结果筛选">
+              <option value="">全部结果</option>
+              <option value="true">成功</option>
+              <option value="false">失败</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="field-label">角色</span>
+            <select id="auditRole" aria-label="按角色筛选">
+              <option value="">全部角色</option>
+              <option value="operator">operator</option>
+              <option value="agent">agent</option>
+              <option value="viewer">viewer</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="field-label">动作</span>
+            <select id="auditAction" aria-label="按动作筛选">
+              <option value="">全部动作</option>
+              <option value="agents.list">查看连接列表 · agents.list</option>
+              <option value="agents.create">新建连接 · agents.create</option>
+              <option value="agents.get">查看连接 · agents.get</option>
+              <option value="agents.update">更新连接 · agents.update</option>
+              <option value="agents.revoke">吊销连接 · agents.revoke</option>
+              <option value="agents.rotate_token">轮换 token · agents.rotate_token</option>
+              <option value="session.create">创建会话 · session.create</option>
+              <option value="session.delete">删除会话 · session.delete</option>
+              <option value="session.rename">会话改名 · session.rename</option>
+              <option value="session.reconfigure">重配会话 · session.reconfigure</option>
+              <option value="session.reconnect">重连会话 · session.reconnect</option>
+              <option value="session.read">读取输出 · session.read</option>
+              <option value="session.write">写入数据 · session.write</option>
+              <option value="session.signal">发送信号 · session.signal</option>
+              <option value="lease.status">查看租约 · lease.status</option>
+              <option value="lease.claim">申请租约 · lease.claim</option>
+              <option value="lease.renew">续租 · lease.renew</option>
+              <option value="lease.release">释放租约 · lease.release</option>
+              <option value="mcp.tool_call">MCP 工具调用 · mcp.tool_call</option>
+            </select>
+          </div>
+          <label class="field">
+            <span class="field-label">身份 actor</span>
+            <input id="auditActor" type="text" autocomplete="off" spellcheck="false" placeholder="精确匹配，如 static:operator" />
+          </label>
+          <label class="field">
+            <span class="field-label">会话 id</span>
+            <input id="auditSession" type="text" autocomplete="off" spellcheck="false" placeholder="精确匹配，如 k2m9qa" />
+          </label>
+          <div class="field">
+            <span class="field-label">每页条数</span>
+            <select id="auditLimit" aria-label="每页条数">
+              <option value="50">50 条</option>
+              <option value="100" selected>100 条</option>
+              <option value="200">200 条</option>
+              <option value="500">500 条</option>
+            </select>
+          </div>
+        </div>
+        <div class="agents-toolbar agents-audit-toolbar">
+          <span id="auditSummary" class="hint agents-summary" role="status" aria-live="polite"></span>
+          <div class="agents-toolbar-actions">
+            <button type="button" id="auditRefresh" class="ghost small">刷新</button>
+          </div>
+        </div>
+        <div id="auditErr" class="agents-err-box" role="alert" hidden></div>
+        <div id="auditLoading" class="agents-state" role="status" aria-live="polite" hidden>正在读取审计记录…</div>
+        <div id="auditList" class="audit-list" role="list" aria-label="审计记录" aria-busy="false"></div>
+        <div id="auditEmpty" class="agents-state" role="status" hidden></div>
+        <div class="audit-more-wrap">
+          <button type="button" id="auditMore" class="ghost" hidden>加载更早的记录</button>
+          <span id="auditEnd" class="hint" hidden></span>
+        </div>
+      </section>
+
+      <div class="sheet-foot agents-foot">
+        <span id="agentsFootHint" class="hint agents-foot-hint">token 明文只在创建或轮换成功后显示一次，仅保存在当前面板内存中；关闭面板、隐藏或刷新即清除。</span>
+        <button type="button" id="agentsCloseBottom" class="ghost">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="agentsConfirmDialog" class="sheet agents-confirm" aria-labelledby="agentsConfirmTitle" aria-describedby="agentsConfirmText">
+    <div class="sheet-form">
+      <div class="sheet-head">
+        <h2 id="agentsConfirmTitle">确认操作</h2>
+        <p class="sheet-sub" id="agentsConfirmText"></p>
+      </div>
+      <p id="agentsConfirmNote" class="sheet-note" hidden></p>
+      <div class="sheet-foot">
+        <button type="button" id="agentsConfirmCancel" class="ghost">取消</button>
+        <button type="button" id="agentsConfirmOk" class="ghost agents-danger">确认</button>
       </div>
     </div>
   </dialog>

@@ -15,6 +15,9 @@ export interface CreateSessionInput {
   params: Record<string, unknown>;
   createdBy: "operator" | "agent";
   deviceKey?: string;
+  createdAt?: number;
+  createdByActor?: string;
+  createdByConnectionId?: string | null;
 }
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -22,6 +25,8 @@ const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 export class SessionRegistry {
   private readonly sessions = new Map<string, Session>();
   private readonly byDevice = new Map<string, string>();
+  /** 进程内所有权历史：DELETE 后不擦除，重启清空。 */
+  private readonly owners = new Map<string, string | null>();
 
   constructor(private readonly opts: RegistryOptions) {}
 
@@ -52,8 +57,12 @@ export class SessionRegistry {
       params: input.params,
       createdBy: input.createdBy,
       ringBytes: this.opts.ringBytes,
+      createdAt: input.createdAt,
+      createdByActor: input.createdByActor,
+      createdByConnectionId: input.createdByConnectionId,
     });
     this.sessions.set(id, session);
+    this.owners.set(id, session.createdByConnectionId);
     if (input.deviceKey) this.byDevice.set(input.deviceKey, id);
     return session;
   }
@@ -71,6 +80,14 @@ export class SessionRegistry {
 
   list(): Session[] {
     return [...this.sessions.values()];
+  }
+
+  /**
+   * 进程内所有权历史：返回会话创建者的 AgentConnection id（静态/会话 token 创建为 null）。
+   * 会话被 DELETE 后仍保留映射（重启清空），供 owned/selected scope 与历史日志判定。
+   */
+  ownerOf(sessionId: string): string | null {
+    return this.owners.get(sessionId) ?? null;
   }
 
   findByDevice(key: string): Session | undefined {

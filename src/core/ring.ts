@@ -10,6 +10,9 @@ export class RingBuffer {
   private chunks: Chunk[] = [];
   private _bytes = 0;
   private _lastSeq = 0;
+  private _evictedCount = 0;
+  private _firstEvictedSeq: number | null = null;
+  private _firstEvictedOutSeq: number | null = null;
 
   constructor(
     private readonly maxBytes: number,
@@ -26,6 +29,11 @@ export class RingBuffer {
     while (this._bytes > this.maxBytes && this.chunks.length > 1) {
       const evicted = this.chunks.shift()!;
       this._bytes -= evicted.data.length;
+      this._evictedCount += 1;
+      if (this._firstEvictedSeq === null) this._firstEvictedSeq = evicted.seq;
+      if (evicted.dir === "out" && this._firstEvictedOutSeq === null) {
+        this._firstEvictedOutSeq = evicted.seq;
+      }
     }
   }
 
@@ -39,6 +47,26 @@ export class RingBuffer {
 
   get bytes(): number {
     return this._bytes;
+  }
+
+  /** 累计被淘汰的 chunk 数（只增，不随清空/重绑回退）。 */
+  get evictedCount(): number {
+    return this._evictedCount;
+  }
+
+  /** 第一个被淘汰的 chunk 的 seq；从未淘汰为 null。 */
+  get firstEvictedSeq(): number | null {
+    return this._firstEvictedSeq;
+  }
+
+  /** 第一个被淘汰的 out chunk 的 seq；只淘汰过 in/sys 时仍为 null。 */
+  get firstEvictedOutSeq(): number | null {
+    return this._firstEvictedOutSeq;
+  }
+
+  /** 当前仍保留在 ring 中的 chunk（按 seq 升序的只读快照）。 */
+  snapshot(): Chunk[] {
+    return this.chunks.slice();
   }
 
   read(cursor: Cursor, maxBytes: number, opts: { split?: boolean } = {}): ReadPage {

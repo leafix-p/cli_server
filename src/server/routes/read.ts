@@ -8,6 +8,7 @@ import type { Session } from "../../core/session";
 import type { Chunk, Matched, ReadPage, SessionState, Until } from "../../core/types";
 import type { Auth } from "../auth";
 import { detectPrompt } from "../../core/prompt";
+import { assertSessionVisible } from "../policy";
 
 export interface ChunkView {
   seq: number;
@@ -29,10 +30,43 @@ export interface ReadView {
   state?: SessionState;
 }
 
+export interface TailInfo {
+  /** 请求的 N（tailLines）。 */
+  lines: number;
+  /** 实际返回行数 min(N, 总行数)。 */
+  returnedLines: number;
+  /** 最近 N 行文本（=== 返回 chunks 的 text 拼接，保留原始 \r\n/\n/末尾未换行部分）。 */
+  text: string;
+  /** ring 保留的输出多于 N 行而被 tailLines 主动截取。 */
+  truncated: boolean;
+  /** ring 曾经淘汰过至少一个 out chunk。 */
+  evicted: boolean;
+}
+
+export interface TailView extends ReadView {
+  chunks: ChunkView[];
+  cursor: number;
+  dropped: { from: number; to: number } | null;
+  more: false;
+  matched: null;
+  timedOut: false;
+  state: SessionState;
+  tail: TailInfo;
+}
+
 export interface ReadCtx {
   auth: Auth;
   registry: SessionRegistry;
   config: AppConfig;
+}
+
+const TAIL_MAX_LINES = 5000;
+
+export function validateTailLines(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > TAIL_MAX_LINES) {
+    throw new AppError("BAD_REQUEST", `tailLines must be an integer between 1 and ${TAIL_MAX_LINES}`);
+  }
+  return value;
 }
 
 export function chunkView(c: Chunk, stripAnsi: boolean): ChunkView {
@@ -57,6 +91,87 @@ export function toView(session: Session, page: ReadPage, stripAnsi: boolean): Re
     dropped: page.dropped,
     more: page.more,
     state: session.state,
+  };
+}
+
+/**
+ * tailLines 最近 N 行：只统计 ring 中仍保留的 out chunk 派生文本（先按 chunk 可选 stripAnsi，再拼接切行）。
+ * 忽略 cursor/until/timeout/maxBytes；同步立即返回，不订阅。tail.text === chunks.map(c=>c.text).join("")。
+ */
+export function tailView(session: Session, tailLines: number, stripAnsi = false): TailView {
+  const N = validateTailLines(tailLines);
+  const outChunks = session.retainedChunks().filter((c) => c.dir === "out");
+  const evicted = session.firstEvictedOutSeq !== null;
+  const droppedFor = (returnedLines: number): { from: number; to: number } | null =>
+    evicted && returnedLines < N
+      ? { from: session.firstEvictedSeq ?? 1, to: session.head }
+      : null;
+
+  const empty = (): TailView => ({
+    chunks: [],
+    cursor: session.lastSeq,
+    dropped: droppedFor(0),
+    more: false,
+    matched: null,
+    timedOut: false,
+    state: session.state,
+    tail: { lines: N, returnedLines: 0, text: "", truncated: false, evicted },
+  });
+  if (outChunks.length === 0) return empty();
+
+  const views = outChunks.map((c) => chunkView(c, stripAnsi));
+  const C = views.map((v) => v.text).join("");
+  if (C === "") return empty();
+
+  // 行分隔符是 \n；紧邻 \n 的单个 \r 属于 \r\n 行结束符，保留在原始文本切片中但不算额外分隔。
+  const parts = C.split("\n");
+  if (C.endsWith("\n") && parts[parts.length - 1] === "") parts.pop();
+  const totalLines = parts.length;
+  const starts: number[] = [];
+  let pos = 0;
+  for (const part of parts) {
+    starts.push(pos);
+    pos += part.length + 1; // 跳过该行后的 "\n"
+  }
+
+  const returnedLines = Math.min(N, totalLines);
+  const truncated = totalLines > N;
+  const G = N >= totalLines ? 0 : starts[totalLines - N]!;
+  const tailText = C.slice(G);
+
+  const chunkStarts: number[] = [];
+  let at = 0;
+  for (const v of views) {
+    chunkStarts.push(at);
+    at += v.text.length;
+  }
+
+  let startIdx = 0;
+  if (G > 0) {
+    startIdx = views.findIndex((v, i) => G >= chunkStarts[i]! && G < chunkStarts[i]! + v.text.length);
+    if (startIdx < 0) startIdx = views.length - 1;
+  }
+
+  const chunks: ChunkView[] = [];
+  for (let i = startIdx; i < views.length; i++) {
+    const v = views[i]!;
+    if (i === startIdx) {
+      const off = G - chunkStarts[i]!;
+      chunks.push(off > 0 ? { ...v, text: v.text.slice(off) } : v);
+    } else {
+      chunks.push(v);
+    }
+  }
+
+  return {
+    chunks,
+    cursor: session.lastSeq,
+    dropped: droppedFor(returnedLines),
+    more: false,
+    matched: null,
+    timedOut: false,
+    state: session.state,
+    tail: { lines: N, returnedLines, text: tailText, truncated, evicted },
   };
 }
 
@@ -94,6 +209,7 @@ export async function waitFor(
     timeout?: number;
     maxBytes?: number;
     stripAnsi?: boolean;
+    signal?: AbortSignal;
   },
   config: AppConfig,
 ): Promise<ReadView> {
@@ -124,6 +240,13 @@ export async function waitFor(
     return view;
   }
 
+  if (req.signal?.aborted) {
+    const view = toView(session, immediate, stripAnsi);
+    view.matched = null;
+    view.timedOut = true;
+    return view;
+  }
+
   return new Promise<ReadView>((resolve) => {
     const window = new MatchWindow();
     let bytes = 0;
@@ -134,6 +257,7 @@ export async function waitFor(
       if (settled) return;
       settled = true;
       off();
+      if (req.signal) req.signal.removeEventListener("abort", onAbort);
       clearTimeout(hardTimer);
       if (silenceTimer) clearTimeout(silenceTimer);
       const page = session.read0(cursor, maxBytes, { split: false });
@@ -166,6 +290,8 @@ export async function waitFor(
     }
 
     const hardTimer = setTimeout(() => finish(null, true), timeoutMs);
+    const onAbort = () => finish(null, true);
+    req.signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -173,21 +299,33 @@ export function registerReadRoutes(app: FastifyInstance, ctx: ReadCtx): void {
   const { auth, registry, config } = ctx;
 
   app.post("/sessions/:id/read", async (req: FastifyRequest) => {
-    auth.requireRead(req);
+    const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
     const session = registry.get(id);
     if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    assertSessionVisible(identity, session);
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(body, "tailLines") && body.tailLines !== undefined) {
+      return tailView(session, body.tailLines as number, body.stripAnsi === true);
+    }
     const cursor = (body.cursor as number | string | undefined) ?? session.next - 1;
     return waitFor(session, cursor, body as never, config);
   });
 
   app.get("/sessions/:id/read", async (req: FastifyRequest) => {
-    auth.requireRead(req);
+    const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
     const session = registry.get(id);
     if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    assertSessionVisible(identity, session);
     const q = req.query as Record<string, string>;
+    if (Object.prototype.hasOwnProperty.call(q, "tailLines")) {
+      const raw = q.tailLines;
+      if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+        throw new AppError("BAD_REQUEST", "tailLines must be an integer between 1 and 5000");
+      }
+      return tailView(session, Number(raw), q.stripAnsi === "true");
+    }
     const body: Record<string, unknown> = {};
     if (q.cursor) body.cursor = Number.isFinite(Number(q.cursor)) ? Number(q.cursor) : q.cursor;
     if (q.silence) body.until = { silence: Number(q.silence) };

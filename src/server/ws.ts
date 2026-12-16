@@ -1,15 +1,19 @@
 import websocket from "@fastify/websocket";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Role } from "../config";
+import type { AppConfig } from "../config";
+import type { LeaseManager } from "../core/leases";
 import type { SessionRegistry } from "../core/registry";
 import type { Session } from "../core/session";
-import type { Auth } from "./auth";
+import type { Auth, Identity } from "./auth";
+import { assertWriteAllowed } from "./policy";
 import type { SessionService } from "./service";
 
 export interface WsCtx {
   auth: Auth;
   registry: SessionRegistry;
   sessions: SessionService;
+  leases: LeaseManager;
+  config: AppConfig;
 }
 
 function isBrowserUa(ua: string | undefined): boolean {
@@ -17,17 +21,17 @@ function isBrowserUa(ua: string | undefined): boolean {
 }
 
 /** 浏览器靠 cookie；CLI 靠 query token，且只对非浏览器 UA 生效。 */
-export function resolveWsIdentity(req: FastifyRequest, auth: Auth): { role: Role } | null {
+export function resolveWsIdentity(req: FastifyRequest, auth: Auth): Identity | null {
   const cookies = req.cookies as Record<string, string | undefined>;
   const cookieToken = cookies?.ttyhub_session;
   if (cookieToken) {
-    const role = auth.roleOf(cookieToken);
-    if (role) return { role };
+    const identity = auth.resolveLegacy(cookieToken, "cookie");
+    if (identity) return identity;
   }
   const q = req.query as Record<string, string | undefined>;
   if (q?.token && !isBrowserUa(req.headers["user-agent"] as string | undefined)) {
-    const role = auth.roleOf(q.token);
-    if (role) return { role };
+    const identity = auth.resolveLegacy(q.token, "bearer");
+    if (identity) return identity;
   }
   return null;
 }
@@ -41,7 +45,7 @@ function snapshot(session: Session, maxBytes = 8192): string {
 }
 
 export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
-  const { auth, registry, sessions } = ctx;
+  const { auth, registry, sessions, leases, config } = ctx;
 
   app.register(websocket);
 
@@ -101,12 +105,20 @@ export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
             if (identity.role === "viewer") {
               return send({ type: "error", message: "viewer is read-only" });
             }
+            // writerPolicy/租约门禁与 REST 写入共用同一入口；被拒时不写字节、不产生 in chunk、不改 lineGuard。
+            try {
+              assertWriteAllowed({ session, config, identity, kind: "write", leases });
+            } catch (err) {
+              return send({ type: "error", message: (err as Error).message });
+            }
             session.lineGuard.noteHumanChar();
             try {
-              await sessions.write(
-                session,
-                Buffer.from(msg.data as string, "base64"),
-                identity.role === "agent" ? "agent" : "human",
+              await leases.withRenewal(session.id, identity.actor, () =>
+                sessions.write(
+                  session,
+                  Buffer.from(msg.data as string, "base64"),
+                  identity.role === "agent" ? "agent" : "human",
+                ),
               );
               send({ type: "ack", seq: session.lastSeq });
             } catch (err) {

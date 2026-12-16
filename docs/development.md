@@ -22,7 +22,7 @@ npm install
 | `npm run build` | 先 `build:cli` 再 `build:web` |
 | `npm run serve` | `node dist/index.js serve`（默认 `0.0.0.0:8848`，需已构建并在项目根运行） |
 
-测试覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
+当前基线：53 个测试文件、408 项测试全部通过。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
 
 ## 构建产物与注意事项
 
@@ -47,7 +47,8 @@ src/
     decoder.ts        StreamingDecoder、stripAnsi、MatchWindow
     session.ts        Session：seq、解码、订阅、ring
     registry.ts       SessionRegistry：会话表、设备占用、配额
-    locks.ts          LockManager（写入串行锁、租约预留）、LineGuard（半行保护）
+    locks.ts          LockManager（写入串行锁；旧租约预留 API）、LineGuard（半行保护）
+    leases.ts         LeaseManager（显式租约、TTL、续租、requireHolder/withRenewal）
     journal.ts        Journal（jsonl 落盘、查询、流式导出）、SessionMetaStore（预留）
     prompt.ts         行尾提示符检测
     ports.ts          串口枚举与 PortView
@@ -59,11 +60,15 @@ src/
     shell.ts          ShellAdapter（node-pty，启动/写入/resize/关闭）
   server/
     app.ts            buildApp：Fastify、静态资源、/api/v1 路由、错误处理
-    auth.ts           Auth：Bearer/Cookie、requireRead/Write/Operator、CSRF、独立 MCP 连接 token 解析
+    auth.ts           Auth：静态/会话专属/AgentConnection 身份解析、Bearer-only authenticateBearer、权限与 CSRF
+    agents.ts         AgentConnectionStore：agents.json 原子持久化、校验、轮换/吊销/失效监听、token 哈希
+    audit.ts          AuditLog（JSONL/内存、脱敏、坏行容忍、分页）与 registerAuditHooks
+    events.ts         EventHub：事件信封、1000 条缓冲、长轮询等待者与 dropped
+    policy.ts         scope 可见性、删除权限、writerPolicy 门禁、配额计数、所有权字段
     mcp-connections.ts 每个会话的 MCP 连接专属 token 与可修改角色（内存态）
     network.ts        局域网 IPv4 排序与本地/局域网 MCP 地址推导
     settings.ts       技术设置定义表、校验、运行时应用与配置持久化
-    service.ts        DefaultSessionService：create/write/signal/resize/reconfigure/reconnect/exportStream/close
+    service.ts        DefaultSessionService：create/write/signal/resize/reconfigure/reconnect/exportStream/close + 生命周期事件
     ws.ts             /ws/sessions/:id：init 快照、实时 chunk、input、resize
     routes/
       sessions.ts     登录、会话 CRUD、PATCH 重配、reconnect、mcp、export
@@ -73,12 +78,22 @@ src/
       ports.ts        GET ports
       fs.ts           GET fs/dirs（目录浏览）
       settings.ts     GET/PATCH settings
+      agents.ts       GET/POST agents、GET/PATCH/DELETE agents/:id、rotate-token、whoami
+      audit.ts        GET audit
+      events.ts       GET events
+      leases.ts       GET lease、POST lease/claim|renew|release
+      templates.ts    GET/POST mcp/templates
   cli/
     client.ts         ApiClient（HTTP 调用）
     attach.ts         本地终端 raw 模式接入（Ctrl-A d / q）
   mcp/
-    server.ts         MCP stdio server、TOOLS 定义、callTool → HTTP
-web/                  index.html、main.ts、settings.ts（可复用系统设置字段组件）、style.css（xterm.js + FitAddon）
+    tools.ts          15 个 MCP 工具定义（含 get_usage）、MCP_INSTRUCTIONS、callTool、createMcpServer
+    usage.ts          get_usage 的本地说明：速查、单工具参数/示例、主题文本（不访问 broker）
+    server.ts         MCP stdio 入口（StdioServerTransport）与旧导出重导出
+    http.ts           /mcp：有状态 StreamableHTTPServerTransport、Bearer 绑定、吊销监听、preClose/onClose
+    local-api.ts      RestInvoker 类型与 LocalApiClient（内部复用 /api/v1）
+    templates.ts      纯函数 renderClientTemplates、目标/transport/格式/位置常量
+web/                  index.html、main.ts、agents.ts（智能体接入面板）、settings.ts、style.css（xterm.js + FitAddon）
 test/                 vitest 测试
 scripts/
   run.ps1             Windows 一键脚本；run.cmd 透传参数
@@ -89,7 +104,7 @@ docs/
   getting-started.md / web-console.md / cli.md / mcp.md / http-api.md
   configuration.md / architecture.md / troubleshooting.md / development.md
   images/             文档截图（main.png、add-session.png、mcp-connection.png）
-  superpowers/        初期设计稿（specs/）与实施计划（plans/），过程资料
+  superpowers/        初期设计稿（specs/）、2026-12-15 冻结多智能体契约与实施计划（plans/）
 ```
 
 内部实现说明见 [架构与核心概念](architecture.md)。
@@ -107,7 +122,9 @@ docs/
 两者都需要已构建（`dist/index.js` 存在），且 broker 正在运行：
 
 - `scripts/e2e-check.mjs`：HTTP 端到端检查。它从 `~/.ttyhub/config.json` 读取三个 token，请求 `TTYHUB_BASE`（默认 `http://127.0.0.1:18848/api/v1`；服务不在 18848 时设该环境变量，例如 `TTYHUB_BASE=http://127.0.0.1:8848/api/v1`）。会实际创建一个名为 `accept` 的 shell 会话并写入 `echo marker-42`，验证：创建 shell、agent 写入并拿回输出、两个客户端从同一游标读到相同历史、各自续读不重复、viewer 写入 403、agent 不能删他人会话、会话删除后历史日志仍可查、健康检查可用。逐项打印 `PASS` / `FAIL`，最后输出通过数，有失败时退出码 1。运行前确认目标 broker 上有可用 shell，脚本创建的临时会话会在检查结束时删除。
-- `scripts/mcp-probe.mjs`：以子进程启动 `node dist/index.js mcp`（当前目录），通过 stdio 发送 `initialize`、`notifications/initialized`、`tools/list`、`list_sessions`、`list_ports`，约 3 秒后打印四行摘要（`initialize:` 服务名与协议版本、`tools:` 工具名列表、`list_sessions:` 与 `list_ports:` 响应文本的前 200/300 个字符）并退出。它只做协议探测，不断言通过/失败，退出码通常为 0；broker 未运行或 MCP 配置不对时摘要里会体现错误信息。
+- `scripts/mcp-probe.mjs`：以子进程启动 `node dist/index.js mcp`（当前目录），通过 stdio 发送 `initialize`、`notifications/initialized`、`tools/list`、`list_sessions`、`list_ports`，约 3 秒后打印四行摘要（`initialize:` 服务名与协议版本、`tools:` 工具名列表（现在应有 15 个，含 `get_usage`）、`list_sessions:` 与 `list_ports:` 响应文本的前 200/300 个字符）并退出。它只做协议探测，不断言通过/失败，退出码通常为 0；broker 未运行或 MCP 配置不对时摘要里会体现错误信息。注意它会用默认配置启动 stdio，若不想触碰 `~/.ttyhub`，请通过 `--url/--token` 显式指定或改用隔离环境。
+
+自动化测试中 `test/mcp-http.test.ts`、`test/mcp-stdio.test.ts` 已用官方 `@modelcontextprotocol/sdk` 客户端覆盖完整协议路径；更完整的隔离临时 broker 端到端验证由 QA 另行执行（临时 `configFile`/`agentsFile`/`auditFile`，不碰 `~/.ttyhub` 与 8848 活实例）。`npm run build` 会生成被 `.gitignore` 忽略的 `dist/` 与 `public/`；交付前需实际运行构建验证前端产物与后端打包。
 
 ## 文档维护约定
 

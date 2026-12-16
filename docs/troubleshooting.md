@@ -81,6 +81,12 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 - 刚用 `token rotate` 轮换过：**重启 serve** 才生效，重启前新 token 不被认可；重启后旧 token 失效，需要更新客户端/MCP 配置里的 token。
 - 用 `--url` 连另一台 broker 时，本机配置的 token 与远端不一致；`mcp` 用 `--token` 指定，其它 CLI 让本机配置或 `TTYHUB_TOKEN_*` 与远端一致。
 - 网页上记住的 token 失效时会提示重新输入；重新粘贴当前有效 token。
+- 使用的是 `AgentConnection` token 且刚被轮换：旧 token 立即失效（不需要重启），改用创建/轮换响应里保存的新 token；如果新明文丢了，以 operator 在「智能体接入」重新轮换一次。
+- `/mcp` 请求带了 cookie 或 query token 但没带 `Authorization: Bearer`：HTTP MCP 只接受 Bearer 头，401 会带 `WWW-Authenticate: Bearer realm="ttyhub"`。`/login` 返回 401 也可能是试图用 `AgentConnection` token 登录——它不能换 cookie。
+
+### 401 `AGENT_REVOKED`
+
+该 `AgentConnection` 已被 DELETE（吊销）：旧 token 与它建立的 HTTP MCP 会话立即失效，记录保留且不能恢复/编辑/轮换。用 operator 在「智能体接入」新建一个连接（注意已吊销记录仍占用原名称，需要换名），或确认是否误操作了「吊销」。
 
 ### 403 `FORBIDDEN`
 
@@ -89,6 +95,67 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 - 用 cookie 手工调接口时没有带 `X-CSRF-Token`、值与 `ttyhub_csrf` cookie 不一致，或 `Origin` 与 `Host` 不同源。用 `Authorization: Bearer <token>` 的 curl 不受此限制；浏览器页面会自动带 CSRF 头。
 - MCP 的 `close_session` 返回 `isError` 且信息含 `FORBIDDEN`：多半是默认 agent token 在关 operator 创建的会话。改用网页 operator 登录后生成的配置，或 `mcp --token <operator-token>`。
 - 错误信息含 `viewer is read-only`（WebSocket 的 `error` 消息）：当前连接是只读角色，输入被丢弃。
+- `403 SESSION_OUT_OF_SCOPE`：用的是 `AgentConnection`，目标会话不在它的 scope。`owned` 只能操作自己创建的；`selected` 还需要把会话 id 加入 `sessionIds`；`all` 才可见全部。以 operator 修改该连接的 scope/sessionIds，或换有权限的连接。
+- `403 WRITER_POLICY_DENIED`：会话 `writerPolicy="human-only"` 且调用者是 agent 角色（静态 agent、agent 角色的 `AgentConnection`/会话 token）。用 operator 角色写入，或把会话策略改回 `shared`/`exclusive-lease` 后再按租约写。被拒不产生任何字节，不要循环重试。
+- 管理连接/查看审计/请求真实 token 模板返回 `FORBIDDEN`：只有实时 `role==="operator"` 的身份可以（静态 operator、operator 登录 cookie、operator 角色 `AgentConnection`）。`agent`/`viewer` 只能只读/占位模板。
+- 旧单会话 `/sessions/:id/mcp` 返回 `403 agent connections cannot access session MCP credentials`：`AgentConnection` token 不能读取/配置该旧接口，请用「智能体接入」的模板；旧弹窗只给静态/旧会话 token 用。
+
+## 智能体连接、租约与事件排错
+
+### `409 AGENT_NAME_CONFLICT` / `409 AGENT_INACTIVE`
+
+- 名称 trim 后不区分大小写唯一，且**已吊销的连接仍占名**：换一个名称。前端会先本地预检同名（含已吊销），服务端仍会返回权威 `AGENT_NAME_CONFLICT`。
+- `AGENT_INACTIVE`：目标连接已吊销，不能 PATCH 或 rotate-token，也不可恢复；新建连接即可。重复 DELETE 是幂等的 200，不会报此错。
+
+### `429 AGENT_LIMIT_REACHED`
+
+该 `AgentConnection`（含 operator 角色连接）名下仍为 `starting/running/reconnecting` 的自建会话达到 `limits.maxSessions`（默认 8，可在 1–64 内 PATCH 调整）。DELETE 不需要的会话，或等 shell 进程退出/串口会话关闭（`closed/failed` 不再占额）；`POST /sessions?reuse=true` 命中已有可见会话不占新名额。仍受全局最多 16 个会话的 `QUOTA_EXCEEDED` 约束。界面/`GET /agents` 的 `activeSessions` 可看当前占用。
+
+### `423 LEASE_REQUIRED` / `423 LEASE_HELD` / `409 LEASE_NOT_HELD`
+
+- `LEASE_REQUIRED`：会话策略是 `exclusive-lease`，agent 角色当前没有自己的活跃租约。先 `lease_session({action:"claim"})` 或 `POST /sessions/:id/lease/claim`，再写入/信号；长等待期间服务端会每 1 秒自动续租，但请求结束后**不会自动释放**，完成后记得 `release`。
+- `LEASE_HELD`：租约被其他 actor 持有（`detail.holder`、`detail.expiresAt`）。等其 `release`/TTL 过期，或由 operator 角色调用 `release {force:true}` 强制释放；非 operator 带 `force:true` 会先得 `403 FORBIDDEN`。同一 `AgentConnection` 的多个 MCP 会话共享 owner（`agent:<id>`），同 owner 的 claim/renew 是延长而不是冲突；不同连接即使同名也会冲突（owner 用 id）。
+- `LEASE_NOT_HELD`：`renew` 时自己没有活跃租约（从未 claim、已 release 或已过 TTL）。重新 `claim` 即可；`renew` 不会帮别人或过期租约续命。
+- 租约过期是惰性判定、不发事件；`status`/`GET lease` 返回 `lease:null`。被 operator 强制释放后，原持有者正在进行的写入仍会完成，但自动续租不会再复活租约，下一次写入/信号会重新被门禁拒绝直到重新 claim。
+- TTL 非法（非 5000–300000 的整数）返回 `400 BAD_REQUEST`；默认 30000 ms。
+
+### 写入了但没等到 / 被策略拒绝 / 看不到事件
+
+- `timedOut:true` 不是失败：已收到的输出在 `chunks`，用返回 `cursor` 续读即可。等待期间租约由服务端续，无需客户端额外心跳；直连 REST/WS 客户端断开后等待结束并清理续租定时器。**注意**：经 HTTP MCP `/mcp` 调用 `write_session`/`wait_events` 时，外层 HTTP 断开目前不会取消内嵌等待，可能持续到 `timeoutMs` 且期间继续续租；HTTP MCP 调用方应设合理超时，掉线后需要立刻让出租约由 operator 执行 `release {force:true}` 或等待 TTL 过期。
+- 租约被意外长期占用且不确定原 HTTP MCP 调用方是否还活着：用 operator 查询 `GET /sessions/:id/lease`，确认后可 `lease_session({action:"release",force:true})` / `POST .../release {"force":true}` 强制释放。强制释放不会取消已经在途的写入，但之后自动续租不会复活租约。
+- 写策略按**实时角色**判定：`AgentConnection` 被改成 `operator` 后立即豁免 `human-only`/`exclusive-lease` 要求，降为 `viewer` 则写入/信号直接 `403 FORBIDDEN`、读写工具可见性由 scope 决定。角色改动不轮换 token。
+- `GET /events` 默认 `timeoutMs=0` 立即返回；`wait_events` 默认 `timeoutMs=25000` 会挂起，`timedOut:true, events:[]` 表示期限到没匹配事件。每次用响应 `next` 作为下次 `since`；`since` 省略只看请求后的新事件，`since=0` 才回放当前缓冲。`kinds`/`sessionId` 写错会 400 或过滤为空。
+- `dropped:{from,to}` 表示缓冲（1000 条）已淘汰该 id 区间，不是正常现象；长时间离线的消费者应刷新列表并接受旧事件不可恢复。重启后事件 id 从 1 重新开始、旧 `since` 无意义，重新订阅即可。
+- 不可见会话的事件不会出现，而且游标 `next` 会推进越过它们；这是按 scope 的正常过滤，不会泄露存在性。
+
+### `/mcp` 连接失败或会话失效
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `401` + `WWW-Authenticate` | 未带/带错 Bearer、token 被轮换（`UNAUTHORIZED`）或被吊销（`AGENT_REVOKED`）；只带 cookie/query 也拒绝。换有效 Bearer |
+| `400` JSON-RPC `-32000` "Mcp-Session-Id header is required" | 非 `initialize` 的 POST/GET/DELETE 没带初始化返回的 `Mcp-Session-Id`；或 POST 没带 session 头但 body 不是 initialize。按协议先 initialize 并保存响应头 |
+| `404` JSON-RPC `-32001` "Session not found" | 会话 id 未知、已 DELETE、broker 重启过、连接被吊销/轮换、或用不同 token（哈希/连接不匹配）访问旧 id。重新 `initialize`，旧会话不会恢复 |
+| `406 Not Acceptable` | POST `Accept` 必须同时含 `application/json` 与 `text/event-stream`；GET SSE 的 `Accept` 必须含 `text/event-stream`。用官方 Streamable HTTP 客户端或按规范补头 |
+| `202` 空响应体 | JSON-RPC 通知（如 `notifications/initialized`）的正常响应，不是错误 |
+| `404` 访问 `/api/v1/mcp` | MCP 端点在根路径 `/mcp`，不在 `/api/v1` 下 |
+| 工具返回 `isError:true` | HTTP 仍可能是 200：这是工具层业务错误（REST 的 4xx 被包装成 MCP result），按文本里的 code 查上表；认证/会话层失败才是 HTTP 401/404 等 |
+| GET SSE 一直挂着 | 正常：它是协议兼容的独立通知流，broker 不推送 MCP 通知；协作事件请用 `wait_events`。客户端退出/关 broker 前可 DELETE /mcp；broker 关闭时先关闭全部 MCP 流再退出 |
+| 客户端在另一台机器连不上 | 确认 broker `--bind` 不是仅 `127.0.0.1`、端口/防火墙可达、模板 URL 的 origin 正确（HTTP 端点 `${origin}/mcp`）；远程机器无需 Node，但需要客户端支持 Streamable HTTP |
+
+### 模板占位符、权限与客户端限制
+
+- 模板里出现 `<YOUR_TTYHUB_TOKEN>` 说明是占位版本：已有连接服务端只存哈希，找不回明文。粘贴前替换为真实 token，或在面板里对该连接「轮换 token」/新建连接后用一次性明文生成真实模板。模板复制后不会自动生效，也不自动修改客户端配置文件。
+- 400 常见原因：`target` 不支持（如给 `dsh`/`claude-desktop` 指定 `http`）、`url` 带路径/查询/凭据、`serverName` 非法、`sessionId` 与 HTTP 联用、`includeToken:true` 却没给合法 `token`、未知字段。错误消息不会回显 token。
+- `includeToken:true` 非实时 operator 会 403；`AgentConnection` 若角色被降为 agent 后立即失去该权限。模板请求不写审计/日志，不会出现在「审计日志」中；这是设计行为。
+- DSH / Claude Desktop 只提供 stdio：远程客户端使用它们时仍需在本机有 Node 与 cli_server 并改模板绝对路径；要免安装改用 Claude Code/Codex/Cursor/通用 HTTP。
+- Codex HTTP 模板显示单独的环境变量值（默认打码，可复制 PowerShell/Bash 设置），只把 `bearer_token_env_var = "TTYHUB_TOKEN"` 写进 TOML 是正确的；不要把 token 手动加进 TOML 主串或提交到仓库。
+
+### 审计看不到 / 403 / 找不到某操作
+
+- 审计查询仅实时 operator；页签默认对非 operator 隐藏，直接 `GET /api/v1/audit` 也 403。确认当前 `/whoami` 的 `role`。
+- 只有契约覆盖的请求才写普通审计：agents 管理（含 list/get）、会话 create/delete/rename/reconfigure/reconnect/read/write/signal、租约四操作；模板、`/whoami`、`/events` 普通轮询、日志/导出、旧 MCP、设置等不写。MCP 工具调用通过 `x-ttyhub-mcp-tool` 额外记 `mcp.tool_call`（本地缺 id/未知工具未触达 REST 不记）。`/mcp` 外层 initialize/tools/list 不记。
+- `audit.jsonl` 默认在配置文件同目录（`~/.ttyhub/audit.jsonl`，`serve -c` 时为该文件同目录）；未传 `configFile`/`auditFile` 的嵌入式 `buildApp` 是纯内存。重启后文件仍在；手动损坏尾行会被跳过，新记录自动从新行开始。文件只增不减，必要时停服归档。
+- 写入内容只记 `dataPreview`（前 200 个 Unicode 码点 + 是否截断）；token/请求头不会出现在审计，`ttyhub_ag_…` 字面量会被替换为 `[REDACTED_TOKEN]`。
 
 ## 网页控制台
 
@@ -155,11 +222,11 @@ MCP 工具出错时返回 `isError: true` 的文本（例如 `ApiError: FORBIDDE
 - `read_session` 的 `cursor` 默认是 0，会读到内存里还保留的历史；只看新输出请传 `list_sessions` 的 `next` 或上次的 `cursor`。`more: true` 应立即续读；`dropped` 非空表示那段已被 ring 淘汰。
 - `write_session` 的 `waitPrompt` 依赖提示符行尾检测，对 PowerShell/cmd/bash 等常见提示符有效、对串口不可靠；识别不到时用 `pattern` 匹配输出里的结束标记，或先用 `write_session` 写入，再用 `read_session` 等静默（默认 800 ms）。
 - 一次等待超时（`timedOut: true`）不代表失败：已收到的输出仍在 `chunks` 中，用返回的 `cursor` 续读。
-- 返回文本里的 `\u001b[...` 是 ANSI 转义序列（MCP 未暴露 `stripAnsi`）；需要纯文本可改用 HTTP 读/写接口并传 `stripAnsi: true`。
+- 返回文本里的 `\u001b[...` 是 ANSI 转义序列；`read_session` 可传 `stripAnsi: true` 只清洗返回文本（不改存储/seq）。只想看最近输出用 `tailLines: N`（忽略 cursor/timeout，立即返回 `tail={lines,returnedLines,text,truncated,evicted}` 和用于续读的 `cursor`）；若 `tail.evicted=true` 且 `tail.returnedLines < N` 会带 `dropped` 提示 ring 淘汰导致可能不完整，用 `read_log` 查磁盘历史。
 
 ### AI 看到的会话删不掉 / 关不掉
 
-默认 `mcp` 用配置里的 `agent` token，只能删除自己创建的会话。要管理任意会话，用 operator 登录网页后从「MCP 连接」复制配置（未配置权限时里面是 operator token），或显式 `--token <operator-token>`；也可以在弹窗里把该连接的权限手动改为 `operator`（首次修改会换成这条连接专属的 token）。提醒：这也会把 operator 权限交给该 MCP 客户端，注意保管配置。
+默认 `mcp` 用静态 `agent` token，只能删除 `createdBy:"agent"` 的会话。推荐在网页「智能体接入」给每个 AI 建独立 `AgentConnection`：`role:"agent"` 时只能删该连接自己创建的会话；`scope:"owned"/"selected"` 可能看不到 operator 或其他连接创建的会话（得到 `SESSION_OUT_OF_SCOPE` 或列表里没有），需要时把连接 PATCH 为合适的 scope 或 `role:"operator"`（授予 operator 等于管理员并豁免写策略，谨慎）。旧方式也可以在 operator 登录网页后从「MCP 连接」复制配置或在弹窗把该会话旧连接的权限改为 operator（内存态，重启失效）。提醒：不要把 operator 角色的凭据交给不受信智能体。
 
 ### 中文输出乱码
 

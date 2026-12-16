@@ -51,15 +51,15 @@ npm run serve
 
 1. 读取并补全配置，首次启动会在 `~/.ttyhub/config.json` 生成三个随机 token。
 2. 探测 `http://127.0.0.1:<port>/api/v1/health`：如果已有 cli server 实例（返回 `app: "ttyhub"`），打印 `已有 cli server 实例监听 <port>，请先停止它或换端口` 并退出（退出码 1）。换端口用 `--port 8849`，或先停掉旧实例。
-3. 启动后打印监听地址、三个 token 与 Web UI 地址，并等待 `Ctrl+C`（SIGINT/SIGTERM 会关闭服务后退出）。
+3. 启动后打印监听地址、三个静态 token 与 Web UI 地址，并等待 `Ctrl+C`（SIGINT/SIGTERM 会关闭服务后退出）。智能体连接的明文 token 不会出现在启动日志里，只在创建/轮换它的响应中显示一次。
 
 ### 访问
 
 - 本机：`http://127.0.0.1:8848`。
-- 局域网：`http://<你的IP>:8848`（`--bind 0.0.0.0` 时），粘贴三种 token 之一登录，见 [网页控制台](web-console.md)。
+- 局域网：`http://<你的IP>:8848`（`--bind 0.0.0.0` 时），粘贴三种静态角色 token 之一登录，见 [网页控制台](web-console.md)。
 - 健康检查：`curl http://127.0.0.1:8848/api/v1/health`，返回 `{"ok":true,"app":"ttyhub","sessions":N}`。
 
-> 安全提示：默认监听 `0.0.0.0`，token 就是全部凭据。`operator` 与 `agent` 除了读写会话，还能通过目录接口浏览 broker 主机的文件系统。请只在可信局域网使用；只在本机用就 `--bind 127.0.0.1`。详见 [配置、数据与限制](configuration.md#安全提示)。
+> 安全提示：默认监听 `0.0.0.0`，且 HTTP、WebSocket 与 MCP `/mcp` 都是明文、没有内置 TLS/OAuth。token 就是全部凭据；`operator` 与 `agent` 除了读写会话，还能通过目录接口浏览 broker 主机的文件系统。请只在可信局域网使用；只在本机用就 `--bind 127.0.0.1`。详见 [配置、数据与限制](configuration.md#安全提示)。
 
 ### 停止服务
 
@@ -83,7 +83,7 @@ lsof -i :8848
 kill <PID>
 ```
 
-停止服务会断开所有会话并释放串口；重启后会话不会自动恢复（`--restore` 尚未实现，见 [已知限制](configuration.md#已知限制)），需要重新创建，但磁盘上的 journal 仍可用于查历史。手动停止前建议先删除不再需要的串口/终端会话，让设备与子进程被正常释放。
+停止服务会断开所有会话并释放串口；重启后会话、租约、事件缓冲与 HTTP MCP 会话都不会恢复（`--restore` 尚未实现，见 [已知限制](configuration.md#已知限制)），需要重新创建，但磁盘上的 journal 仍可用于查历史。`AgentConnection`、它的角色/范围/配额与吊销状态保存在 `agents.json`，重启后仍然有效；审计保存在 `audit.jsonl`。手动停止前建议先删除不再需要的串口/终端会话，让设备与子进程被正常释放。
 
 ## 一键启动脚本（Windows）
 
@@ -112,7 +112,7 @@ kill <PID>
 - **后台日志与状态**：后台启动时日志写到项目根目录的 `.ttyhub/logs/serve-<port>-<时间戳>.log` 与 `.err.log`（stdout 有缓冲，要看实时日志用 `-Foreground`）；PID、端口、启动时间等记在 `.ttyhub/run-state.json`。脚本最多等约 18 秒健康检查，失败时打印错误日志尾部并清理进程。
 - `.ttyhub/` 已被 gitignore。`-Status` 与 `-Stop` 只作用于识别出的 cli server 实例。
 
-## 三种 token
+## 静态三角色 token 与智能体连接
 
 | 角色 | 能做什么 | 给谁 |
 | --- | --- | --- |
@@ -133,6 +133,21 @@ node dist/index.js token rotate viewer
 - 环境变量 `TTYHUB_TOKEN_OPERATOR` / `TTYHUB_TOKEN_AGENT` / `TTYHUB_TOKEN_VIEWER` 可在加载配置时覆盖对应 token（优先级高于文件）。
 - 通过网页登录时勾选「记住 token」会把它同时存到浏览器 localStorage，并让会话 cookie 有效期 30 天。
 - 用 MCP 时默认使用 `agent` 的 token（`mcp --token` 可指定其他角色）；网页生成的 MCP 配置使用当前登录角色的 token。详见 [AI 与 MCP 接入](mcp.md)。
+
+### 为多个智能体签发独立连接（`AgentConnection`）
+
+静态三角色 token 是 broker 的长期管理员凭据，不适合直接分给多个 AI。需要区分“谁在操作、能看到哪些会话、能建几个会话、如何只收回其中一个”时，用智能体连接：
+
+1. 以 `operator` 登录网页控制台，点侧栏「智能体接入」→「连接管理」→「新建连接」（或调用 `POST /api/v1/agents`，必须 operator）。
+2. 填写名称（1–64 字符，不区分大小写唯一；已吊销连接仍占用名称）、客户端类型、角色（默认 `agent`）、范围（默认 `owned`：只看/操作自己创建的会话；`selected`：显式列表 + 自己新建的；`all`：全部会话）、每个连接同时进行中的会话上限 `maxSessions`（默认 8，1–64）。
+3. 创建后响应里的 `token`（形如 `ttyhub_ag_…`）**只显示这一次**；服务端只保存它的 sha256。立即复制保存，或直接用面板「用此 token 生成并复制接入配置」。
+4. 客户端用 `Authorization: Bearer <该 token>` 访问 REST 或 `http://<broker-host>:<端口>/mcp`；stdio 模板通过 `--token` 传入。该 token 不接受 cookie 登录或 WebSocket query。
+5. 之后改角色/范围/配额对下一个请求立即生效（已建立的 HTTP MCP 会话也立即按新权限执行）；轮换 token 后旧 token 立即失效；吊销后旧 token 得 `401 AGENT_REVOKED`、已建立的 HTTP MCP 会话被断开，记录保留且不能恢复。已吊销或轮换导致明文不可找回，只能重新轮换获得新明文。
+
+- 数据落盘：`agents.json` 与当前配置文件同目录（默认 `~/.ttyhub/agents.json`；`serve -c <config>` 时为该配置文件同目录），原子写，只含 `tokenHash`。不带 `configFile` 的嵌入式/测试 `buildApp` 为纯内存。
+- 角色是实时权限：`operator` 可管理连接/审计并豁免写策略，应谨慎授予；`agent` 可读写可见会话，但 `AgentConnection` 的 agent 角色只能删除自己创建的会话；`viewer` 只读。
+- 静态 `agent` token 保持旧的全局可见性（读写任意会话、删除 `createdBy:"agent"` 的会话）；需要严格隔离时必须使用独立 `AgentConnection`。
+- 单会话「MCP 连接」弹窗生成的会话专属 token 仍是旧机制：仅内存、随会话删除/重启失效，面向单会话快速接入；它不是 `AgentConnection`，也不能管理连接。详见 [网页控制台](web-console.md#智能体接入面板) 与 [AI 与 MCP 接入](mcp.md)。
 
 ## 下一步
 

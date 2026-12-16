@@ -396,7 +396,7 @@ Cookie 会话的所有非 GET 请求必须：
 
 ### 12.5 其他
 
-- 默认 `bind: "0.0.0.0"`；文档建议按网卡绑定（本机为 192.168.1.33）。
+- 默认 `bind: "0.0.0.0"`；文档建议按网卡绑定（示例为 192.168.1.10）。
 - 请求体上限 1 MB；写操作令牌桶限速 20 次/秒；每 session 同时挂起的长轮询上限 32 个。
 
 ## 13. 会话生命周期与配额（v1.1 新增）
@@ -414,7 +414,7 @@ Cookie 会话的所有非 GET 请求必须：
 ## 14. CLI 与配置
 
 ```bash
-ttyhub serve [--config PATH] [--port 8848] [--bind 192.168.1.33] [--restore] [--open]
+ttyhub serve [--config PATH] [--port 8848] [--bind 192.168.1.10] [--restore] [--open]
 ttyhub create serial COM11 -b 115200 [--name dbg]
 ttyhub create shell [--name build] [--cwd <工作目录>]
 ttyhub ls [--json]

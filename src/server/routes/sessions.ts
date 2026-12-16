@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppConfig, Role } from "../../config";
 import { AppError } from "../../core/errors";
+import type { LeaseManager } from "../../core/leases";
 import type { SessionRegistry } from "../../core/registry";
 import type { Session } from "../../core/session";
 import type { Auth, Identity } from "../auth";
@@ -9,6 +10,16 @@ import { resolveLanUrl } from "../network";
 import type { ReconfigureRequest, SessionService } from "../service";
 import { newToken } from "../../config";
 import { listShells } from "../../core/shells";
+import type { EventHub } from "../events";
+import {
+  assertCanDeleteSession,
+  assertSessionVisible,
+  canSeeSession,
+  createdByFieldsFor,
+  effectiveWriterPolicy,
+  isWriterPolicy,
+  liveSessionCountForConnection,
+} from "../policy";
 
 export interface SessionRouteCtx {
   auth: Auth;
@@ -16,11 +27,20 @@ export interface SessionRouteCtx {
   sessions: SessionService;
   config: AppConfig;
   mcpConnections: McpConnectionStore;
+  events: EventHub;
+  leases: LeaseManager;
 }
 
 const MCP_ROLES: readonly Role[] = ["viewer", "agent", "operator"];
 
-export function view(session: Session) {
+/** 增强的会话视图（旧字段只增不改；writerPolicy/lease 需要 config/leases 上下文）。 */
+export function view(session: Session, config?: AppConfig, leases?: LeaseManager) {
+  const rawPolicy = session.params.writerPolicy;
+  const writerPolicy = config
+    ? effectiveWriterPolicy(session, config)
+    : isWriterPolicy(rawPolicy)
+      ? rawPolicy
+      : "shared";
   return {
     id: session.id,
     kind: session.kind,
@@ -30,6 +50,13 @@ export function view(session: Session) {
     next: session.next,
     createdBy: session.createdBy,
     params: session.params,
+    createdAt: session.createdAt,
+    lastActivityAt: session.lastActivityAt,
+    lastOutputAt: session.lastOutputAt,
+    createdByActor: session.createdByActor,
+    createdByConnectionId: session.createdByConnectionId,
+    writerPolicy,
+    lease: leases ? leases.status(session.id) : null,
   };
 }
 
@@ -67,7 +94,14 @@ function buildMcpVariant(command: string, entry: string, url: string, sessionId:
  * 权限：一旦为该会话配置过连接权限，就使用该连接专属 token（角色可实时修改）；
  * 低权限调用者不能查看或使用高于自身角色的连接凭据。
  */
-function mcpInfoFor(req: FastifyRequest, identity: Identity, session: Session, config: AppConfig, mcpConnections: McpConnectionStore) {
+function mcpInfoFor(
+  req: FastifyRequest,
+  identity: Identity,
+  session: Session,
+  config: AppConfig,
+  mcpConnections: McpConnectionStore,
+  leases: LeaseManager,
+) {
   const stored = mcpConnections.get(session.id);
   const useStored = stored !== undefined && roleAtLeast(identity.role, stored.role);
   const role: Role = useStored ? stored.role : identity.role;
@@ -103,7 +137,7 @@ function mcpInfoFor(req: FastifyRequest, identity: Identity, session: Session, c
         config: null,
       };
   return {
-    session: view(session),
+    session: view(session, config, leases),
     label: mcpLabel(session),
     role,
     permission: role,
@@ -118,8 +152,26 @@ function mcpInfoFor(req: FastifyRequest, identity: Identity, session: Session, c
   };
 }
 
+/** 会话名：trim 后 1–64 字符，不含 C0 控制字符与 DEL。 */
+function validateSessionName(value: unknown): string {
+  if (typeof value !== "string") throw new AppError("BAD_REQUEST", "name must be a string");
+  const name = value.trim();
+  if (name.length < 1 || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new AppError("BAD_REQUEST", "name must be 1-64 characters without control characters");
+  }
+  return name;
+}
+
 export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx): void {
-  const { auth, registry, sessions, config, mcpConnections } = ctx;
+  const { auth, registry, sessions, config, mcpConnections, events, leases } = ctx;
+  const routeEmitsLifecycle = sessions.emitsSessionEvents !== true;
+
+  const lookupVisible = (identity: Identity, id: string): Session => {
+    const session = registry.get(id);
+    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    assertSessionVisible(identity, session);
+    return session;
+  };
 
   app.post("/login", async (req, reply) => {
     const body = (req.body ?? {}) as { token?: string; remember?: unknown };
@@ -135,8 +187,12 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
   });
 
   app.get("/sessions", async (req: FastifyRequest) => {
-    auth.requireRead(req);
-    return { sessions: registry.list().map(view) };
+    const identity = auth.requireRead(req);
+    const list = registry
+      .list()
+      .filter((s) => canSeeSession(identity, s.id, registry))
+      .map((s) => view(s, config, leases));
+    return { sessions: list };
   });
 
   app.get("/shells", async (req: FastifyRequest) => {
@@ -145,47 +201,90 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
   });
 
   app.post("/sessions", async (req: FastifyRequest, reply: FastifyReply) => {
-    const id = auth.requireWrite(req);
+    const identity = auth.requireWrite(req);
     auth.assertCsrf(req, reply);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const kind = body.kind;
     if (kind !== "serial" && kind !== "shell") {
       throw new AppError("BAD_REQUEST", "kind must be serial or shell");
     }
+    if (body.writerPolicy !== undefined && !isWriterPolicy(body.writerPolicy)) {
+      throw new AppError("BAD_REQUEST", "writerPolicy must be shared, exclusive-lease, or human-only");
+    }
     const deviceKey = deviceKeyOf(body as { kind: string; path?: string; match?: unknown });
     const reuse = (req.query as Record<string, string>)?.reuse === "true";
     if (reuse && deviceKey) {
       const existing = registry.findByDevice(deviceKey);
-      if (existing) return reply.code(200).send(view(existing));
+      if (existing) {
+        // 命中已有设备会话：仅当调用者可见才复用返回 200；不可见按未命中处理返回 409。
+        if (canSeeSession(identity, existing.id, registry)) {
+          return reply.code(200).send(view(existing, config, leases));
+        }
+        throw new AppError("SESSION_EXISTS", `device ${deviceKey} held by ${existing.id}`, {
+          existingId: existing.id,
+        });
+      }
     }
+
+    // 每连接配额（仅 AgentConnection，含 operator 角色连接），先于全局 registry 配额。
+    if (identity.credentialKind === "agent" && identity.connectionId !== null) {
+      const limit = identity.limits?.maxSessions ?? 8;
+      const active = liveSessionCountForConnection(registry, identity.connectionId);
+      if (active >= limit) {
+        throw new AppError("AGENT_LIMIT_REACHED", `agent connection reached maxSessions ${limit}`, {
+          connectionId: identity.connectionId,
+          limit,
+          active,
+        });
+      }
+    }
+
+    const owner = createdByFieldsFor(identity);
     const session = await sessions.create({
       kind,
       name: body.name as string | undefined,
       params: body,
-      createdBy: id.role === "agent" ? "agent" : "operator",
+      createdBy: owner.createdBy,
+      createdByActor: owner.createdByActor,
+      createdByConnectionId: owner.createdByConnectionId,
       deviceKey,
     });
-    return reply.code(201).send(view(session));
+    if (routeEmitsLifecycle) {
+      events.emit({
+        type: "session_created",
+        sessionId: session.id,
+        actor: identity.actor,
+        data: {
+          kind: session.kind,
+          name: session.name ?? null,
+          state: "running",
+          createdBy: session.createdBy,
+          createdByConnectionId: session.createdByConnectionId,
+        },
+      });
+    }
+    return reply.code(201).send(view(session, config, leases));
   });
 
   app.get("/sessions/:id", async (req: FastifyRequest) => {
-    auth.requireRead(req);
+    const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
-    return view(session);
+    return view(lookupVisible(identity, id), config, leases);
   });
 
   /**
    * 会话连上后自动给出的 MCP 连接信息：把这个会话塞进任意 MCP 客户端即可，
    * --session 让 read/write 省略 id 时直接作用于它。token 用调用者自己的角色。
+   * AgentConnection 凭据一律 403（防泄露会话专属/静态凭据）。
    */
   app.get("/sessions/:id/mcp", async (req: FastifyRequest) => {
     const identity = auth.requireRead(req);
+    if (identity.credentialKind === "agent") {
+      throw new AppError("FORBIDDEN", "agent connections cannot access session MCP credentials");
+    }
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
-    return mcpInfoFor(req, identity, session, config, mcpConnections);
+    const session = lookupVisible(identity, id);
+    return mcpInfoFor(req, identity, session, config, mcpConnections, leases);
   });
 
   /**
@@ -196,9 +295,11 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     // 只有 operator 能签发/调整 MCP 连接权限；agent/viewer 不能自行提权或改动管理员配置。
     const identity = auth.requireOperator(req);
     auth.assertCsrf(req, reply);
+    if (identity.credentialKind === "agent") {
+      throw new AppError("FORBIDDEN", "agent connections cannot access session MCP credentials");
+    }
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    const session = lookupVisible(identity, id);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const raw = body.role ?? body.permission;
     if (typeof raw !== "string" || !(MCP_ROLES as readonly string[]).includes(raw)) {
@@ -206,17 +307,16 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     }
     const target = raw as Role;
     mcpConnections.configure(id, target);
-    return mcpInfoFor(req, identity, session, config, mcpConnections);
+    return mcpInfoFor(req, identity, session, config, mcpConnections, leases);
   };
   app.patch("/sessions/:id/mcp", configureMcp);
   app.put("/sessions/:id/mcp", configureMcp);
 
   /** 完整日志下载：浏览器直接 <a download> 就能拿到，不依赖 File System Access */
   app.get("/sessions/:id/export", async (req: FastifyRequest, reply: FastifyReply) => {
-    auth.requireRead(req);
+    const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    const session = lookupVisible(identity, id);
     const stream = sessions.exportStream?.(session);
     if (!stream) throw new AppError("SESSION_NOT_FOUND", `${id} has no journal attached`);
     const now = new Date();
@@ -231,49 +331,128 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
   });
 
   app.patch("/sessions/:id", async (req: FastifyRequest, reply: FastifyReply) => {
-    auth.requireWrite(req);
+    const identity = auth.requireWrite(req);
     auth.assertCsrf(req, reply);
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    const session = lookupVisible(identity, id);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const patch: ReconfigureRequest = {};
-    if (typeof body.name === "string") patch.name = body.name.trim();
-    if (typeof body.path === "string") patch.path = body.path.trim();
-    if (typeof body.baudRate === "number") patch.baudRate = body.baudRate;
-    if (typeof body.shell === "string") patch.shell = body.shell;
-    if (typeof body.cwd === "string") patch.cwd = body.cwd;
-    if (patch.path === "") throw new AppError("BAD_REQUEST", "path must not be empty");
-    if (patch.baudRate !== undefined && (!Number.isSafeInteger(patch.baudRate) || patch.baudRate <= 0)) {
-      throw new AppError("BAD_REQUEST", "baudRate must be a positive integer");
+
+    // writerPolicy 严格校验：出现且非合法枚举（含 null/数字等）→400，合法则写入 params 立即生效。
+    let newWriterPolicy: string | undefined;
+    if (body.writerPolicy !== undefined) {
+      if (!isWriterPolicy(body.writerPolicy)) {
+        throw new AppError("BAD_REQUEST", "writerPolicy must be shared, exclusive-lease, or human-only");
+      }
+      newWriterPolicy = body.writerPolicy;
     }
-    if (body.writerPolicy) session.params.writerPolicy = body.writerPolicy;
-    if (sessions.reconfigure) await sessions.reconfigure(session, patch);
+
+    const patch: ReconfigureRequest = {};
+    if (body.name !== undefined) patch.name = validateSessionName(body.name);
+    if (body.path !== undefined) {
+      if (typeof body.path !== "string") throw new AppError("BAD_REQUEST", "path must be a string");
+      patch.path = body.path.trim();
+      if (patch.path === "") throw new AppError("BAD_REQUEST", "path must not be empty");
+    }
+    if (body.baudRate !== undefined) {
+      if (typeof body.baudRate !== "number") throw new AppError("BAD_REQUEST", "baudRate must be a positive integer");
+      patch.baudRate = body.baudRate;
+      if (!Number.isSafeInteger(patch.baudRate) || patch.baudRate <= 0) {
+        throw new AppError("BAD_REQUEST", "baudRate must be a positive integer");
+      }
+    }
+    if (body.shell !== undefined) {
+      if (typeof body.shell !== "string") throw new AppError("BAD_REQUEST", "shell must be a string");
+      patch.shell = body.shell;
+    }
+    if (body.cwd !== undefined) {
+      if (typeof body.cwd !== "string") throw new AppError("BAD_REQUEST", "cwd must be a string");
+      patch.cwd = body.cwd;
+    }
+
+    const oldName = session.name ?? null;
+    if (sessions.reconfigure) await sessions.reconfigure(session, patch, identity.actor);
     else if (patch.name !== undefined) session.name = patch.name;
-    return view(session);
+
+    if (newWriterPolicy !== undefined) session.params.writerPolicy = newWriterPolicy;
+
+    const newName = session.name ?? null;
+    if (patch.name !== undefined && oldName !== newName) {
+      events.emit({
+        type: "session_renamed",
+        sessionId: session.id,
+        actor: identity.actor,
+        data: { oldName, newName },
+      });
+    }
+
+    // changes 为实际生效字段名，按固定顺序：path, baudRate, shell, cwd, writerPolicy。
+    const changes: string[] = [];
+    if (session.kind === "serial") {
+      if (patch.path !== undefined) changes.push("path");
+      if (patch.baudRate !== undefined) changes.push("baudRate");
+    } else {
+      if (patch.shell !== undefined) changes.push("shell");
+      if (patch.cwd !== undefined) changes.push("cwd");
+    }
+    if (newWriterPolicy !== undefined) changes.push("writerPolicy");
+    if (changes.length > 0) {
+      events.emit({
+        type: "session_reconfigured",
+        sessionId: session.id,
+        actor: identity.actor,
+        data: { changes, writerPolicy: effectiveWriterPolicy(session, config) },
+      });
+    }
+    return view(session, config, leases);
   });
 
   app.delete("/sessions/:id", async (req: FastifyRequest, reply: FastifyReply) => {
-    const id = auth.requireWrite(req);
+    const identity = auth.requireWrite(req);
     auth.assertCsrf(req, reply);
     const { id: sessionId } = req.params as { id: string };
-    const session = registry.get(sessionId);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", sessionId);
-    if (id.role === "agent" && session.createdBy !== "agent") {
-      throw new AppError("FORBIDDEN", "agent can only delete sessions it created");
+    const session = lookupVisible(identity, sessionId);
+    assertCanDeleteSession(identity, session);
+
+    // 清理租约：若存在活跃租约，先发 lease_released {owner, reason:"session_closed"}（actor 为删除者）。
+    const activeLease = leases.status(sessionId);
+    if (activeLease) {
+      events.emit({
+        type: "lease_released",
+        sessionId,
+        actor: identity.actor,
+        data: { owner: activeLease.owner, reason: "session_closed" },
+      });
     }
-    await sessions.close(session);
+    leases.remove(sessionId);
+
+    const oldState = session.state;
+    await sessions.close(session, identity.actor);
+    if (routeEmitsLifecycle) {
+      if (oldState !== "closed") {
+        events.emit({
+          type: "session_state",
+          sessionId,
+          actor: identity.actor,
+          data: { from: oldState, to: "closed" },
+        });
+      }
+      events.emit({
+        type: "session_closed",
+        sessionId,
+        actor: identity.actor,
+        data: { reason: "deleted" },
+      });
+    }
     mcpConnections.remove(sessionId);
     return { ok: true };
   });
 
   app.post("/sessions/:id/reconnect", async (req: FastifyRequest, reply: FastifyReply) => {
-    auth.requireWrite(req);
+    const identity = auth.requireWrite(req);
     auth.assertCsrf(req, reply);
     const { id } = req.params as { id: string };
-    const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
-    await sessions.reconnect?.(session);
-    return view(session);
+    const session = lookupVisible(identity, id);
+    await sessions.reconnect?.(session, identity.actor);
+    return view(session, config, leases);
   });
 }

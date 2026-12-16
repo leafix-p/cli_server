@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { mountSettingsDialog, type SettingValue, type SettingsView } from "./settings";
+import { mountAgentsPanel } from "./agents";
 
 interface PortInfo {
   path: string;
@@ -1999,6 +2000,86 @@ const customSelectConfigs = new Map<string, CustomSelectConfig>([
       minWidth: 260,
     },
   ],
+  [
+    "agentsClient",
+    {
+      heading: "CLIENT TYPE",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择客户端类型",
+      minWidth: 240,
+    },
+  ],
+  [
+    "agentsRole",
+    {
+      heading: "ROLE",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择角色",
+      minWidth: 220,
+    },
+  ],
+  [
+    "agentsScope",
+    {
+      heading: "SESSION SCOPE",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择会话范围",
+      minWidth: 240,
+    },
+  ],
+  [
+    "agentsTplTarget",
+    {
+      heading: "TEMPLATE TARGET",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择目标客户端",
+      minWidth: 260,
+    },
+  ],
+  [
+    "auditOk",
+    {
+      heading: "RESULT",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "全部结果",
+      minWidth: 180,
+    },
+  ],
+  [
+    "auditRole",
+    {
+      heading: "ROLE",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "全部角色",
+      minWidth: 180,
+    },
+  ],
+  [
+    "auditAction",
+    {
+      heading: "ACTION",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "全部动作",
+      minWidth: 240,
+    },
+  ],
+  [
+    "auditLimit",
+    {
+      heading: "PAGE SIZE",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "每页条数",
+      minWidth: 180,
+    },
+  ],
 ]);
 let customSelectSeq = 0;
 
@@ -2623,8 +2704,17 @@ async function copyText(text: string, hooks?: CopyFallbackHooks): Promise<boolea
     area.style.position = "fixed";
     area.style.left = "-9999px";
     area.style.top = "-1000px";
-    document.body.appendChild(area);
+    // 模态 <dialog> 打开时，弹窗外的节点是 inert 的：挂到 body 的 textarea 无法获得选区，
+    // execCommand("copy") 会失败或保留旧剪贴板（局域网 HTTP 没有 Clipboard API 时必走这里）。
+    // 因此把临时 textarea 放进当前模态弹窗（优先包含原焦点的那个），保证能聚焦、全选、复制。
+    const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+    const modal = previous?.closest("dialog[open]") ?? (openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null);
+    (modal ?? document.body).appendChild(area);
+    area.tabIndex = -1;
+    area.setAttribute("aria-hidden", "true");
+    area.focus({ preventScroll: true });
     area.select();
+    area.setSelectionRange(0, area.value.length);
     return document.execCommand("copy");
   } catch {
     return false;
@@ -2837,3 +2927,17 @@ initBaudOptions();
 initCustomSelects();
 initTerminalSelectionMenu();
 initCwdPicker();
+
+// 智能体接入面板：连接 / 一次性 token / 接入模板 / 审计；所有状态在组件自己的内存里。
+const agentsUi = mountAgentsPanel({
+  dialog: $("agentsDialog") as HTMLDialogElement,
+  confirmDialog: $("agentsConfirmDialog") as HTMLDialogElement,
+  trigger: $("openAgents") as HTMLButtonElement,
+  getCsrf: () => csrf,
+  getRole: () => role,
+  getSessions: () => lastSessions,
+  copyText,
+  syncSelect: (select) => syncEnhancedSelect(select),
+  closeSelects: closeCustomSelects,
+});
+$("openAgents").addEventListener("click", () => void agentsUi.open());

@@ -12,13 +12,29 @@ export interface SessionOptions {
   ringBytes: number;
   startSeq?: number;
   encoding?: Encoding;
+  createdAt?: number;
+  createdByActor?: string;
+  createdByConnectionId?: string | null;
 }
+
+export type StateChangeListener = (
+  next: SessionState,
+  prev: SessionState,
+  actor: string | null,
+) => void;
 
 export class Session {
   readonly id: string;
   readonly kind: "serial" | "shell";
   name?: string;
   readonly createdBy: "operator" | "agent";
+  readonly createdAt: number;
+  readonly createdByActor: string;
+  readonly createdByConnectionId: string | null;
+  /** 最近一次任意 dir chunk 的 ts；初始等于 createdAt。读取/租约操作不会更新。 */
+  lastActivityAt: number;
+  /** 最近一次 dir === "out" chunk 的 ts；初始 null。 */
+  lastOutputAt: number | null = null;
   readonly lineGuard = new LineGuard();
   params: Record<string, unknown>;
   state: SessionState = "starting";
@@ -26,6 +42,7 @@ export class Session {
   private readonly ring: RingBuffer;
   private readonly decoder: StreamingDecoder;
   private readonly listeners = new Set<(c: Chunk) => void>();
+  private readonly stateListeners = new Set<StateChangeListener>();
 
   constructor(opts: SessionOptions) {
     this.id = opts.id;
@@ -35,6 +52,11 @@ export class Session {
     this.params = opts.params;
     this.ring = new RingBuffer(opts.ringBytes, opts.startSeq ?? 0);
     this.decoder = new StreamingDecoder(opts.encoding ?? "utf8");
+    this.createdAt = opts.createdAt ?? Date.now();
+    this.createdByActor =
+      opts.createdByActor ?? (opts.createdBy === "operator" ? "static:operator" : "static:agent");
+    this.createdByConnectionId = opts.createdByConnectionId ?? null;
+    this.lastActivityAt = this.createdAt;
   }
 
   get head(): number {
@@ -47,6 +69,25 @@ export class Session {
 
   get lastSeq(): number {
     return this.ring.lastSeq;
+  }
+
+  /** 第一个被淘汰的 chunk seq（从未淘汰为 null）。 */
+  get firstEvictedSeq(): number | null {
+    return this.ring.firstEvictedSeq;
+  }
+
+  /** 第一个被淘汰的 out chunk seq（从未淘汰过 out 为 null）。 */
+  get firstEvictedOutSeq(): number | null {
+    return this.ring.firstEvictedOutSeq;
+  }
+
+  get evictedCount(): number {
+    return this.ring.evictedCount;
+  }
+
+  /** 当前 ring 中仍保留的全部 chunk（升序只读快照）。 */
+  retainedChunks(): Chunk[] {
+    return this.ring.snapshot();
   }
 
   appendOut(bytes: Uint8Array, source: Source): Chunk {
@@ -74,15 +115,18 @@ export class Session {
       text = new TextDecoder("utf-8").decode(bytes);
       binary = false;
     }
+    const ts = Date.now();
     const chunk: Chunk = {
       seq: this.ring.lastSeq + 1,
-      ts: Date.now(),
+      ts,
       dir,
       source,
       data: bytes,
       text,
       binary,
     };
+    this.lastActivityAt = ts;
+    if (dir === "out") this.lastOutputAt = ts;
     this.ring.push(chunk);
     for (const fn of this.listeners) fn(chunk);
     return chunk;
@@ -99,12 +143,27 @@ export class Session {
     };
   }
 
-  setState(s: SessionState): void {
-    this.state = s;
+  /** 监听真实的状态变化（新值 !== 旧值）；返回取消订阅函数。 */
+  onStateChange(fn: StateChangeListener): () => void {
+    this.stateListeners.add(fn);
+    return () => {
+      this.stateListeners.delete(fn);
+    };
   }
 
-  close(): void {
-    this.setState("closed");
+  /**
+   * 设置状态。actor 表示请求触发者（进程退出/适配器系统触发传 null/省略）；
+   * 只有实际变化时才通知状态监听者。
+   */
+  setState(s: SessionState, actor: string | null = null): void {
+    if (this.state === s) return;
+    const prev = this.state;
+    this.state = s;
+    for (const fn of [...this.stateListeners]) fn(s, prev, actor);
+  }
+
+  close(actor: string | null = null): void {
+    this.setState("closed", actor);
     this.listeners.clear();
   }
 }
