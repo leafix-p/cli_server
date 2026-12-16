@@ -58,6 +58,10 @@ const STORAGE_THEME = "ttyhub.theme";
 /** 「记住 token」存在这里；只有用户主动勾选并登录成功才写入 */
 const STORAGE_TOKEN = "ttyhub.token";
 
+/** 仅在 cli server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
+const desktopBridge = window.cliServerDesktop;
+if (desktopBridge) document.documentElement.classList.add("desktop-shell");
+
 /** xterm 主题：深色/浅色各一套，颜色值和 style.css 的令牌保持一致。 */
 const TERM_THEME_DARK: ITheme = {
   background: "#303030",
@@ -124,12 +128,18 @@ function applyTheme(mode: "light" | "dark"): void {
   document.documentElement.dataset.theme = mode;
   const meta = document.getElementById("themeColor");
   if (meta) meta.setAttribute("content", mode === "light" ? "#ffffff" : "#131313");
-  const toggle = document.getElementById("themeToggle");
-  if (toggle) {
-    const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
-    toggle.title = label;
-    toggle.setAttribute("aria-label", label);
-  }
+    const toggle = document.getElementById("themeToggle");
+    if (toggle) {
+      const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
+      toggle.title = label;
+      toggle.setAttribute("aria-label", label);
+    }
+    const desktopToggle = document.getElementById("desktopTheme");
+    if (desktopToggle) {
+      const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
+      desktopToggle.title = label;
+      desktopToggle.setAttribute("aria-label", label);
+    }
   for (const rec of terminals.values()) rec.term.options.theme = termTheme();
 }
 
@@ -2753,8 +2763,27 @@ $("tokenInput").addEventListener("keydown", (ev) => {
   if ((ev as KeyboardEvent).key === "Enter") $("loginBtn").click();
 });
 
-// 之前勾过「记住 token」：自动填好并直接登录；失效就清掉，让用户重新输入
-{
+if (desktopBridge) {
+  // 桌面端：主进程已经托管连接与 token，这里只向它取本次会话凭据并直接登录，
+  // 不把 token 写进 localStorage（桌面端连接管理窗口用系统安全存储加密保存远程凭据）。
+  const profileBtn = $("desktopProfile");
+  const profileLabel = $("desktopProfileLabel");
+  profileBtn.addEventListener("click", () => void desktopBridge.openConnections());
+  $("desktopMenu").addEventListener("click", () => void desktopBridge.openMenu());
+  void (async () => {
+    try {
+      const boot = await desktopBridge.getBootstrap();
+      profileLabel.textContent = boot.profile.kind === "local" ? "本地引擎" : boot.profile.name;
+      profileBtn.title = `当前：${boot.profile.name} · ${boot.profile.subtitle}（点击切换连接）`;
+      profileBtn.setAttribute("aria-label", `切换连接，当前为${boot.profile.name}`);
+      await login(boot.token, false);
+      $("loginErr").textContent = "";
+    } catch (err) {
+      $("loginErr").textContent = `桌面端连接失败：${(err as Error).message}`;
+    }
+  })();
+} else {
+  // 之前勾过「记住 token」：自动填好并直接登录；失效就清掉，让用户重新输入
   const saved = storedToken();
   if (saved) {
     const input = $("tokenInput") as HTMLInputElement;
@@ -2780,7 +2809,7 @@ $("tokenInput").addEventListener("keydown", (ev) => {
   }
 }
 
-$("themeToggle").onclick = () => {
+const toggleTheme = () => {
   const next = currentTheme() === "dark" ? "light" : "dark";
   try {
     localStorage.setItem(STORAGE_THEME, next);
@@ -2789,6 +2818,9 @@ $("themeToggle").onclick = () => {
   }
   applyTheme(next);
 };
+$("themeToggle").onclick = toggleTheme;
+const desktopThemeToggle = document.getElementById("desktopTheme");
+if (desktopThemeToggle) desktopThemeToggle.addEventListener("click", toggleTheme);
 
 document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { passive: true });
 window.addEventListener("resize", updateAsideFades);

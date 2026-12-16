@@ -12,3 +12,24 @@ interface SaveFilePickerOptions {
 interface Window {
   showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;
 }
+
+/** cli server 桌面端预加载脚本注入的桥接 API；浏览器直接访问时不存在。 */
+interface DesktopBootstrap {
+  token: string;
+  profile: { id: string; name: string; kind: "local" | "remote"; subtitle: string };
+  version: string;
+  platform: string;
+}
+
+interface CliServerDesktopBridge {
+  getBootstrap(): Promise<DesktopBootstrap>;
+  openConnections(): Promise<void>;
+  openMenu(): Promise<void>;
+  setTheme(theme: "dark" | "light"): void;
+  retry(): Promise<void>;
+  openLogs(): Promise<void>;
+}
+
+interface Window {
+  cliServerDesktop?: CliServerDesktopBridge;
+}

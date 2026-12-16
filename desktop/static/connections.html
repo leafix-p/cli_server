@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>连接 · cli server</title>
+  <link rel="stylesheet" href="./connections.css" />
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-top">
+      <img src="../assets/icon.png" alt="" draggable="false" />
+      <span class="kicker">cli server · 桌面端</span>
+      <span class="hero-version" id="versionText"></span>
+    </div>
+    <h1>连接</h1>
+    <p class="hero-sub">选择桌面端要显示的服务。本地引擎随应用自动就绪，不需要浏览器，也不用填写 IP 或 token。</p>
+  </header>
+
+  <main class="content">
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <section aria-labelledby="localTitle">
+      <div class="section-head">
+        <h2 class="section-label" id="localTitle">本机引擎</h2>
+      </div>
+      <div id="localCard"></div>
+    </section>
+
+    <section aria-labelledby="remoteTitle">
+      <div class="section-head">
+        <h2 class="section-label" id="remoteTitle">远程服务</h2>
+        <button type="button" class="btn ghost small" id="addBtn">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+          添加远程服务
+        </button>
+      </div>
+
+      <form id="profileForm" class="form-card" novalidate hidden>
+        <div class="form-head">
+          <h3 id="formTitle">添加远程服务</h3>
+          <p id="formSub">连接另一台机器上运行的 cli server</p>
+        </div>
+        <div class="field">
+          <label for="profileName">连接名称</label>
+          <input id="profileName" name="name" type="text" maxlength="40" placeholder="例如：实验室主机" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label for="profileUrl">服务地址</label>
+          <input id="profileUrl" name="url" type="text" inputmode="url" placeholder="http://192.168.1.10:8848" autocomplete="off" spellcheck="false" />
+          <p class="field-hint">只填写根地址；同一局域网内通常是 <code>http://&lt;主机 IP&gt;:8848</code>。</p>
+        </div>
+        <div class="field">
+          <label for="profileToken">访问 token</label>
+          <div class="token-wrap">
+            <input id="profileToken" name="token" type="password" placeholder="粘贴远程服务的 token" autocomplete="new-password" spellcheck="false" />
+            <button type="button" class="token-toggle" id="tokenToggle" aria-pressed="false" title="显示或隐藏 token">显示</button>
+          </div>
+          <p class="field-hint" id="tokenHint">token 只保存在本机，使用系统安全存储加密；界面不会回显已保存的 token。</p>
+        </div>
+        <div id="formMsg" class="form-msg" role="status" aria-live="polite" hidden></div>
+        <div class="form-actions">
+          <button type="submit" class="btn primary" id="saveConnectBtn">保存并连接</button>
+          <button type="button" class="btn secondary" id="saveOnlyBtn">仅保存</button>
+          <button type="button" class="btn ghost" id="testBtn">测试连接</button>
+          <button type="button" class="btn ghost cancel-btn" id="cancelFormBtn">取消</button>
+        </div>
+      </form>
+
+      <div id="profiles" class="profiles"></div>
+    </section>
+  </main>
+  <script src="./connections.js"></script>
+</body>
+</html>

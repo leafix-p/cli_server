@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cli server — 连接未就绪</title>
+  <style>
+    :root {
+      --bg: #0d1012;
+      --bg-soft: #15191b;
+      --panel: rgba(255, 255, 255, 0.025);
+      --text: #f2f4f3;
+      --text-2: #b3bcba;
+      --text-3: #7f8b88;
+      --line: rgba(255, 255, 255, 0.09);
+      --line-strong: rgba(255, 255, 255, 0.16);
+      --code-bg: rgba(0, 0, 0, 0.32);
+      --accent: #5eead4;
+      --accent-ink: #06231f;
+      --glow: rgba(45, 212, 191, 0.09);
+      --warn-bg: #fbbf24;
+      --warn-ink: #2b1a00;
+      --btn-hover: rgba(255, 255, 255, 0.08);
+      --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+    }
+    html[data-theme="light"] {
+      --bg: #f5f7f6;
+      --bg-soft: #ffffff;
+      --panel: rgba(16, 32, 29, 0.025);
+      --text: #13211e;
+      --text-2: #4b5b58;
+      --text-3: #788682;
+      --line: rgba(16, 32, 29, 0.1);
+      --line-strong: rgba(16, 32, 29, 0.18);
+      --code-bg: rgba(16, 32, 29, 0.045);
+      --accent: #0f766e;
+      --accent-ink: #ffffff;
+      --glow: rgba(20, 184, 166, 0.08);
+      --warn-bg: #d97706;
+      --warn-ink: #ffffff;
+      --btn-hover: rgba(16, 32, 29, 0.06);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      color: var(--text);
+      font-family: var(--font);
+      background:
+        radial-gradient(760px 480px at 50% 0%, var(--glow), transparent 72%),
+        linear-gradient(180deg, var(--bg-soft) 0%, var(--bg) 58%);
+      -webkit-font-smoothing: antialiased;
+    }
+    .topbar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 56px;
+      padding: 0 36px;
+      color: var(--text-2);
+      font-size: 13px;
+      letter-spacing: 0.01em;
+    }
+    .topbar img { width: 22px; height: 22px; border-radius: 6px; display: block; }
+    .topbar strong { color: var(--text); font-weight: 600; }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 36px 44px;
+    }
+    .panel {
+      width: min(760px, 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .mark { position: relative; width: 76px; height: 76px; margin-bottom: 26px; }
+    .mark img { width: 76px; height: 76px; border-radius: 19px; display: block; filter: drop-shadow(0 16px 28px rgba(0, 0, 0, 0.3)); }
+    .badge {
+      position: absolute;
+      right: -8px;
+      bottom: -8px;
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+      font: 800 17px/1 var(--font);
+      border: 3px solid var(--bg);
+      box-shadow: 0 6px 14px rgba(0, 0, 0, 0.25);
+    }
+    .eyebrow {
+      margin: 0 0 10px;
+      color: var(--text-3);
+      font-size: 12px;
+      line-height: 18px;
+      letter-spacing: 0.16em;
+      font-weight: 600;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(28px, 4.2vw, 40px);
+      line-height: 1.18;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+    }
+    .message {
+      margin: 16px 0 0;
+      color: var(--text-2);
+      font-size: 16px;
+      line-height: 27px;
+      max-width: 680px;
+      overflow-wrap: anywhere;
+    }
+    .hint {
+      margin: 10px 0 0;
+      color: var(--text-3);
+      font-size: 13.5px;
+      line-height: 22px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 28px;
+    }
+    button {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 20px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      font: 600 14px/1 var(--font);
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.1s ease;
+    }
+    button:active { transform: translateY(0.5px); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.primary { background: var(--accent); color: var(--accent-ink); min-width: 112px; }
+    button.primary:hover { filter: brightness(1.05); }
+    button.primary:disabled { opacity: 0.65; cursor: default; }
+    button.secondary { background: transparent; color: var(--text); border-color: var(--line-strong); }
+    button.secondary:hover { background: var(--btn-hover); }
+    button.link { background: transparent; color: var(--text-2); padding: 0 10px; height: 40px; font-weight: 500; }
+    button.link:hover { color: var(--text); }
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 1.6px solid rgba(0, 0, 0, 0.22);
+      border-top-color: currentColor;
+      animation: spin 0.8s linear infinite;
+      display: none;
+    }
+    button.busy .spinner { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .details {
+      width: 100%;
+      margin-top: 30px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--panel);
+      overflow: hidden;
+    }
+    .details-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      color: var(--text-3);
+      font-size: 12px;
+      line-height: 18px;
+      letter-spacing: 0.02em;
+    }
+    .details-head span:last-child { font-family: var(--mono); opacity: 0.8; }
+    pre {
+      margin: 0;
+      padding: 14px 16px 16px;
+      border-top: 1px solid var(--line);
+      background: var(--code-bg);
+      color: var(--text-2);
+      font: 400 12px/19px var(--mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 190px;
+      overflow-y: auto;
+      user-select: text;
+    }
+    pre[hidden] { display: none; }
+    footer {
+      flex: none;
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 36px 22px;
+      color: var(--text-3);
+      font-size: 12px;
+      line-height: 18px;
+    }
+    @media (max-width: 640px) {
+      .topbar, footer { padding-left: 24px; padding-right: 24px; }
+      main { padding-left: 24px; padding-right: 24px; align-items: flex-start; padding-top: 32px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar"><img src="../assets/icon.png" alt="" draggable="false" /><strong>cli server</strong><span>桌面端</span></div>
+  <main>
+    <section class="panel" role="alert" aria-live="assertive">
+      <div class="mark" aria-hidden="true">
+        <img src="../assets/icon.png" alt="" draggable="false" />
+        <span class="badge">!</span>
+      </div>
+      <p class="eyebrow" id="eyebrow">连接未就绪</p>
+      <h1 id="title">本地引擎启动失败</h1>
+      <p class="message" id="message"></p>
+      <p class="hint" id="hint">会话引擎没有启动成功时，已经建立的设备会话不受浏览器影响——请先排查下方原因，再点“重试”。</p>
+      <div class="actions">
+        <button type="button" class="primary" id="retryBtn"><span class="spinner" aria-hidden="true"></span><span id="retryLabel">重试</span></button>
+        <button type="button" class="secondary" id="connectionsBtn">切换连接</button>
+        <button type="button" class="link" id="logsBtn">打开日志文件夹</button>
+      </div>
+      <div class="details">
+        <div class="details-head"><span>诊断信息（已隐藏 token）</span><span id="targetText"></span></div>
+        <pre id="detail"></pre>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <span id="versionText">cli server 桌面端</span>
+    <span>无需浏览器访问 · 本地界面直接显示</span>
+  </footer>
+  <script>
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const $ = (id) => document.getElementById(id);
+      document.documentElement.dataset.theme = q.get("theme") === "light" ? "light" : "dark";
+      $("title").textContent = q.get("title") || "连接未就绪";
+      $("message").textContent = q.get("message") || "桌面端暂时无法显示控制台。";
+      const target = q.get("target") || "";
+      if (target) $("targetText").textContent = `目标 · ${target}`;
+      if (q.get("version")) $("versionText").textContent = `cli server 桌面端 v${q.get("version")}`;
+      const detail = (q.get("detail") || "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
+      if (detail) $("detail").textContent = detail;
+      else $("detail").hidden = true;
+      const isEngine = target === "本地引擎" || !target;
+      if (isEngine) {
+        $("eyebrow").textContent = "本地引擎未就绪";
+        $("hint").textContent = "内嵌引擎日志已写入本机日志文件夹（token 已打码）。修复原因后点“重试”即可重新启动，无需打开浏览器或输入地址。";
+      } else {
+        $("eyebrow").textContent = "远程服务连接失败";
+        $("hint").textContent = "请确认目标机器的 cli server 正在运行、地址与端口可达且 token 有效；也可以切回本地引擎继续使用。";
+      }
+      const bridge = window.cliServerDesktop;
+      const retry = $("retryBtn");
+      const retryLabel = $("retryLabel");
+      $("connectionsBtn").addEventListener("click", () => { if (bridge) void bridge.openConnections(); });
+      $("logsBtn").addEventListener("click", () => { if (bridge) void bridge.openLogs(); });
+      retry.addEventListener("click", async () => {
+        if (!bridge || retry.disabled) return;
+        retry.disabled = true;
+        retry.classList.add("busy");
+        retryLabel.textContent = "正在重试…";
+        try {
+          await bridge.retry();
+        } finally {
+          retry.disabled = false;
+          retry.classList.remove("busy");
+          retryLabel.textContent = "重试";
+        }
+      });
+      retry.focus({ preventScroll: true });
+    })();
+  </script>
+</body>
+</html>

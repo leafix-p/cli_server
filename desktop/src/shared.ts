@@ -1,0 +1,173 @@
+/**
+ * 桌面端与渲染层共用的纯函数（不依赖 Electron，可用 node:test 直接验证）。
+ */
+
+export const APP_NAME = "cli server";
+export const DESKTOP_VERSION = "0.2.0";
+export const LOCAL_PROFILE_ID = "local";
+export const DEFAULT_ENGINE_PORT = 8848;
+export const ENGINE_PORT_SPAN = 20;
+/** 与 web/style.css 的 --desktop-titlebar-h 保持一致（原生窗口控制按钮高度） */
+export const TITLEBAR_HEIGHT = 44;
+export const WINDOW_BG_DARK = "#131313";
+export const WINDOW_BG_LIGHT = "#f9f9f9";
+
+export interface RemoteProfileInput {
+  name?: unknown;
+  url?: unknown;
+  token?: unknown;
+}
+
+export interface NormalizedProfile {
+  name: string;
+  url: string;
+  token: string;
+}
+
+export type NormalizeResult =
+  | { ok: true; value: NormalizedProfile }
+  | { ok: false; error: string };
+
+function charLength(value: string): number {
+  return Array.from(value).length;
+}
+
+/**
+ * 把用户填写的地址规范成 broker 根地址：
+ * - 允许省略协议（默认 http://）；
+ * - 只接受 http / https；
+ * - 拒绝内嵌账号密码、查询串、锚点与非根路径（API 与 Web UI 都挂在站点根）。
+ */
+export function normalizeBrokerUrl(input: string): { ok: true; url: string } | { ok: false; error: string } {
+  let raw = input.trim();
+  if (!raw) return { ok: false, error: "请填写服务地址" };
+  if (/\s/.test(raw)) return { ok: false, error: "服务地址不能包含空白字符" };
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) raw = `http://${raw}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, error: "服务地址格式不正确" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "只支持 http:// 或 https:// 地址" };
+  }
+  if (parsed.username || parsed.password) return { ok: false, error: "不要在地址里写用户名或密码，token 请填在下方" };
+  if (!parsed.hostname) return { ok: false, error: "服务地址缺少主机名" };
+  if (parsed.search || parsed.hash) return { ok: false, error: "服务地址不要带 ? 查询串或 # 锚点" };
+  if (parsed.pathname !== "/" && parsed.pathname !== "") {
+    return { ok: false, error: "只填写服务根地址，例如 http://192.168.1.10:8848，不要带路径" };
+  }
+  return { ok: true, url: parsed.origin };
+}
+
+/** 校验并规范化一条远程连接资料。requireToken=false 时允许空 token（编辑时表示沿用已保存的 token）。 */
+export function normalizeProfileInput(input: RemoteProfileInput, opts: { requireToken?: boolean } = {}): NormalizeResult {
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) return { ok: false, error: "请填写连接名称" };
+  if (charLength(name) > 40) return { ok: false, error: "连接名称不能超过 40 个字符" };
+  if (/[\u0000-\u001f\u007f]/.test(name)) return { ok: false, error: "连接名称不能包含控制字符" };
+
+  const urlResult = normalizeBrokerUrl(typeof input.url === "string" ? input.url : "");
+  if (!urlResult.ok) return urlResult;
+
+  const token = typeof input.token === "string" ? input.token.trim() : "";
+  if (opts.requireToken !== false && !token) return { ok: false, error: "请填写访问 token" };
+  if (token.length > 4096) return { ok: false, error: "token 过长" };
+  if (/\s/.test(token)) return { ok: false, error: "token 不能包含空白字符" };
+
+  return { ok: true, value: { name, url: urlResult.url, token } };
+}
+
+/** 生成内嵌引擎候选端口：优先上次成功的端口与配置文件端口，其后顺序探测默认端口段。 */
+export function candidatePorts(preferred: Array<number | undefined | null>, start = DEFAULT_ENGINE_PORT, span = ENGINE_PORT_SPAN): number[] {
+  const out: number[] = [];
+  const push = (value: unknown) => {
+    const num = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+    if (Number.isInteger(num) && num >= 1 && num <= 65535 && !out.includes(num)) out.push(num);
+  };
+  for (const p of preferred) push(p);
+  for (let i = 0; i < span; i += 1) push(start + i);
+  return out;
+}
+
+/**
+ * 把 broker 日志里可能出现的凭据打码。
+ * broker 启动时会打印三类静态 token；任何写日志、写文件、显示到错误页之前都必须经过这里。
+ */
+export function redactSecrets(text: string, secrets: string[] = []): string {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 4) out = out.split(secret).join("***");
+  }
+  return out
+    .replace(/\b(operator|agent|viewer)(\s+)token:\s*\S+/gi, "$1$2token: ***")
+    .replace(/(--token(?:=|\s+))(\S+)/gi, "$1***")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1***");
+}
+
+/** 只允许把 http/https/mailto 链接交给系统浏览器打开，避免 file:// 或自定义协议被外部页面利用。 */
+export function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:" || u.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
+
+/** 把可能超长的日志压到最后 maxLines 行、maxChars 个字符，供错误页展示。 */
+export function tailText(text: string, maxLines = 24, maxChars = 6000): string {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let tail = lines.slice(-maxLines).join("\n");
+  if (tail.length > maxChars) tail = tail.slice(-maxChars);
+  return tail.trim();
+}
+
+export interface RectLike {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface VisibleBounds {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 恢复上次窗口位置时确保窗口仍落在某块屏幕的可见区域内；
+ * 显示器被拔掉或分辨率变化时回退到默认尺寸并居中。
+ */
+export function ensureVisibleBounds(
+  saved: Partial<RectLike> | undefined,
+  displays: RectLike[],
+  defaults: { width: number; height: number },
+  minSize: { width: number; height: number },
+): VisibleBounds {
+  const width = Math.max(minSize.width, Math.round(saved?.width ?? defaults.width));
+  const height = Math.max(minSize.height, Math.round(saved?.height ?? defaults.height));
+  if (typeof saved?.x !== "number" || typeof saved?.y !== "number" || !Number.isFinite(saved.x) || !Number.isFinite(saved.y)) {
+    return { width, height, ...centered(displays[0], width, height) };
+  }
+  const x = Math.round(saved.x);
+  const y = Math.round(saved.y);
+  const visible = displays.some((d) => {
+    const overlapW = Math.min(x + width, d.x + d.width) - Math.max(x, d.x);
+    const overlapH = Math.min(y + height, d.y + d.height) - Math.max(y, d.y);
+    return overlapW >= 160 && overlapH >= 80;
+  });
+  if (!visible) return { width, height, ...centered(displays[0], width, height) };
+  return { x, y, width, height };
+}
+
+function centered(display: RectLike | undefined, width: number, height: number): { x?: number; y?: number } {
+  if (!display) return {};
+  return {
+    x: Math.round(display.x + Math.max(0, (display.width - width) / 2)),
+    y: Math.round(display.y + Math.max(0, (display.height - height) / 2)),
+  };
+}

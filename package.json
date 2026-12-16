@@ -13,7 +13,12 @@
     "build:cli": "tsup src/index.ts --format esm --target node24 --clean",
     "build:web": "vite build",
     "build": "npm run build:cli && npm run build:web",
-    "serve": "node dist/index.js serve"
+    "serve": "node dist/index.js serve",
+    "desktop:build": "node desktop/scripts/build.mjs",
+    "desktop:start": "node desktop/scripts/start.mjs",
+    "desktop:test": "node --test \"desktop/test/*.test.mjs\"",
+    "desktop:assemble": "node desktop/scripts/assemble-broker.mjs",
+    "desktop:package": "node desktop/scripts/package.mjs"
   },
   "keywords": [],
   "author": "",

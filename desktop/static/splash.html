@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cli server</title>
+  <style>
+    :root {
+      --bg: #0b1014;
+      --bg-2: #0d1718;
+      --glow: rgba(45, 212, 191, 0.16);
+      --glow-2: rgba(94, 234, 212, 0.07);
+      --text: #f2f6f5;
+      --text-2: #9aa8a6;
+      --text-3: #667572;
+      --track: rgba(255, 255, 255, 0.08);
+      --accent: #5eead4;
+      --accent-2: #34d399;
+      --grid: rgba(255, 255, 255, 0.028);
+      --rule: rgba(255, 255, 255, 0.07);
+      --font: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+    html[data-theme="light"] {
+      --bg: #f3f7f6;
+      --bg-2: #eaf3f0;
+      --glow: rgba(20, 184, 166, 0.13);
+      --glow-2: rgba(45, 212, 191, 0.06);
+      --text: #10201d;
+      --text-2: #50615e;
+      --text-3: #7f8e8b;
+      --track: rgba(16, 32, 29, 0.09);
+      --accent: #0d9488;
+      --accent-2: #059669;
+      --grid: rgba(16, 32, 29, 0.035);
+      --rule: rgba(16, 32, 29, 0.08);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      overflow: hidden;
+      user-select: none;
+      color: var(--text);
+      font-family: var(--font);
+      background:
+        radial-gradient(720px 520px at 50% 34%, var(--glow), transparent 68%),
+        radial-gradient(1000px 680px at 78% 92%, var(--glow-2), transparent 72%),
+        linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      flex-direction: column;
+    }
+    /* 极淡的工程网格，让启动页有“工作台”的质感而不抢主体 */
+    .grid {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        linear-gradient(var(--grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 44px 44px;
+      -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 42%, #000 20%, transparent 78%);
+      mask-image: radial-gradient(ellipse 70% 62% at 50% 42%, #000 20%, transparent 78%);
+    }
+    main {
+      position: relative;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 32px 72px;
+      text-align: center;
+    }
+    .logo {
+      width: 104px;
+      height: 104px;
+      display: block;
+      border-radius: 26px;
+      filter: drop-shadow(0 24px 42px rgba(0, 0, 0, 0.38)) drop-shadow(0 0 34px rgba(45, 212, 191, 0.14));
+      animation: logo-in 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    html[data-theme="light"] .logo {
+      filter: drop-shadow(0 18px 30px rgba(13, 90, 80, 0.2));
+    }
+    h1 {
+      margin: 26px 0 0;
+      font-size: 38px;
+      line-height: 1.1;
+      font-weight: 650;
+      letter-spacing: -0.035em;
+      color: var(--text);
+    }
+    .tagline {
+      margin-top: 12px;
+      font-size: 13px;
+      line-height: 20px;
+      letter-spacing: 0.3em;
+      text-indent: 0.3em;
+      color: var(--text-2);
+      font-weight: 500;
+    }
+    .progress-block {
+      margin-top: 46px;
+      width: 260px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 22px;
+      max-width: 520px;
+      color: var(--text-2);
+      font-size: 13.5px;
+      line-height: 22px;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .spinner {
+      flex: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.6px solid var(--track);
+      border-top-color: var(--accent);
+      animation: spin 0.85s linear infinite;
+    }
+    .bar {
+      position: relative;
+      width: 100%;
+      height: 3px;
+      border-radius: 99px;
+      background: var(--track);
+      overflow: hidden;
+    }
+    .bar::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 46%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent-2) 70%, transparent);
+      animation: slide 1.45s cubic-bezier(0.45, 0.05, 0.4, 0.95) infinite;
+    }
+    footer {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 0 32px 28px;
+      color: var(--text-3);
+      font-size: 12px;
+      line-height: 18px;
+      letter-spacing: 0.02em;
+    }
+    footer .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--text-3); opacity: 0.7; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes slide {
+      0% { left: -50%; }
+      100% { left: 105%; }
+    }
+    @keyframes logo-in {
+      from { opacity: 0; transform: translateY(10px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .logo, .spinner, .bar::after { animation: none; }
+      .bar::after { left: 27%; opacity: 0.7; }
+    }
+  </style>
+</head>
+<body>
+  <div class="grid" aria-hidden="true"></div>
+  <main>
+    <img class="logo" src="../assets/icon.png" alt="" draggable="false" />
+    <h1>cli server</h1>
+    <div class="tagline">独立桌面控制台</div>
+    <div class="progress-block" role="status" aria-live="polite">
+      <div class="status"><span class="spinner" aria-hidden="true"></span><span id="statusText">正在启动本地引擎…</span></div>
+      <div class="bar" aria-hidden="true"></div>
+    </div>
+  </main>
+  <footer>
+    <span id="versionText">桌面端</span>
+    <span class="dot" aria-hidden="true"></span>
+    <span>无需浏览器 · 会话引擎随应用就绪</span>
+  </footer>
+  <script>
+    (() => {
+      const q = new URLSearchParams(location.search);
+      const theme = q.get("theme") === "light" ? "light" : "dark";
+      document.documentElement.dataset.theme = theme;
+      const label = q.get("label");
+      if (label) document.getElementById("statusText").textContent = label;
+      const version = q.get("version");
+      document.getElementById("versionText").textContent = version ? `cli server v${version} · 桌面端` : "cli server 桌面端";
+    })();
+  </script>
+</body>
+</html>

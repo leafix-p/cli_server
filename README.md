@@ -2,11 +2,13 @@
 
 > 一个进程独占设备，人和多个 AI 智能体都只是订阅者。
 
-![cli server 主界面：左侧为会话列表，右侧为本地终端实时输出](docs/images/main.png)
+![cli server 桌面端：原生标题栏、内嵌引擎与本地终端实时输出](docs/images/desktop-main.png)
 
 cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由服务进程独占设备并持有会话，人通过浏览器或本地终端、AI 通过 MCP 或 HTTP/WebSocket 作为订阅者同时接入。设备输出写入环形缓冲和磁盘 journal，每个客户端各自维护游标增量读取，互不抢设备、互不吞字节；AI 的一次写入调用就能同时等待结果并取回输出。
 
 从本版本起，broker 同时是面向多智能体客户端的标准 MCP 服务端：保留本地 stdio 入口，新增 Streamable HTTP `/mcp`；每个智能体可以获得独立、可限定范围、可吊销且重启后仍有效的连接身份，并通过事件长轮询、尾部读取与租约协作。
+
+**v0.2.0 新增独立桌面端**：Windows 便携版双击即用，窗口内嵌并自动启动 cli server 引擎，自动登录，不需要浏览器访问 IP，也不需要手填地址或 token。标题栏提供本地/远程连接切换、深浅主题与原生窗口按钮；远程 token 由系统安全存储加密。桌面外壳为本项目独立实现，架构与交互参照了 [Tabby](https://github.com/Eugeny/tabby)（未复制其源码），详见 **[桌面端手册](docs/desktop.md)**。
 
 ## 解决什么问题
 
@@ -21,6 +23,7 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 ## 主要能力
 
 - **会话共享**：串口和本地终端（真实 PTY）都作为会话由服务端持有；网页、CLI、MCP、curl 都是客户端。
+- **独立桌面端（v0.2.0，Windows x64 便携版）**：Electron 原生窗口直接显示控制台，主进程托管内嵌引擎；自动选择本机空闲端口、复用已有 broker 或拉起自带引擎，启动页/错误页/连接管理均为本机界面；支持切换远程 cli server、加密保存 token、局域网访问开关、窗口状态记忆与原生应用菜单。不影响原有 Web 控制台与后端接口。
 - **游标增量读**：每条输出带单调递增 `seq`，从上次的 `cursor` 续读不重不漏；内存环形缓冲淘汰数据时返回 `dropped`，历史仍保留在磁盘 journal。
 - **条件等待与条件写**：支持 `silence` / `pattern` / `bytes` / `idle` / `prompt`；`write` 可在一次调用里完成写入、等待和读取输出，并带输入冲突保护。
 - **尾部读取 `tailLines`**：`read_session` 与读接口可直接取最近 N 行（跨 chunk、可去 ANSI、带 ring 淘汰标注与续读 cursor），适合让 AI 快速看懂“现在屏幕上是什么”。
@@ -33,6 +36,20 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 - **串口与终端管理**：串口自动枚举、占用检测、波特率预设与自定义；会话可改名，可重开串口或重启终端以应用新参数。
 
 ## 快速开始
+
+### 方式 A：独立桌面端（推荐，无需浏览器或手输 IP）
+
+取 [Windows 便携版发布目录](release/desktop/v0.2.0/) 的 `cli-server-desktop-v0.2.0-win-x64.zip`，解压后双击 `cli-server-desktop.exe`。自带 Electron/Node 运行时与 Web 控制台，无需安装 Node、无需打开浏览器；首次启动会自动拉起内嵌引擎并登录为 operator。使用说明与原理见 **[桌面端手册](docs/desktop.md)**，源码在 [`desktop/`](desktop/)：
+
+```bash
+npm run desktop:build      # 编译 desktop/src
+npm run desktop:assemble   # 组装自包含 broker 暂存目录
+npm run desktop:start      # 开发态打开桌面窗口
+npm run desktop:test       # 桌面端纯函数测试
+npm run desktop:package    # 重新打 Windows 便携版
+```
+
+### 方式 B：运行 broker，用浏览器 / CLI / MCP 接入
 
 环境：Node.js 24+，Windows 10/11 或 Linux（`serialport` / `node-pty` 走 N-API，无需 C++ 编译工具链）。
 
@@ -147,6 +164,7 @@ Windows 也可以直接用项目根目录的 `run.cmd` 一键启动：自动挑�
 
 | 文档 | 内容 |
 | --- | --- |
+| [桌面端手册](docs/desktop.md) | **独立桌面控制台**：便携版使用、标题栏/应用菜单/连接管理、内嵌引擎与端口复用、远程 token 加密、启动兼容性、Tabby 参照来源、架构与验证记录 |
 | [安装与启动](docs/getting-started.md) | 环境要求、安装构建、启动与停止、Windows 一键脚本、静态 token 与智能体连接 |
 | [网页控制台](docs/web-console.md) | 登录、会话与终端、MCP 弹窗、**智能体接入面板**（连接/一次性 token/模板/审计）、系统设置 |
 | [命令行参考](docs/cli.md) | 全部 CLI 命令、参数、示例与本地 attach 快捷键 |
@@ -164,6 +182,22 @@ Windows 也可以直接用项目根目录的 `run.cmd` 一键启动：自动挑�
 - 初期过程稿（部分设计与当前实现不同）：[早期设计文档](docs/superpowers/specs/2026-12-11-ttyhub-terminal-broker-design.md)、[实施计划](docs/superpowers/plans/2026-12-11-ttyhub.md)。以现行文档和源码为准。
 - 本机专属路径、profile、串口名不写进仓库文档，记录在已被 gitignore 的 `.ttyhub-local.md`。
 
+## 来源、依赖与致谢
+
+需要写明，但要区分「直接依赖」「参考设计/交互」「基于或改编自某项目源码」三种关系，不能把借鉴写成 Fork，也不能把直接依赖说成自研。本项目的对应关系如下；除直接依赖的第三方包外，其余源码为本仓库自行实现。完整依赖及版本以 `package.json`、`package-lock.json` 与 `desktop/package.json` 为准，各第三方包许可证随包分发。
+
+| 模块 / 部分 | 项目或来源 | 关系 | 说明与许可 |
+| --- | --- | --- | --- |
+| 独立桌面外壳 `desktop/` | [Eugeny/tabby](https://github.com/Eugeny/tabby)，参照提交 `4f0654da4b95ed5b68a34abd09e15d268535c82d` | **架构与交互参照，独立实现，非代码复用、非 Fork** | 参照 Electron 主进程托管、标题栏拖拽区、主题令牌驱动外壳、先显示启动占位页等模式；没有引入 Angular、Tabby 插件体系或其 SSH/Telnet 实现，没有打包 Tabby 代码。Tabby 为 MIT 许可，原文保存在 [`desktop/licenses/Tabby-LICENSE.txt`](desktop/licenses/Tabby-LICENSE.txt)，逐文件参照清单见[桌面端手册](docs/desktop.md#参照-tabby-的来源与边界)。 |
+| 桌面端入口图标 | 本项目原创 | 自研素材 | 由 `desktop/scripts/make-icon.py` 生成，未使用 Tabby 的名称、Logo 或图标素材。 |
+| Web 终端渲染 `web/` | [xterm.js](https://github.com/xtermjs/xterm.js)（`@xterm/xterm`、`@xterm/addon-fit`） | **直接依赖** | 终端模拟与自适应渲染由 xterm.js 提供，本项目实现会话列表、多标签、主题、选区菜单、导出等控制台功能；许可证随依赖包提供。 |
+| PTY 与串口适配 `src/adapters/` | [node-pty](https://github.com/microsoft/node-pty)（微软）、[serialport](https://github.com/serialport/node-serialport) | **直接依赖** | 伪终端进程与串口设备访问由这两个库提供，本项目实现会话托管、游标缓冲、journal、共享与重连等；许可证随依赖包提供。 |
+| HTTP / WebSocket / MCP / CLI 基础设施 | [Fastify](https://github.com/fastify/fastify)、[ws](https://github.com/websockets/ws)、[@modelcontextprotocol/sdk](https://github.com/modelcontextprotocol/typescript-sdk)、commander、iconv-lite 等 | **直接依赖** | 协议与传输库为第三方项目；会话共享、鉴权、租约、审计、15 个 MCP 工具与接入模板等业务逻辑为本项目实现；许可证随依赖包提供。 |
+| 网页控制台视觉风格（已登录界面） | OpenAI Platform 公开页面；取证与规范见 [`docs/design/`](docs/design/) | **仅视觉风格参考** | 参照公开界面的中性配色、布局密度与圆角卡片语言，由本项目用原生 HTML/CSS/TypeScript 独立实现；未复用其源码或素材，与 OpenAI 无关联、未获其背书，不使用其商标作为本项目标识。 |
+| 便携版内置运行时 | Electron、Chromium、Node.js | **随包分发的第三方运行时** | Electron/Chromium 的 `LICENSE`、`LICENSES.chromium.html` 与内置 Node 的 [`Node.js-LICENSE.txt`](desktop/licenses/Node.js-LICENSE.txt) 随便携包提供。 |
+
+维护约定：若以后有模块**直接复制、改写或封装**了某个项目的源码，必须把关系改为「基于 / 改编自 <项目>」，保留原版权与许可证全文、注明修改内容，并在代码文件头标注来源；仅有思路或视觉风格参考时使用「参照 / 借鉴」，不要写成「基于」。对外发布前应随包复查全部第三方许可文件。
+
 ## 开发
 
 ```bash
@@ -172,7 +206,7 @@ npm run typecheck  # tsc --noEmit
 npm run build      # 打包 CLI（dist/）与 Web UI（public/）
 ```
 
-当前全量测试 53 个文件、408 项，覆盖既有功能以及身份/审计/事件/租约/尾部读取/模板/MCP 工具/stdio/HTTP MCP。详见 [开发指南](docs/development.md)。
+当前全量测试 54 个文件、423 项，覆盖既有功能以及身份/审计/事件/租约/尾部读取/模板/MCP 工具/stdio/HTTP MCP；另有桌面端 9 项纯函数测试。详见 [开发指南](docs/development.md) 与 [桌面端手册](docs/desktop.md)。
 
 ## 目录速览
 
@@ -184,6 +218,7 @@ src/
   cli/        attach、HTTP 客户端
   mcp/        tools（15 工具统一实现）、usage（get_usage 参数说明/主题）、server（stdio）、http（/mcp）、local-api、templates
 web/          xterm.js 前端源码（vite 构建到 public/），agents.ts 为智能体接入面板
+desktop/      独立桌面端（Electron 主进程/预加载/连接窗口/启动器/打包脚本与测试）
 test/         vitest 测试
 scripts/      run.ps1 一键脚本、冒烟脚本
 docs/         使用文档、设计契约与截图

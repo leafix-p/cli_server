@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import shared from "../dist/shared.js";
+
+const {
+  normalizeBrokerUrl,
+  normalizeProfileInput,
+  candidatePorts,
+  redactSecrets,
+  isSafeExternalUrl,
+  tailText,
+  ensureVisibleBounds,
+  TITLEBAR_HEIGHT,
+  DESKTOP_VERSION,
+} = shared;
+
+test("桌面端版本与标题栏高度常量保持约定", () => {
+  assert.equal(DESKTOP_VERSION, "0.2.0");
+  assert.equal(TITLEBAR_HEIGHT, 44);
+});
+
+test("服务地址：省略协议默认 http，并规范为 origin", () => {
+  assert.deepEqual(normalizeBrokerUrl("192.168.1.10:8848"), { ok: true, url: "http://192.168.1.10:8848" });
+  assert.deepEqual(normalizeBrokerUrl("  http://Example.COM:8848/  "), { ok: true, url: "http://example.com:8848" });
+  assert.deepEqual(normalizeBrokerUrl("https://broker.example"), { ok: true, url: "https://broker.example" });
+  assert.deepEqual(normalizeBrokerUrl("http://[::1]:8848"), { ok: true, url: "http://[::1]:8848" });
+  assert.deepEqual(normalizeBrokerUrl("localhost:9000"), { ok: true, url: "http://localhost:9000" });
+});
+
+test("服务地址：拒绝不支持的协议、凭据、路径、查询串和空白", () => {
+  for (const bad of ["", "   ", "ftp://host:21", "file:///etc/passwd", "http://user:pass@host:8848", "http://host:8848/sub", "http://host:8848/?x=1", "http://host:8848/#a", "http://host:8848/a b"]) {
+    const result = normalizeBrokerUrl(bad);
+    assert.equal(result.ok, false, `应拒绝：${bad}`);
+    assert.ok(result.error.length > 0);
+  }
+});
+
+test("远程资料：名称与 token 去空白，校验必填与长度", () => {
+  assert.deepEqual(normalizeProfileInput({ name: "  实验室主机  ", url: "10.0.0.8:8848", token: "  abc123  " }), {
+    ok: true,
+    value: { name: "实验室主机", url: "http://10.0.0.8:8848", token: "abc123" },
+  });
+  assert.equal(normalizeProfileInput({ name: "", url: "10.0.0.8", token: "x" }).ok, false);
+  assert.equal(normalizeProfileInput({ name: "主机", url: "10.0.0.8", token: "" }).ok, false);
+  assert.equal(normalizeProfileInput({ name: "主机", url: "10.0.0.8", token: "" }, { requireToken: false }).ok, true);
+  assert.equal(normalizeProfileInput({ name: "主机", url: "10.0.0.8", token: "a b" }).ok, false);
+  assert.equal(normalizeProfileInput({ name: "坏\n名字", url: "10.0.0.8", token: "x" }).ok, false);
+  assert.equal(normalizeProfileInput({ name: "名".repeat(40), url: "10.0.0.8", token: "x" }).ok, true);
+  assert.equal(normalizeProfileInput({ name: "名".repeat(41), url: "10.0.0.8", token: "x" }).ok, false);
+  assert.equal(normalizeProfileInput({ name: "主机", url: "http://x/path", token: "x" }).error, "只填写服务根地址，例如 http://192.168.1.10:8848，不要带路径");
+});
+
+test("候选端口：上次端口优先、配置端口其次、去重补全端口段", () => {
+  assert.deepEqual(candidatePorts([8851, 8848, 8851], 8848, 4), [8851, 8848, 8849, 8850]);
+  assert.deepEqual(candidatePorts([undefined, null, 70000, 0, "8860"], 8848, 2), [8860, 8848, 8849]);
+  assert.equal(candidatePorts([]).length, 20);
+  assert.equal(new Set(candidatePorts([])).size, 20);
+});
+
+test("日志脱敏：擦除已知 token、启动打印与 Bearer/--token 参数", () => {
+  const secret = "S3cr3tOperatorTokenValue123456";
+  const text = [
+    `cli server 已启动`,
+    `  operator token: ${secret}`,
+    `  agent    token: another-secret-value`,
+    `Authorization: Bearer abcdefghijklmnop`,
+    `mcp --token=zyxwvutsrq --url http://127.0.0.1:8848`,
+    `real text ${secret} remains hidden`,
+  ].join("\n");
+  const out = redactSecrets(text, [secret]);
+  assert.ok(!out.includes(secret));
+  assert.ok(!out.includes("another-secret-value"));
+  assert.ok(!out.includes("abcdefghijklmnop"));
+  assert.ok(!out.includes("zyxwvutsrq"));
+  assert.match(out, /operator token: \*\*\*/);
+  assert.match(out, /agent\s+token: \*\*\*/);
+  assert.match(out, /Bearer \*\*\*/);
+  assert.match(out, /--token[= ]\*\*\*/);
+  assert.match(out, /cli server 已启动/);
+});
+
+test("外部链接只放行 http/https/mailto", () => {
+  assert.equal(isSafeExternalUrl("https://github.com/leafix-p/cli_server"), true);
+  assert.equal(isSafeExternalUrl("http://127.0.0.1:8848/x"), true);
+  assert.equal(isSafeExternalUrl("mailto:someone@example.com"), true);
+  assert.equal(isSafeExternalUrl("file:///C:/Windows/System32/calc.exe"), false);
+  assert.equal(isSafeExternalUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeExternalUrl("cmd.exe /c whoami"), false);
+  assert.equal(isSafeExternalUrl("not a url"), false);
+});
+
+test("日志尾部裁剪保留最后几行并限制长度", () => {
+  const lines = Array.from({ length: 50 }, (_, i) => `line-${i}`).join("\n");
+  const tail = tailText(lines, 5);
+  assert.equal(tail, ["line-45", "line-46", "line-47", "line-48", "line-49"].join("\n"));
+  assert.equal(tailText("x".repeat(50), 10, 12), "x".repeat(12));
+  assert.equal(tailText("a\r\nb\n\n", 10), "a\nb");
+});
+
+test("窗口位置恢复：首次居中、离屏回退、多屏负坐标保留、最小尺寸约束", () => {
+  const primary = { x: 0, y: 0, width: 1920, height: 1040 };
+  const secondary = { x: -1920, y: 0, width: 1920, height: 1040 };
+  const defaults = { width: 1440, height: 900 };
+  const min = { width: 1024, height: 680 };
+  assert.deepEqual(ensureVisibleBounds(undefined, [primary], defaults, min), { width: 1440, height: 900, x: 240, y: 70 });
+  assert.deepEqual(ensureVisibleBounds({ x: 9000, y: 9000, width: 1200, height: 800 }, [primary], defaults, min), { width: 1200, height: 800, x: 360, y: 120 });
+  assert.deepEqual(ensureVisibleBounds({ x: -1800, y: 50, width: 1300, height: 850 }, [primary, secondary], defaults, min), { x: -1800, y: 50, width: 1300, height: 850 });
+  assert.deepEqual(ensureVisibleBounds({ x: 10, y: 10, width: 100, height: 100 }, [primary], defaults, min), { x: 10, y: 10, width: 1024, height: 680 });
+  // 仅剩不到 160px 宽或 80px 高可见时视为离屏
+  assert.deepEqual(ensureVisibleBounds({ x: 1770, y: 20, width: 1200, height: 800 }, [primary], defaults, min), { width: 1200, height: 800, x: 360, y: 120 });
+  assert.deepEqual(ensureVisibleBounds({ x: 100, y: 1000, width: 1200, height: 800 }, [primary], defaults, min), { width: 1200, height: 800, x: 360, y: 120 });
+});

@@ -1,0 +1,22 @@
+{
+  "name": "cli-server-desktop",
+  "productName": "cli server",
+  "version": "0.2.0",
+  "private": true,
+  "description": "cli server 独立桌面端：内嵌会话引擎，无需浏览器即可使用串口与终端会话",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/start.mjs",
+    "package": "node scripts/package.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@types/node": "^24.0.0",
+    "electron": "^44.12.2",
+    "typescript": "^5.8.0"
+  }
+}

@@ -6,6 +6,7 @@
 
 | 文档 | 讲什么 | 适合谁 |
 | --- | --- | --- |
+| [桌面端手册](desktop.md) | **独立桌面控制台 v0.2.0**：Windows 便携版免浏览器/免 IP 启动、标题栏与应用菜单、本地引擎托管与端口复用、远程连接与加密 token、局域网开关、错误页恢复、Tabby 参照来源与边界、架构、验证记录与排障 | 想直接用桌面界面或维护桌面端的人 |
 | [安装与启动](getting-started.md) | 环境、安装构建、前台/后台启动与停止、Windows `run.cmd` 一键脚本、静态三角色 token 与智能体连接 | 第一次部署的人 |
 | [网页控制台](web-console.md) | 登录与记住 token、主题、添加/设置会话、目录选择器、多标签终端、选区菜单、日志导出与实时保存、单会话 MCP 弹窗、**智能体接入面板**（连接管理/一次性 token/多客户端模板/审计）、系统设置 | 在浏览器里用的人 |
 | [命令行参考](cli.md) | `serve` / `create` / `open` / `read` / `send` / `attach` 等全部命令、参数、示例与快捷键 | 用终端的人 |
@@ -19,7 +20,7 @@
 
 ## 常见路线
 
-- **第一次用**：[安装与启动](getting-started.md) → [网页控制台](web-console.md)。
+- **第一次用**：想开箱即用先看 [桌面端手册](desktop.md)（双击便携版，无需浏览器）；要部署服务或多人远程接入，看 [安装与启动](getting-started.md) → [网页控制台](web-console.md)。
 - **第一次把 AI 接到串口/终端**：先读 [MCP 详细用法手册](mcp-manual.md)（也可从 [根 README 的 MCP 基础用法](../README.md#mcp-基础用法) 入手），查参数与错误码时看 [AI 与 MCP 接入](mcp.md)。接入后智能体在 `initialize` 就会收到简版参数使用说明，也可随时调用 `get_usage` 主动查用法。单个会话快速接入可点当前会话右上角「MCP」配置该连接的权限并复制本地/局域网配置；**多个智能体**推荐在网页侧栏「智能体接入」为每个智能体新建独立连接，再复制 stdio 或 Streamable HTTP 模板。
 - **写自动化脚本 / 自己的客户端**：[HTTP 与 WebSocket API](http-api.md)，或 [命令行参考](cli.md)。
 - **改配置、查限制**：[配置、数据与限制](configuration.md)。
@@ -42,6 +43,9 @@
 
 | 图片 | 内容 |
 | --- | --- |
+| `images/desktop-main.png` | **桌面端主界面**：原生标题栏（连接胶囊/菜单/主题/系统窗口按钮）与桌面窗口里的本地终端实时输出 |
+| `images/desktop-splash.png` | 桌面端启动占位页（引擎就绪前的品牌与进度界面） |
+| `images/desktop-connections.png` | 桌面端「连接」窗口：本地引擎状态、局域网访问开关、远程服务列表与加密说明 |
 | `images/main.png` | 主界面：左侧会话列表，右侧本地终端实时输出（图中为三个本地 PowerShell 会话） |
 | `images/main-light.png` | 亮色主题主界面（1440×900，三个本地 PowerShell 会话的真实输出） |
 | `images/add-session.png` | 「添加会话」弹窗（图中为本地终端） |

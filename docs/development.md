@@ -21,8 +21,13 @@ npm install
 | `npm run build:web` | `vite build`：构建 `web/` 到 `public/` |
 | `npm run build` | 先 `build:cli` 再 `build:web` |
 | `npm run serve` | `node dist/index.js serve`（默认 `0.0.0.0:8848`，需已构建并在项目根运行） |
+| `npm run desktop:build` | 编译 `desktop/src` 到 `desktop/dist`（TypeScript 编译器 API 进程内输出 CommonJS） |
+| `npm run desktop:assemble` | 组装 `desktop/build/broker`：引擎 dist、Web 产物、生产依赖与自带 Node 运行时 |
+| `npm run desktop:start` | 开发态打开 Electron 桌面窗口（会自动清除 `ELECTRON_RUN_AS_NODE`） |
+| `npm run desktop:test` | `node --test "desktop/test/*.test.mjs"`：桌面端纯函数测试，当前 9 项 |
+| `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器，需先备齐 broker 暂存目录 |
 
-当前基线：53 个测试文件、408 项测试全部通过。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
+当前基线：54 个测试文件、423 项测试全部通过；桌面端另有 9 项纯函数测试（真机验收、架构与打包说明见 [桌面端手册](desktop.md)）。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
 
 ## 构建产物与注意事项
 
@@ -35,6 +40,7 @@ npm install
 - `build:cli` 的 `--clean` 会清空 `dist/`；`build:web` 会清空 `public/`，再重新生成。
 - 仓库文本统一 LF；`.gitattributes` 规定 `*.cmd` 与 `*.ps1` 检出为 CRLF，编辑脚本时保留其换行风格。
 - 改前端后需要重新 `npm run build:web`（或整个 `npm run build`）并在浏览器刷新验证；仓库没有热更新开发服务器脚本。
+- 桌面端源码在 `desktop/`，有自己的 `package.json`/`package-lock.json` 与 `node_modules`（Electron 等 devDependencies 不进入根依赖）。改 `desktop/static` 或 `desktop/src` 后执行 `npm run desktop:build`；改 `web/` 或后端后需重新构建 Web 产物并重新 `npm run desktop:assemble`，否则暂存/发布的 broker 仍是旧界面或旧后端。桌面端开发态优先使用 `desktop/build/broker`。
 
 ## 目录结构
 
@@ -125,6 +131,39 @@ docs/
 - `scripts/mcp-probe.mjs`：以子进程启动 `node dist/index.js mcp`（当前目录），通过 stdio 发送 `initialize`、`notifications/initialized`、`tools/list`、`list_sessions`、`list_ports`，约 3 秒后打印四行摘要（`initialize:` 服务名与协议版本、`tools:` 工具名列表（现在应有 15 个，含 `get_usage`）、`list_sessions:` 与 `list_ports:` 响应文本的前 200/300 个字符）并退出。它只做协议探测，不断言通过/失败，退出码通常为 0；broker 未运行或 MCP 配置不对时摘要里会体现错误信息。注意它会用默认配置启动 stdio，若不想触碰 `~/.ttyhub`，请通过 `--url/--token` 显式指定或改用隔离环境。
 
 自动化测试中 `test/mcp-http.test.ts`、`test/mcp-stdio.test.ts` 已用官方 `@modelcontextprotocol/sdk` 客户端覆盖完整协议路径；更完整的隔离临时 broker 端到端验证由 QA 另行执行（临时 `configFile`/`agentsFile`/`auditFile`，不碰 `~/.ttyhub` 与 8848 活实例）。`npm run build` 会生成被 `.gitignore` 忽略的 `dist/` 与 `public/`；交付前需实际运行构建验证前端产物与后端打包。
+
+## 提交信息规范
+
+本仓库的提交信息参照 GitHub 上通行的 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 格式，自 2026-12-16 起的新提交不再使用 `(N)[type][scope]` 前缀；历史提交不重写。
+
+```text
+<type>(<scope>): <摘要>
+
+<可选的正文：说明为什么改、改了什么行为、有什么影响>
+
+<可选的页脚：BREAKING CHANGE: ... / Refs: ...>
+```
+
+- **类型 `type` 用小写英文**：`feat`（新功能）、`fix`（修复缺陷）、`docs`（文档/注释）、`style`（不改逻辑的格式调整）、`refactor`（重构）、`perf`（性能）、`test`（测试）、`build`（构建/依赖/打包）、`ci`（持续集成）、`chore`（杂项/发布维护）、`revert`（回滚）。一次提交只做一类主要变更，不混入无关的格式化、依赖升级或重命名。
+- **范围 `scope` 用小写英文，可选**：取受影响的主要模块，例如 `desktop`、`web`、`server`、`mcp`、`serialport`、`cli`、`docs`、`release`；跨模块或全仓库改动可省略 `(scope)`。
+- **摘要紧跟冒号和空格**：用中文动宾短语说明“做了什么”，如“新增独立桌面端”“修复远程连接失败后列表未刷新”；不以句号结尾，不写“更新代码”“修复 bug”“提交”等无信息量的词。标题建议不超过 72 个字符。
+- **标题与正文之间空一行**：正文可选，用 `- ` 列出关键改动、设计取舍、行为变化、兼容性或风险；重大变更在类型/范围后加 `!`（如 `feat(api)!: ...`），并在正文或页脚写 `BREAKING CHANGE: 说明`。关联 Issue 使用 GitHub 关键字（如 `Closes #123`），仅在确有对应 Issue 时填写。
+- **示例**：
+
+```text
+feat(desktop): 新增独立桌面端与内嵌引擎托管
+
+- 主进程自动拉起或复用 cli server，并自动登录控制台
+- 新增连接管理、远程 token 加密存储与可重试错误页
+
+Refs: #123
+```
+
+```text
+fix(web): 修复切换失败后连接列表未刷新
+
+切换失败时重新读取连接状态，使“当前使用”标记与重试按钮保持一致。
+```
 
 ## 文档维护约定
 
