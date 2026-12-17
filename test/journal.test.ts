@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Journal, SessionMetaStore } from "../src/core/journal";
@@ -77,6 +77,44 @@ describe("Journal", () => {
     expect(existsSync(j.path)).toBe(true);
     const lines = readFileSync(j.path, "utf8").trim().split("\n");
     expect(lines.length).toBe(2);
+  });
+
+  it("后台 flush 失败只记录错误，不产生未处理异常", async () => {
+    const j = new Journal(dir, "s-fail");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 把数据目录替换成同名文件，让后续 appendFile 失败
+      rmSync(dir, { recursive: true, force: true });
+      writeFileSync(dir, "not a directory", "utf8");
+      j.append(chunk(1));
+      const deadline = Date.now() + 1500;
+      while (!spy.mock.calls.some((call) => String(call[0]).includes("flush failed")) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(spy.mock.calls.some((call) => String(call[0]).includes("flush failed"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("flush 失败时保留缓冲，后续 flush 重试可完整落盘", async () => {
+    const j = new Journal(dir, "s-retry");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const journalDir = path.dirname(j.path);
+      rmSync(dir, { recursive: true, force: true });
+      writeFileSync(dir, "not a directory", "utf8");
+      j.append(chunk(5, "retry-line\n"));
+      await expect(j.flush()).rejects.toThrow();
+      // 恢复可写目录后再次 flush，之前失败批次应完整写入
+      rmSync(dir, { force: true });
+      mkdirSync(journalDir, { recursive: true });
+      await j.flush();
+      expect(existsSync(j.path)).toBe(true);
+      expect(readFileSync(j.path, "utf8")).toContain(Buffer.from("retry-line\n").toString("base64"));
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

@@ -82,7 +82,7 @@ if (process.platform === "win32") {
   }
 }
 
-// 第三方许可：Node 运行时、Tabby 参考声明等随包保留
+// 第三方许可：Node 运行时许可等随包保留
 mkdirSync(path.join(stage, "licenses"), { recursive: true });
 for (const lic of ["Node.js-LICENSE.txt"]) {
   const candidates = [

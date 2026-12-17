@@ -97,8 +97,7 @@ function canListen(port: number): Promise<boolean> {
 /**
  * 内嵌 cli_server 引擎的生命周期管理。
  *
- * 与 Tabby 把终端后端放在 Electron 主进程同一侧的做法一致：渲染层只负责显示，
- * 引擎由主进程拉起、探测、记录日志并在桌面端退出时关闭。引擎本身是独立的 cli_server
+ * 渲染层只负责显示，引擎由主进程拉起、探测、记录日志并在桌面端退出时关闭。引擎本身是独立的 cli_server
  * broker 进程，因此 CLI、MCP、其他浏览器页面仍然能像连接普通 serve 一样接入它。
  */
 export class EmbeddedEngine extends EventEmitter {
@@ -106,18 +105,21 @@ export class EmbeddedEngine extends EventEmitter {
   private endpoint: EngineEndpoint | null = null;
   private stopping = false;
   private starting: Promise<EngineEndpoint> | null = null;
+  private startToken = 0;
   private recentLog: string[] = [];
   private secrets: string[] = [];
   private exited: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   private readonly rootDir: string;
   private readonly configPath: string;
+  private readonly workDir: string | undefined;
   private readonly logPath: string;
   private readonly logFile: string;
 
-  constructor(options: { rootDir?: string; configPath?: string; logDir: string }) {
+  constructor(options: { rootDir?: string; configPath?: string; logDir: string; workDir?: string }) {
     super();
     this.rootDir = options.rootDir ?? EmbeddedEngine.resolveRootDir();
     this.configPath = options.configPath ?? defaultConfigPath();
+    this.workDir = options.workDir;
     this.logPath = path.join(options.logDir, "engine.log");
     this.logFile = this.logPath;
     mkdirSync(options.logDir, { recursive: true });
@@ -189,36 +191,48 @@ export class EmbeddedEngine extends EventEmitter {
   async start(options: EngineStartOptions): Promise<EngineEndpoint> {
     if (this.endpoint) return this.endpoint;
     if (this.starting) return this.starting;
-    this.starting = this.doStart(options).finally(() => {
-      this.starting = null;
+    this.stopping = false;
+    const token = ++this.startToken;
+    const run = this.doStart(options, token).finally(() => {
+      if (this.starting === run) this.starting = null;
     });
-    return this.starting;
+    this.starting = run;
+    return run;
   }
 
-  private async doStart(options: EngineStartOptions): Promise<EngineEndpoint> {
-    this.stopping = false;
+  private assertStartActive(token: number): void {
+    if (this.stopping || token !== this.startToken) throw new EngineError("本地引擎启动已取消");
+  }
+
+  private async doStart(options: EngineStartOptions, token: number): Promise<EngineEndpoint> {
     this.exited = null;
     this.recentLog = [];
     const cfgBefore = readBrokerConfig(this.configPath);
-    const token = operatorTokenFrom(cfgBefore);
-    if (token) this.secrets = [token];
+    const secretToken = operatorTokenFrom(cfgBefore);
+    if (secretToken) this.secrets = [secretToken];
 
     const ports = candidatePorts([options.preferredPort, cfgBefore?.port ?? DEFAULT_ENGINE_PORT], DEFAULT_ENGINE_PORT, ENGINE_PORT_SPAN);
     const bind = options.allowLan ? "0.0.0.0" : "127.0.0.1";
 
     for (const port of ports) {
+      this.assertStartActive(token);
       const health = await fetchHealth(port, 900);
+      this.assertStartActive(token);
       if (health === "ttyhub") {
         // 本机已有同款 broker（例如用户先跑了 serve）：token 对得上就直接复用，不重复拉起。
-        if (await verifyToken(port, token)) {
+        const tokenOk = await verifyToken(port, secretToken);
+        this.assertStartActive(token);
+        if (tokenOk) {
           this.endpoint = { url: `http://127.0.0.1:${port}`, port, mode: "reused", pid: null, bind: "（由已有实例决定）", logPath: this.logPath };
           this.appendLog("sys", `复用本机已在运行的 cli_server：127.0.0.1:${port}`);
           return this.endpoint;
         }
         continue;
       }
-      if (!(await canListen(port))) continue;
-      return this.spawnOn(port, bind);
+      const canBind = await canListen(port);
+      this.assertStartActive(token);
+      if (!canBind) continue;
+      return this.spawnOn(port, bind, token);
     }
     throw new EngineError(
       "本机没有可用的端口来启动内嵌引擎",
@@ -226,11 +240,21 @@ export class EmbeddedEngine extends EventEmitter {
     );
   }
 
-  private async spawnOn(port: number, bind: string): Promise<EngineEndpoint> {
+  private async spawnOn(port: number, bind: string, startToken: number): Promise<EngineEndpoint> {
+    this.assertStartActive(startToken);
     const { node, entry } = this.resolveRuntime();
     this.appendLog("sys", `启动内嵌引擎：${bind}:${port}`);
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
+    if (this.workDir) {
+      // 桌面端托管时把默认终端工作目录放到应用可写数据区，而不是安装目录下的 resources/broker/tmp_cli。
+      try {
+        mkdirSync(this.workDir, { recursive: true });
+        env.TTYHUB_WORKDIR = this.workDir;
+      } catch (err) {
+        throw new EngineError(`无法创建终端默认工作目录：${this.workDir}（${(err as Error).message}）`, this.getRecentLog());
+      }
+    }
     let child: ChildProcess;
     try {
       child = spawn(node, [entry, "serve", "-c", this.configPath, "--port", String(port), "--bind", bind], {
@@ -265,6 +289,7 @@ export class EmbeddedEngine extends EventEmitter {
     const deadline = Date.now() + START_TIMEOUT_MS;
     let healthy = false;
     while (Date.now() < deadline) {
+      this.assertStartActive(startToken);
       if (this.exited) break;
       if ((await fetchHealth(port, 700)) === "ttyhub") {
         healthy = true;
@@ -272,6 +297,7 @@ export class EmbeddedEngine extends EventEmitter {
       }
       await sleep(140);
     }
+    this.assertStartActive(startToken);
     if (!healthy) {
       const exitInfo = this.exited as { code: number | null; signal: NodeJS.Signals | null } | null;
       await this.stop();
@@ -288,6 +314,7 @@ export class EmbeddedEngine extends EventEmitter {
       await this.stop();
       throw new EngineError("本地引擎已启动，但无法用 operator token 登录", this.getRecentLog(20));
     }
+    this.assertStartActive(startToken);
 
     this.exited = null;
     this.endpoint = { url: `http://127.0.0.1:${port}`, port, mode: "spawned", pid: child.pid ?? null, bind, logPath: this.logFile };
@@ -300,6 +327,7 @@ export class EmbeddedEngine extends EventEmitter {
   /** 关闭自己拉起的引擎；复用的已有实例不动。quit 时调用，可重复调用。 */
   async stop(): Promise<void> {
     this.stopping = true;
+    this.startToken += 1;
     this.endpoint = null;
     const child = this.child;
     this.child = null;

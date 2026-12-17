@@ -295,7 +295,7 @@ header {
   white-space: nowrap;
 }
 
-header .github-link,
+header .about-link,
 #themeToggle.icon-btn {
   flex: none;
   width: var(--icon-btn-size);
@@ -315,23 +315,22 @@ header .github-link,
   transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 
-header .github-link:hover,
+header .about-link:hover,
 #themeToggle.icon-btn:hover {
   background-color: var(--color-surface-hover);
   color: var(--color-text);
 }
 
-header .github-link:active,
+header .about-link:active,
 #themeToggle.icon-btn:active {
   background-color: var(--color-surface-active);
   transform: none;
 }
 
-header .github-link svg {
+header .about-link svg {
   display: block;
   width: 18px;
   height: 18px;
-  fill: currentColor;
 }
 
 #themeToggle.icon-btn svg {
@@ -917,6 +916,37 @@ select option {
   text-align: center;
 }
 
+/* 桌面端自动会话失败时的无登录表单回退页；普通浏览器不会显示 */
+.desktop-auth-error {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: start center;
+  overflow: auto;
+  padding: 56px 16px 48px;
+  background-color: var(--color-bg);
+}
+.desktop-auth-error .login-sub {
+  margin: 12px 0 26px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.desktop-auth-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.desktop-auth-actions button.ghost {
+  width: 100%;
+  height: var(--control-h-lg);
+  font: 500 15px/16px var(--font-ui);
+}
+.desktop-auth-actions button:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
 /* ---------------------------------------------------------------- 主界面 */
 
 #appBox {
@@ -1357,6 +1387,147 @@ dialog.sheet.cwd-sheet {
 .sheet-note code {
   font: 500 12px/20px var(--font-mono);
   color: var(--color-text);
+}
+
+/* ---------------------------------------------------------------- 关于弹窗 */
+
+dialog.sheet.about-sheet {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.about-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.about-mark {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background-color: var(--color-primary-bg);
+  color: var(--color-primary-text);
+  font: 600 16px/1 var(--font-mono);
+  letter-spacing: 0;
+}
+
+.about-heading {
+  min-width: 0;
+}
+
+.about-heading h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 20px/26px var(--font-ui);
+  letter-spacing: -0.01em;
+}
+
+.about-heading .sheet-sub {
+  margin-top: 4px;
+}
+
+.about-facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+}
+
+.about-fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+}
+
+.about-fact + .about-fact {
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.about-fact dt {
+  color: var(--color-text-secondary);
+  font: 400 13px/20px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.about-fact dd {
+  margin: 0;
+  color: var(--color-text);
+  font: 500 13px/20px var(--font-ui);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-repo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+}
+
+.about-repo-text {
+  min-width: 0;
+}
+
+.about-repo-text h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 14px/20px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.about-repo-text p {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font: 400 12px/18px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.about-repo-link {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-raised);
+  color: var(--color-text);
+  font: 500 13px/1 var(--font-ui);
+  letter-spacing: 0;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease), color var(--duration) var(--ease);
+}
+
+.about-repo-link:hover {
+  background-color: var(--color-surface-hover);
+  border-color: var(--color-border-focus);
+  color: var(--color-text-strong);
+}
+
+.about-repo-link:active {
+  background-color: var(--color-surface-active);
+}
+
+.about-repo-link svg {
+  flex: none;
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .sheet-form #serialFields,
@@ -1866,7 +2037,7 @@ dialog.sheet.cwd-sheet {
     gap: 8px;
   }
 
-  header .github-link,
+  header .about-link,
   #themeToggle.icon-btn {
     width: var(--icon-btn-size-mobile);
     height: var(--icon-btn-size-mobile);
@@ -1897,7 +2068,7 @@ dialog.sheet.cwd-sheet {
     gap: 8px;
   }
 
-  header .github-link,
+  header .about-link,
   #themeToggle.icon-btn {
     width: var(--icon-btn-size-mobile);
     height: var(--icon-btn-size-mobile);
@@ -1912,7 +2083,7 @@ dialog.sheet.cwd-sheet {
     gap: 8px;
   }
 
-  /* 窄屏单行页头：GitHub、外观与退出归为右侧工具组，不再紧贴品牌标 */
+  /* 窄屏单行页头：关于、外观与退出归为右侧工具组，不再紧贴品牌标 */
   header .brand {
     order: 1;
   }
@@ -1925,7 +2096,7 @@ dialog.sheet.cwd-sheet {
     order: 3;
   }
 
-  header .github-link {
+  header .about-link {
     order: 4;
   }
 
@@ -1945,7 +2116,7 @@ dialog.sheet.cwd-sheet {
     height: auto;
     grid-template-columns: auto 1fr auto auto auto;
     grid-template-areas:
-      "brand . github theme logout"
+      "brand . about theme logout"
       "status status status status status";
     align-items: center;
     column-gap: 6px;
@@ -1957,8 +2128,8 @@ dialog.sheet.cwd-sheet {
     grid-area: brand;
   }
 
-  header .github-link {
-    grid-area: github;
+  header .about-link {
+    grid-area: about;
     width: var(--icon-btn-size-mobile);
     height: var(--icon-btn-size-mobile);
   }
@@ -2600,7 +2771,7 @@ button.ui-select-trigger:hover .ui-select-chevrons {
     letter-spacing: -0.01em;
   }
 
-  body.authed > header .github-link,
+  body.authed > header .about-link,
   body.authed > header #themeToggle.icon-btn {
     position: absolute;
     top: 10px;
@@ -2610,7 +2781,7 @@ button.ui-select-trigger:hover .ui-select-chevrons {
     color: var(--auth-nav-icon);
   }
 
-  body.authed > header .github-link {
+  body.authed > header .about-link {
     right: 42px;
   }
 
@@ -2618,7 +2789,7 @@ button.ui-select-trigger:hover .ui-select-chevrons {
     right: 8px;
   }
 
-  body.authed > header .github-link svg {
+  body.authed > header .about-link svg {
     width: 17px;
     height: 17px;
   }
@@ -2628,13 +2799,13 @@ button.ui-select-trigger:hover .ui-select-chevrons {
     height: 18px;
   }
 
-  body.authed > header .github-link:hover,
+  body.authed > header .about-link:hover,
   body.authed > header #themeToggle.icon-btn:hover {
     background-color: var(--auth-nav-hover);
     color: var(--auth-nav-active-fg);
   }
 
-  body.authed > header .github-link:active,
+  body.authed > header .about-link:active,
   body.authed > header #themeToggle.icon-btn:active {
     background-color: var(--auth-nav-active);
   }
@@ -2681,7 +2852,7 @@ button.ui-select-trigger:hover .ui-select-chevrons {
   }
 
   body.authed > header #status.status-chip::after {
-    content: "本地工作区";
+    content: "系统设置";
     position: absolute;
     left: 50px;
     bottom: 10px;
@@ -3640,12 +3811,12 @@ dialog.sheet.settings-sheet {
 
 /* 桌面导航栏：顶栏图标与品牌标同轴，右侧工具、会话动作与行尾对齐到同一竖线 */
 @media (min-width: 721px) {
-  body.authed > header .github-link,
+  body.authed > header .about-link,
   body.authed > header #themeToggle.icon-btn {
     top: 11px;
   }
 
-  body.authed > header .github-link {
+  body.authed > header .about-link {
     right: 40px;
   }
 
@@ -5108,12 +5279,6 @@ body.authed button.ghost.agents-danger:disabled {
 
 /* ==========================================================================
    桌面端外壳（仅在 window.cliServerDesktop 存在时由 main.ts 加上 html.desktop-shell）
-   参照 Tabby（Eugeny/tabby，MIT）的三处做法：
-   1. tabby-core/src/components/titleBar.component.scss —— 自定义标题栏作为拖拽区，
-      交互控件单独排除 -webkit-app-region，窗口右侧留给系统窗口按钮；
-   2. tabby-core/src/services/themes.service.ts —— 外壳颜色跟随应用主题令牌；
-   3. app/index.pug + app/src/entry.ts —— 先显示启动占位界面，就绪后再交给应用渲染。
-   这里只借用交互模式与令牌思路，不复制 Tabby 的 Angular 组件。
    ========================================================================== */
 .desktop-only {
   display: none !important;
@@ -5287,7 +5452,7 @@ html.desktop-shell #desktopTheme svg {
   stroke-linejoin: round;
 }
 
-html.desktop-shell .desktop-title-github svg {
+html.desktop-shell .desktop-title-about svg {
   width: 17px;
   height: 17px;
 }
@@ -5297,19 +5462,26 @@ html.desktop-shell body {
   padding-top: var(--desktop-titlebar-h);
 }
 
-/* 登录页由桌面标题栏提供品牌、主题与 GitHub 入口，隐藏网页自己的页头避免重复 */
+/* 登录页由桌面标题栏提供品牌、主题与关于入口，隐藏网页自己的页头避免重复 */
 html.desktop-shell body:not(.authed) > header {
   display: none !important;
 }
 
 /* 已登录：原侧栏顶部三个入口已搬到桌面标题栏；保留侧栏背景、边框与底部身份区 */
 html.desktop-shell body.authed > header .brand,
-html.desktop-shell body.authed > header .github-link,
+html.desktop-shell body.authed > header .about-link,
 html.desktop-shell body.authed > header #themeToggle {
   display: none !important;
 }
 
-/* 桌面端自动登录，退出由关闭窗口/应用菜单负责；单机桌面端不提供“退出登录” */
-html.desktop-shell #logout {
+/*
+ * 桌面端由主进程托管连接并以内存会话自动登录：界面不提供手动登录、token 输入、记住 token 或退出登录。
+ * 左下角的 Web 系统设置入口也整体隐藏；所有设置统一放在原生「设置」窗口（菜单或 Ctrl+, 打开）。
+ * 此规则在解析正文时即可生效（head 内联脚本先标记外壳），避免控制台加载时闪现登录页。
+ * 浏览器与窄屏 Web 控制台不带 desktop-shell，仍保留原有登录、角色提示与退出功能。
+ */
+html.desktop-shell #loginBox,
+html.desktop-shell #logout,
+html.desktop-shell #status {
   display: none !important;
 }

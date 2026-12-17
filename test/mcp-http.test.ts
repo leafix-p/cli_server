@@ -11,7 +11,7 @@ import { SessionRegistry } from "../src/core/registry";
 import type { SessionService } from "../src/server/service";
 import { MCP_INSTRUCTIONS, TOOLS } from "../src/mcp/tools";
 import { TEMPLATE_TOKEN_PLACEHOLDER } from "../src/mcp/templates";
-import { parse as parseYaml } from "yaml";
+import { parseDshYaml } from "./helpers/dsh-yaml";
 
 const OP = "static-operator-token-for-http-tests";
 const AG = "static-agent-token-for-http-tests";
@@ -1101,7 +1101,7 @@ describe("模板 REST 接口 /api/v1/mcp/templates", () => {
     const defaults = await broker.api("POST", "/mcp/templates", VW, { target: "dsh" });
     expect(defaults.status).toBe(200);
     const dsh = (await defaults.json()).templates[0];
-    const parsed = parseYaml(dsh.content);
+    const parsed = parseDshYaml(dsh.content);
     const cfg = parsed[0].insert[0].config;
     expect(cfg.command).toBe(process.execPath);
     expect(cfg.args[0]).toBe(process.argv[1] ?? "dist/index.js");

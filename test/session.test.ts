@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { Session } from "../src/core/session";
 import { SessionRegistry } from "../src/core/registry";
 
@@ -44,6 +44,24 @@ describe("Session", () => {
     off();
     s.appendOut(new Uint8Array([2]), "device");
     expect(seen).toEqual([1]);
+  });
+
+  it("订阅者抛错不会打断数据写入和其他订阅者", () => {
+    const s = mk();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const seen: number[] = [];
+      s.subscribe(() => {
+        throw new Error("boom");
+      });
+      const off = s.subscribe((c) => seen.push(c.seq));
+      expect(() => s.appendOut(new Uint8Array([1]), "device")).not.toThrow();
+      expect(seen).toEqual([1]);
+      expect(s.read0(0, 1024).chunks.length).toBe(1);
+      off();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

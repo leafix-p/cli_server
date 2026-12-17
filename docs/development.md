@@ -24,10 +24,11 @@ npm install
 | `npm run desktop:build` | 编译 `desktop/src` 到 `desktop/dist`（TypeScript 编译器 API 进程内输出 CommonJS） |
 | `npm run desktop:assemble` | 组装 `desktop/build/broker`：引擎 dist、Web 产物、生产依赖与自带 Node 运行时 |
 | `npm run desktop:start` | 开发态打开 Electron 桌面窗口（会自动清除 `ELECTRON_RUN_AS_NODE`） |
-| `npm run desktop:test` | `node --test "desktop/test/*.test.mjs"`：桌面端纯函数测试，当前 9 项 |
+| `npm run desktop:test` | 先运行 `desktop/scripts/build.mjs` 重新编译 `desktop/dist`，再执行 `node --test "desktop/test/*.test.mjs"`（桌面端纯函数测试，当前 12 项） |
 | `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器，需先备齐 broker 暂存目录 |
+| `npm run desktop:installer` | 基于 `desktop:package` 的产物用 electron-builder/NSIS 生成 Windows x64 安装版；首次需下载 NSIS 工具（缓存在 `desktop/build/eb-cache`） |
 
-当前基线：54 个测试文件、423 项测试全部通过；桌面端另有 9 项纯函数测试（真机验收、架构与打包说明见 [桌面端手册](desktop.md)）。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
+当前基线：56 个测试文件、451 项测试全部通过；桌面端另有 12 项纯函数测试（真机验收、架构与打包说明见 [桌面端手册](desktop.md)）。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
 
 ## 构建产物与注意事项
 
@@ -117,10 +118,10 @@ docs/
 
 ## 扩展系统设置
 
-系统设置弹窗是 schema 驱动的：`src/server/settings.ts` 中的 `DEFINITIONS` 是唯一登记处，`web/settings.ts` 按服务端返回的 `groups[].items` 自动渲染。
+系统设置是 schema 驱动的：`src/server/settings.ts` 中的 `DEFINITIONS` 是唯一登记处，Web 的 `web/settings.ts` 与桌面原生「设置」窗口的 `desktop/static/settings.js` 都按服务端返回的 `groups[].items` 动态渲染（桌面把 `workspace.defaultDir` 放在专用目录卡片，其余字段用桌面主题控件）。
 
 1. **新增配置项**（常见类型）：在 `DEFINITIONS` 增加一条定义，给它 `key`、`group`、`label`、`description`、`kind`（`select` / `number` / `text` / `toggle`）、`get` / `set`、`validate`，按需提供 `options`、`min` / `max` / `step`、`unit`、`placeholder`。`get` / `set` 直接读写运行时 `AppConfig`，因此修改后会立即影响使用该配置的路由/服务；配置会随 `saveConfig` 写入 `config.json`。同时补测试到 `test/api-settings.test.ts`。
-2. **新增控件类型**：在 `web/settings.ts` 实现一个返回 `{ element, control, setDisabled }` 的渲染器，并注册到 `SETTING_FIELD_RENDERERS`；新增项样式放在 `web/style.css` 的「系统设置弹窗」段落。
+2. **新增控件类型**：在 `web/settings.ts` 实现一个返回 `{ element, control, setDisabled }` 的渲染器，并注册到 `SETTING_FIELD_RENDERERS`；新增项样式放在 `web/style.css` 的「系统设置弹窗」段落；桌面端同时确认 `desktop/static/settings.css` 对 `select` / `number` / `toggle` / `text` 控件与 `desktop/src/main.ts` 的通用 `values` 批量保存仍适用。
 3. **不需要改的地方**：弹窗分组、标签、描述、只读角色禁用、自动保存、错误回退、焦点恢复都由通用组件处理。
 
 ## 冒烟脚本

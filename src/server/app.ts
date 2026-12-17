@@ -8,13 +8,14 @@ import { mergeConfig, type AppConfig } from "../config";
 import { AppError } from "../core/errors";
 import { LeaseManager } from "../core/leases";
 import { SessionRegistry } from "../core/registry";
-import { ensureDefaultWorkdir } from "../core/workspace";
+import { ensureDefaultWorkdirFor } from "../core/workspace";
 import { Auth } from "./auth";
 import { McpConnectionStore } from "./mcp-connections";
 import { AgentConnectionStore } from "./agents";
 import { AuditLog, registerAuditHooks } from "./audit";
 import { EventHub } from "./events";
 import { SettingsService } from "./settings";
+import { setRuntimeDefaultWorkdir } from "../core/workspace";
 import { DefaultSessionService, type SessionService } from "./service";
 import { registerSessionRoutes } from "./routes/sessions";
 import { registerReadRoutes } from "./routes/read";
@@ -72,6 +73,8 @@ export function ensureRegistry(config: AppConfig): SessionRegistry {
 
 export function buildApp(deps: AppDeps = {}): FastifyInstance {
   const config = mergeConfig(deps.config ?? {});
+  // 持久化的用户设置在启动时立即生效，优先于环境变量提供的基础默认目录。
+  setRuntimeDefaultWorkdir(config.workspace.defaultDir);
   const registry = deps.registry ?? ensureRegistry(config);
   const events = new EventHub();
   const sessions = deps.sessions ?? new DefaultSessionService(registry, config, events);
@@ -84,8 +87,8 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
   const settings = new SettingsService(config, deps.configFile);
   const locks = new LockManager();
   const leases = new LeaseManager();
-  // 未选择工作目录时终端与目录选择器都回退到 <项目根>/tmp_cli，启动时就确保存在。
-  ensureDefaultWorkdir();
+  // 未选择工作目录时终端与目录选择器都使用默认工作目录（可被配置覆盖，失效时回退），启动时确保存在并缓存可用结果。
+  ensureDefaultWorkdirFor(config.workspace.defaultDir);
 
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
 
@@ -120,7 +123,7 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
       registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks, leases });
       registerLogRoutes(api as unknown as FastifyInstance, { auth, registry, config });
       registerPortRoutes(api as unknown as FastifyInstance, { auth, registry, lister: deps.portLister });
-      registerFsRoutes(api as unknown as FastifyInstance, { auth });
+      registerFsRoutes(api as unknown as FastifyInstance, { auth, config });
       registerSettingsRoutes(api as unknown as FastifyInstance, { auth, settings });
       registerAgentRoutes(api as unknown as FastifyInstance, { auth, agents, registry, audit });
       registerAuditRoutes(api as unknown as FastifyInstance, { auth, audit });

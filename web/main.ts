@@ -3,6 +3,7 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { mountSettingsDialog, type SettingValue, type SettingsView } from "./settings";
 import { mountAgentsPanel } from "./agents";
+import { isSessionNotFoundError } from "./session-errors";
 
 interface PortInfo {
   path: string;
@@ -60,7 +61,16 @@ const STORAGE_TOKEN = "ttyhub.token";
 
 /** 仅在 cli server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
 const desktopBridge = window.cliServerDesktop;
-if (desktopBridge) document.documentElement.classList.add("desktop-shell");
+/** 桌面端主进程 bootstrap 返回的应用版本；浏览器访问时为空，关于界面回退为构建注入的版本。 */
+let desktopAppVersion = "";
+if (desktopBridge) {
+  document.documentElement.classList.add("desktop-shell");
+  // 桌面端只做后台自动认证：从可访问性树与 DOM 状态上同样移除 Web 手动登录/退出入口（CSS 已在首帧前隐藏）。
+  const webLoginBox = document.getElementById("loginBox");
+  const webLogoutButton = document.getElementById("logout");
+  if (webLoginBox) webLoginBox.hidden = true;
+  if (webLogoutButton) webLogoutButton.hidden = true;
+}
 
 /** xterm 主题：深色/浅色各一套，颜色值和 style.css 的令牌保持一致。 */
 const TERM_THEME_DARK: ITheme = {
@@ -190,7 +200,12 @@ async function api(path: string, init: RequestInit = {}): Promise<any> {
     ...init,
     headers: { ...headers, ...((init.headers as Record<string, string>) ?? {}) },
   });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).message ?? String(res.status));
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+    const error = new Error(payload.message ?? String(res.status)) as Error & { code?: string };
+    error.code = payload.code;
+    throw error;
+  }
   return res.json();
 }
 
@@ -207,15 +222,27 @@ async function login(token: string, remember: boolean): Promise<void> {
   rememberToken(token, remember);
   document.body.classList.add("authed");
   $("loginBox").hidden = true;
+  $("desktopAuthError").hidden = true;
   $("appBox").hidden = false;
-  $("logout").hidden = false;
-  $("status").textContent = role === "viewer" ? "已登录: viewer（只读）" : `已登录: ${role}`;
-  $("status").dataset.authed = "1";
-  $("status").setAttribute("role", "button");
-  $("status").tabIndex = 0;
-  $("status").title = "打开系统设置";
-  $("status").setAttribute("aria-haspopup", "dialog");
-  $("status").setAttribute("aria-controls", "settingsDialog");
+  if (desktopBridge) {
+    // 桌面端不展示登录状态，左下角不再保留系统设置入口；所有设置统一在主进程的原生「设置」窗口。
+    // 实际角色仍由服务端会话决定，并继续用于页面内的写权限控制。
+    $("logout").hidden = true;
+    const desktopStatus = $("status");
+    desktopStatus.hidden = true;
+    desktopStatus.textContent = "";
+    for (const attr of ["data-authed", "role", "tabindex", "title", "aria-label", "aria-haspopup", "aria-controls"]) desktopStatus.removeAttribute(attr);
+  } else {
+    const statusChip = $("status");
+    $("logout").hidden = false;
+    statusChip.textContent = role === "viewer" ? "已登录: viewer（只读）" : `已登录: ${role}`;
+    statusChip.dataset.authed = "1";
+    statusChip.setAttribute("role", "button");
+    statusChip.tabIndex = 0;
+    statusChip.title = "打开系统设置";
+    statusChip.setAttribute("aria-haspopup", "dialog");
+    statusChip.setAttribute("aria-controls", "settingsDialog");
+  }
   applyRole();
   await refreshSessions();
   updateAsideFades();
@@ -710,7 +737,7 @@ function sendWs(rec: TabRecord, message: unknown): void {
 
 /* ---------------------------------------------------------------- 终端选区浮动菜单 */
 
-type TerminalMenuAction = "copy" | "paste" | "cut";
+type TerminalMenuAction = "copy" | "paste" | "cut" | "select-all";
 
 /** 当前菜单归属的终端；null 表示菜单未打开。动作只认这份引用，不读 activeId */
 let selectionMenuOwner: TabRecord | null = null;
@@ -768,19 +795,22 @@ function showSelectionMenu(rec: TabRecord, clientX: number, clientY: number): vo
   const paste = $("termMenuPaste") as HTMLButtonElement;
   const cut = $("termMenuCut") as HTMLButtonElement;
   const writable = canWriteTerminal();
+  const selectionText = rec.term.getSelection();
+  const hasSelection = selectionText.length > 0;
 
-  copy.disabled = false;
-  copy.setAttribute("aria-disabled", "false");
-  copy.title = "复制选中的文本";
+  // 左键拖选后弹出时必有选区；右键可直接打开，此时没有选区就把复制/剪切置灰，仍可粘贴或全选。
+  copy.disabled = !hasSelection;
+  copy.setAttribute("aria-disabled", String(!hasSelection));
+  copy.title = hasSelection ? "复制选中的文本" : "没有选中的文本，可先全选或拖选";
   paste.disabled = !writable;
   paste.setAttribute("aria-disabled", String(!writable));
   paste.title = writable ? "粘贴剪贴板内容到这个终端（等同 Ctrl+V）" : "只读会话不能粘贴";
-  cut.disabled = !writable;
-  cut.setAttribute("aria-disabled", String(!writable));
-  cut.title = writable ? "复制并清除选区（不会删除终端里的内容）" : "只读会话不能剪切";
+  cut.disabled = !writable || !hasSelection;
+  cut.setAttribute("aria-disabled", String(!writable || !hasSelection));
+  cut.title = !writable ? "只读会话不能剪切" : hasSelection ? "复制并清除选区（不会删除终端里的内容）" : "没有选中的文本";
 
   selectionMenuOwner = rec;
-  selectionMenuText = rec.term.getSelection();
+  selectionMenuText = selectionText;
   menu.dataset.session = rec.id;
   menu.hidden = false;
   // 先放到左上角量尺寸，再同步定到指针附近，浏览器不会画出中间位置
@@ -879,7 +909,10 @@ async function runSelectionMenuAction(action: TerminalMenuAction, owner: TabReco
   if (!terminalAlive(owner)) return;
   if (action === "copy") return copySelectionFor(owner, false);
   if (action === "cut") return copySelectionFor(owner, true);
-  return pasteClipboardInto(owner);
+  if (action === "paste") return pasteClipboardInto(owner);
+  // 全选只改本地终端选区，不向 PTY 发送任何内容，也不受只读角色限制。
+  owner.term.selectAll();
+  refocusTerminal(owner);
 }
 
 /**
@@ -957,7 +990,18 @@ function bindTerminalSelectionUi(rec: TabRecord): () => void {
     if (TERMINAL_SCROLL_KEYS.has(ev.key)) onUserScroll();
   };
 
+  // 右键：浏览器默认会弹系统菜单，Electron 里则什么都不弹。统一改为本项目的终端操作菜单；
+  // 有选区时可复制/剪切，没有选区时仍可粘贴或用“全选”后再复制。
+  const onContextMenu = (ev: MouseEvent) => {
+    if (!terminalAlive(rec) || !rec.tab.classList.contains("active")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    pointerDown = false;
+    showSelectionMenu(rec, ev.clientX, ev.clientY);
+  };
+
   root.addEventListener("mousedown", onMouseDown, true);
+  root.addEventListener("contextmenu", onContextMenu, true);
   root.addEventListener("wheel", onUserScroll, { capture: true, passive: true });
   root.addEventListener("touchstart", onUserScroll, { capture: true, passive: true });
   root.addEventListener("touchmove", onUserScroll, { capture: true, passive: true });
@@ -968,6 +1012,7 @@ function bindTerminalSelectionUi(rec: TabRecord): () => void {
   return () => {
     pointerDown = false;
     root.removeEventListener("mousedown", onMouseDown, true);
+    root.removeEventListener("contextmenu", onContextMenu, true);
     root.removeEventListener("wheel", onUserScroll, true);
     root.removeEventListener("touchstart", onUserScroll, true);
     root.removeEventListener("touchmove", onUserScroll, true);
@@ -983,6 +1028,7 @@ function initTerminalSelectionMenu(): void {
     ["copy", $("termMenuCopy") as HTMLButtonElement],
     ["paste", $("termMenuPaste") as HTMLButtonElement],
     ["cut", $("termMenuCut") as HTMLButtonElement],
+    ["select-all", $("termMenuSelectAll") as HTMLButtonElement],
   ];
   // 鼠标点菜单不把焦点从终端 textarea 移走，选区高亮不闪、也不触发焦点上报
   menu.addEventListener("mousedown", (ev) => ev.preventDefault());
@@ -1437,21 +1483,57 @@ function disposeTab(id: string): void {
   if (activeId === id) activeId = null;
 }
 
+const closingSessions = new Set<string>();
+
 async function closeSession(id: string): Promise<void> {
+  // 防重复提交：第一次 DELETE 尚未返回时忽略对同一会话的再次点击。
+  if (closingSessions.has(id)) return;
+  closingSessions.add(id);
   $("sessionErr").textContent = "";
+  let closed = false;
   try {
     await api(`/api/v1/sessions/${id}`, { method: "DELETE" });
+    closed = true;
   } catch (err) {
-    $("sessionErr").textContent = `关闭失败: ${(err as Error).message}`;
+    const error = err as Error & { code?: string };
+    // 会话已被其它客户端删除（或引擎重启后丢失）：按已关闭处理，不再误报“关闭失败”。
+    if (isSessionNotFoundError(error)) {
+      closed = true;
+    } else {
+      $("sessionErr").textContent = `关闭失败: ${error.message}`;
+    }
+  } finally {
+    closingSessions.delete(id);
+  }
+
+  if (!closed) {
+    // 失败也可能只是列表陈旧：尽量同步一次，但保留原错误提示。
+    try {
+      await refreshSessions();
+    } catch {
+      /* 刷新失败时保留当前列表 */
+    }
     return;
   }
+
   disposeTab(id);
-  await refreshSessions();
+  let refreshError: string | null = null;
+  try {
+    await refreshSessions();
+  } catch (err) {
+    refreshError = (err as Error).message;
+    // 刷新失败时至少从本地列表与侧栏移除已关闭的会话，避免残留可点击的陈旧行。
+    lastSessions = lastSessions.filter((s) => s.id !== id);
+    for (const row of document.querySelectorAll<HTMLElement>("#sessionList li")) {
+      if (row.dataset.id === id) row.remove();
+    }
+  }
   // 关掉的正好是当前标签：接着打开剩下的那个，别把主区留成一块空白
   if (!activeId) {
     const next = lastSessions.find((s) => terminals.has(s.id));
     if (next) openTab(next);
   }
+  if (refreshError) $("sessionErr").textContent = `会话已关闭，但刷新列表失败: ${refreshError}`;
 }
 
 /* ---------------------------------------------------------------- 会话设置弹窗 */
@@ -2770,16 +2852,38 @@ if (desktopBridge) {
   const profileLabel = $("desktopProfileLabel");
   profileBtn.addEventListener("click", () => void desktopBridge.openConnections());
   $("desktopMenu").addEventListener("click", () => void desktopBridge.openMenu());
+  const retryBtn = $("desktopRetryBtn") as HTMLButtonElement;
+  const manageBtn = $("desktopManageBtn") as HTMLButtonElement;
+  retryBtn.onclick = () => {
+    retryBtn.disabled = true;
+    manageBtn.disabled = true;
+    retryBtn.textContent = "正在重新连接…";
+    $("desktopAuthErrorText").textContent = "正在重新建立连接并验证本机会话…";
+    void desktopBridge.retry().catch((err: unknown) => {
+      retryBtn.disabled = false;
+      manageBtn.disabled = false;
+      retryBtn.textContent = "重新连接";
+      $("desktopAuthErrorText").textContent = `重新连接失败：${(err as Error).message || String(err)}`;
+    });
+  };
+  manageBtn.onclick = () => void desktopBridge.openConnections();
   void (async () => {
     try {
       const boot = await desktopBridge.getBootstrap();
+      desktopAppVersion = boot.version;
       profileLabel.textContent = boot.profile.kind === "local" ? "本地引擎" : boot.profile.name;
       profileBtn.title = `当前：${boot.profile.name} · ${boot.profile.subtitle}（点击切换连接）`;
       profileBtn.setAttribute("aria-label", `切换连接，当前为${boot.profile.name}`);
       await login(boot.token, false);
       $("loginErr").textContent = "";
     } catch (err) {
-      $("loginErr").textContent = `桌面端连接失败：${(err as Error).message}`;
+      // 桌面端不退回 Web 手动登录页：明确显示连接失败，并提供重新连接/连接管理（不含登录表单）。
+      $("loginBox").hidden = true;
+      $("logout").hidden = true;
+      $("appBox").hidden = true;
+      document.body.classList.remove("authed");
+      $("desktopAuthErrorText").textContent = `桌面端连接失败：${(err as Error).message || String(err)}`;
+      $("desktopAuthError").hidden = false;
     }
   })();
 } else {
@@ -2821,6 +2925,17 @@ const toggleTheme = () => {
 $("themeToggle").onclick = toggleTheme;
 const desktopThemeToggle = document.getElementById("desktopTheme");
 if (desktopThemeToggle) desktopThemeToggle.addEventListener("click", toggleTheme);
+
+// 关于界面：浏览器页头与桌面标题栏的 i 按钮共用同一个弹窗；GitHub 仓库入口合并在弹窗内。
+const aboutDialog = $<HTMLDialogElement>("aboutDialog");
+function openAbout(): void {
+  const version = desktopBridge && desktopAppVersion ? desktopAppVersion : __APP_VERSION__;
+  $("aboutVersion").textContent = `v${version}`;
+  $("aboutRuntime").textContent = desktopBridge ? "桌面端" : "浏览器 Web 控制台";
+  if (!aboutDialog.open) aboutDialog.showModal();
+}
+$("aboutBtn").addEventListener("click", openAbout);
+document.getElementById("desktopAbout")?.addEventListener("click", openAbout);
 
 document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { passive: true });
 window.addEventListener("resize", updateAsideFades);

@@ -282,6 +282,8 @@
         retryLabel.textContent = "正在重试…";
         try {
           await bridge.retry();
+        } catch (err) {
+          $("message").textContent = `重新连接失败：${(err && err.message) || err || "未知错误"}`;
         } finally {
           retry.disabled = false;
           retry.classList.remove("busy");

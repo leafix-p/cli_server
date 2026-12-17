@@ -26,6 +26,7 @@ export class Journal {
   private bufBytes = 0;
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
+  private flushChain: Promise<void> = Promise.resolve();
 
   constructor(
     dataDir: string,
@@ -54,23 +55,51 @@ export class Journal {
     this.buf.push(line);
     this.bufBytes += Buffer.byteLength(line);
     if (this.bufBytes >= FLUSH_BYTES) {
-      void this.flush();
+      this.flushInBackground();
     } else if (!this.timer) {
-      this.timer = setTimeout(() => void this.flush(), FLUSH_MS);
+      this.timer = setTimeout(() => this.flushInBackground(), FLUSH_MS);
       this.timer.unref?.();
     }
   }
 
+  /** 后台落盘失败只记录，不让未处理的 Promise rejection 结束 broker 进程。 */
+  private flushInBackground(): void {
+    void this.flush().catch((err) => {
+      console.error(`[journal ${this.sessionId}] flush failed: ${(err as Error)?.message ?? err}`);
+    });
+  }
+
+  /** 串行化所有落盘：查询、导出、关闭和后台 flush 都排在同一队列，避免并发 appendFile 乱序或漏批。 */
   async flush(): Promise<void> {
+    const run = this.flushChain.then(
+      () => this.flushBuffered(),
+      () => this.flushBuffered(),
+    );
+    this.flushChain = run.catch(() => {});
+    return run;
+  }
+
+  private async flushBuffered(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
     if (this.buf.length === 0) return;
+    // 每次只写进入本批次时的快照：持续输出期间新追加的数据留给下一次 flush/定时器，
+    // 避免 query()/outText()/close() 在高吞吐下被排空循环无限饿死。
     const payload = this.buf.join("");
+    const bytes = this.bufBytes;
     this.buf = [];
     this.bufBytes = 0;
-    await fsp.appendFile(this.file, payload, "utf8");
+    try {
+      await fsp.appendFile(this.file, payload, "utf8");
+      // 写入期间若有新数据到达且没有待触发的定时器/队列，由 append() 设置 50ms 定时器兜底。
+    } catch (err) {
+      // 失败时把本批放回队首，后续 flush 或 close 可重试，不静默丢日志。
+      this.buf.unshift(payload);
+      this.bufBytes += bytes;
+      throw err;
+    }
   }
 
   async query(fromSeq: number, limit: number, grep?: string): Promise<Chunk[]> {

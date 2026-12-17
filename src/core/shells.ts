@@ -16,6 +16,34 @@ export interface ShellCandidate {
   available: boolean;
 }
 
+export type PowerShellFamily = "powershell" | "pwsh";
+
+/**
+ * 判断命令是否为 Windows 上的 PowerShell（Windows PowerShell 5.1 的 powershell.exe 或 PowerShell 7 的 pwsh.exe）。
+ * platform 可注入，便于在非 Windows 环境跑纯逻辑测试。
+ */
+export function powershellFamily(command: string, platform: NodeJS.Platform = process.platform): PowerShellFamily | null {
+  if (platform !== "win32") return null;
+  const base = path.win32.basename(command.trim().replace(/^"|"$/g, "")).toLowerCase();
+  if (base === "powershell.exe" || base === "powershell") return "powershell";
+  if (base === "pwsh.exe" || base === "pwsh") return "pwsh";
+  return null;
+}
+
+/**
+ * 生成 PowerShell 交互启动时先执行的 PSReadLine 初始化语句：
+ * 把历史文件定向到调用方准备的可写路径；若传 null 表示无法准备目录，则只在本次进程内禁用历史落盘。
+ * 这样终端历史不会读写用户全局的 ConsoleHost_history.txt，受限账户与便携版也不会在启动时刷出访问被拒绝。
+ */
+export function psReadLineInitScript(historyPath: string | null): string {
+  if (historyPath === null) {
+    return "try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch { }";
+  }
+  // PowerShell 词法器同时把 U+2018–U+201B 当作单引号定界符，必须和 ASCII 单引号一起双写。
+  const escaped = historyPath.replace(/['‘’‚‛]/g, (ch) => ch + ch);
+  return `try { Set-PSReadLineOption -HistorySavePath '${escaped}' } catch { try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch { } }`;
+}
+
 function findOnPath(exe: string): string | null {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
   for (const dir of dirs) {

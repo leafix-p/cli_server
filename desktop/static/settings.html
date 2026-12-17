@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>设置 · cli server</title>
+  <link rel="stylesheet" href="./connections.css" />
+  <link rel="stylesheet" href="./settings.css" />
+</head>
+<body class="settings-page">
+  <header class="hero">
+    <div class="hero-top">
+      <img src="../assets/icon.png" alt="" draggable="false" />
+      <span class="kicker">cli server · 桌面端</span>
+      <span class="hero-version" id="settingsVersion"></span>
+    </div>
+    <h1>设置</h1>
+    <p class="hero-sub">统一管理 cli server 的终端与工作目录、读写默认值，以及桌面窗口外观。点击保存后立即生效并记住你的选择。</p>
+  </header>
+
+  <main class="content">
+    <div id="notice" class="notice error" role="alert" hidden></div>
+
+    <section class="pref-card card" aria-labelledby="workdirTitle">
+      <div class="pref-head">
+        <div class="pref-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2h6a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.5 10h17" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        </div>
+        <div class="pref-heading">
+          <h2 id="workdirTitle">默认临时工作目录</h2>
+          <p>新建终端、打开目录选择器且没有指定工作目录时，从这个文件夹开始。</p>
+        </div>
+      </div>
+      <div class="field">
+        <label for="workdirInput">目录绝对路径</label>
+        <div class="path-row">
+          <input id="workdirInput" type="text" placeholder="留空恢复默认临时工作目录" autocomplete="off" spellcheck="false" disabled />
+          <button type="button" class="btn secondary" id="chooseWorkdirBtn" disabled>选择文件夹…</button>
+          <button type="button" class="btn ghost" id="resetWorkdirBtn" title="清空自定义路径，保存后恢复默认临时工作目录" disabled>恢复默认</button>
+        </div>
+        <p class="field-hint" id="workdirHint">修改只影响之后新开的终端，不会移动已有终端的当前目录，也不会移动已有文件。留空保存可恢复默认目录。目录不存在时会自动创建。</p>
+        <p class="workdir-effective" id="workdirEffective" hidden></p>
+        <div class="inline-notice" id="workdirUnavailable" hidden></div>
+      </div>
+    </section>
+
+    <section class="pref-card card" aria-labelledby="opacityTitle">
+      <div class="pref-head opacity-head">
+        <div class="pref-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.3" opacity=".55"/><path d="M7 7h4v4H7zM13 13h4v4h-4z" fill="currentColor" opacity=".8"/></svg>
+        </div>
+        <div class="pref-heading">
+          <h2 id="opacityTitle">窗口透明度</h2>
+          <p>调整主窗口的不透明度，让后面的桌面或其他窗口透出来。拖动滑块时主窗口实时变化，点击「保存并应用」后记住。设置窗口、对话框和托盘菜单保持不透明。</p>
+        </div>
+        <output id="opacityValue" class="opacity-value" for="opacityRange">99%</output>
+      </div>
+      <div class="opacity-control">
+        <input id="opacityRange" type="range" aria-labelledby="opacityTitle" disabled />
+        <div class="opacity-ticks" aria-hidden="true"><span id="opacityMin">20%</span><span>40%</span><span>60%</span><span>80%</span><span id="opacityMax">100%</span></div>
+        <p class="field-hint">默认 <strong id="opacityDefault">99%</strong>；可在 <span id="opacityRangeText">20%–100%</span> 之间调整，100% 为完全不透明。拖动时主窗口立即预览，取消或关闭设置窗口会恢复为已保存值。主窗口文字与终端输出保持原色，仅整体透明度变化。</p>
+      </div>
+    </section>
+
+    <!-- 原 Web 系统设置里的终端与读写选项，由服务端 /api/v1/settings 描述动态渲染；工作目录已在上方专用卡片中，不重复显示 -->
+    <div id="engineGroups" class="engine-groups"></div>
+  </main>
+
+  <footer class="pref-footer">
+    <div id="saveState" class="save-state" role="status" aria-live="polite"></div>
+    <div class="footer-actions">
+      <button type="button" class="btn ghost" id="cancelBtn" disabled>取消</button>
+      <button type="button" class="btn primary" id="saveBtn" disabled>保存并应用</button>
+    </div>
+  </footer>
+  <script src="./settings.js"></script>
+</body>
+</html>

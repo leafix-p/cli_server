@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { signFiles } from "./code-sign.mjs";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptsDir, "..");
@@ -22,6 +23,7 @@ function requirePath(file, hint) {
 }
 
 requirePath(path.join(desktopDir, "dist", "main.js"), "请先运行：node desktop/scripts/build.mjs");
+requirePath(path.join(desktopDir, "dist", "preload-settings.js"), "缺少设置窗口预加载脚本，请先运行：node desktop/scripts/build.mjs");
 requirePath(path.join(desktopDir, "assets", "icon.ico"), "缺少应用图标 desktop/assets/icon.ico");
 requirePath(path.join(desktopDir, "static", "splash.html"), "缺少启动页 static/splash.html");
 requirePath(path.join(stage, "dist", "index.js"), "请先运行：node desktop/scripts/assemble-broker.mjs（或在项目根执行 npm run build 后重新组装）");
@@ -31,11 +33,59 @@ if (process.platform === "win32") requirePath(path.join(stage, "runtime", "node.
 // broker 运行时可能在暂存目录留下空的临时工作区，不随发行物分发
 rmSync(path.join(stage, "tmp_cli"), { recursive: true, force: true });
 
-const releaseRoot = path.join(repoRoot, "release", "desktop", `v${version}`);
-const finalDir = path.join(releaseRoot, `${productExe}-v${version}-win-x64`);
-const scratchOut = path.join(desktopDir, "build", "packager-out");
+const releaseRoot = process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR
+  ? path.dirname(path.resolve(process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR))
+  : path.join(repoRoot, "release", "desktop", `v${version}`);
+const finalDir = process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR
+  ? path.resolve(process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR)
+  : path.join(releaseRoot, `${productExe}-v${version}-win-x64`);
+let finalDirTouched = false;
+// 打包开始写入 release 后若失败，清理未签名/不完整产物；此前失败不得误删上一次的完整产物。
+process.on("exit", (code) => {
+  if (code !== 0 && finalDirTouched) {
+    try {
+      rmSync(finalDir, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不覆盖原始错误 */
+    }
+  }
+});
+// 每次使用独立暂存目录，避免 Windows 上旧目录被杀软/索引服务短暂占用时阻塞整次打包。
+const scratchOut = path.join(desktopDir, "build", `packager-out-${process.pid}`);
 rmSync(scratchOut, { recursive: true, force: true });
 mkdirSync(scratchOut, { recursive: true });
+
+function findElectronZipDir() {
+  if (process.env.CLI_SERVER_ELECTRON_ZIP_DIR && existsSync(process.env.CLI_SERVER_ELECTRON_ZIP_DIR)) return process.env.CLI_SERVER_ELECTRON_ZIP_DIR;
+  let electronVersion = "";
+  try {
+    electronVersion = JSON.parse(readFileSync(path.join(desktopDir, "node_modules", "electron", "package.json"), "utf8")).version;
+  } catch {
+    return undefined;
+  }
+  const roots = [
+    process.env.ELECTRON_CACHE,
+    path.join(process.env.LOCALAPPDATA || "", "electron", "Cache"),
+    path.join(process.env.APPDATA || "", "electron", "Cache"),
+  ].filter(Boolean);
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    let entries = [];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const dir = path.join(root, entry);
+      if (existsSync(path.join(dir, `electron-v${electronVersion}-win32-x64.zip`))) return dir;
+    }
+  }
+  return undefined;
+}
+
+const electronZipDir = findElectronZipDir();
+if (electronZipDir) console.log(`→ 使用本机 Electron 缓存：${electronZipDir}`);
 
 console.log(`打包 cli server 桌面端 v${version} …`);
 const started = Date.now();
@@ -53,6 +103,7 @@ const appPaths = await packager({
   overwrite: true,
   derefSymlinks: false,
   quiet: false,
+  ...(electronZipDir ? { electronZipDir } : {}),
   ignore: [
     /^\/node_modules(\/|$)/,
     /^\/src(\/|$)/,
@@ -62,6 +113,8 @@ const appPaths = await packager({
     /^\/tsconfig\.json$/,
     /^\/package-lock\.json$/,
     /^\/.*\.map$/,
+    /^\/electron-builder\.yml$/,
+    /^\/INSTALLED-README\.txt$/,
   ],
   extraResource: [stage],
   win32metadata: {
@@ -77,9 +130,23 @@ if (!appPaths || appPaths.length === 0) {
   process.exit(1);
 }
 const builtDir = appPaths[0];
-rmSync(finalDir, { recursive: true, force: true });
+finalDirTouched = true;
 mkdirSync(releaseRoot, { recursive: true });
-renameSync(builtDir, finalDir);
+// Windows 上刚生成的目录可能被杀毒/索引服务短暂占用导致 rename EPERM；退化为复制后删除源目录。
+rmSync(finalDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+try {
+  renameSync(builtDir, finalDir);
+} catch (err) {
+  const code = err && typeof err === "object" ? err.code : undefined;
+  if (code !== "EPERM" && code !== "EACCES" && code !== "EXDEV") throw err;
+  console.warn(`rename 打包目录失败（${code}），改为复制到 release 目录…`);
+  cpSync(builtDir, finalDir, { recursive: true, verbatimSymlinks: true });
+  try {
+    rmSync(builtDir, { recursive: true, force: true });
+  } catch {
+    /* 源目录占用可忽略，packager-out 不进入发布物 */
+  }
+}
 
 // 用原生小启动器替换入口 exe：真实 Electron 运行时改名为 cli-server-runtime.exe。
 // 启动器会把程序在兼容环境（远程桌面/受限终端）里需要的参数补齐，普通环境仍保留沙箱；详见 launcher/Launcher.cs。
@@ -99,8 +166,23 @@ if (process.platform === "win32") {
   console.log("→ 已生成入口启动器 cli-server-desktop.exe，运行时为 cli-server-runtime.exe");
 }
 
+// 有可用代码签名证书时给入口启动器和 Electron 运行时签名；没有则给出告警并继续打未签名开发包。
+try {
+  signFiles([launcherExe, runtimeExe]);
+} catch (err) {
+  console.error(`代码签名失败：${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
+
 const portableReadme = path.join(desktopDir, "PORTABLE-README.txt");
 if (existsSync(portableReadme)) cpSync(portableReadme, path.join(finalDir, "使用说明.txt"));
+// 把第三方许可复制到 resources/licenses，安装版使用说明中的路径才真实可访问。
+const licensesDir = path.join(desktopDir, "licenses");
+if (existsSync(licensesDir)) {
+  const targetLicenses = path.join(finalDir, "resources", "licenses");
+  rmSync(targetLicenses, { recursive: true, force: true });
+  cpSync(licensesDir, targetLicenses, { recursive: true });
+}
 
 // 体积与关键产物核对
 function sizeOf(dir) {

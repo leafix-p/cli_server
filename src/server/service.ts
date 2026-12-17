@@ -1,12 +1,14 @@
 import { SerialPort } from "serialport";
 import { Readable } from "node:stream";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { Journal } from "../core/journal";
 import { SerialAdapter } from "../adapters/serial";
 import { ShellAdapter } from "../adapters/shell";
-import { resolveShell } from "../core/shells";
+import { powershellFamily, resolveShell } from "../core/shells";
 import { AppError } from "../core/errors";
 import { deviceKeyOfPort } from "../core/ports";
-import { ensureDefaultWorkdir } from "../core/workspace";
+import { ensureDefaultWorkdirFor, ensureDefaultWorkdirForAsync } from "../core/workspace";
 import type { AppConfig } from "../config";
 import type { Session } from "../core/session";
 import type { SessionRegistry } from "../core/registry";
@@ -72,7 +74,7 @@ export class DefaultSessionService implements SessionService {
   ) {}
 
   async create(input: CreateRequest): Promise<Session> {
-    const params = input.kind === "shell" ? this.withDefaultCwd(input.params) : input.params;
+    const params = input.kind === "shell" ? await this.withDefaultCwd(input.params) : input.params;
     const session = this.registry.create({
       id: undefined,
       name: input.name,
@@ -143,11 +145,11 @@ export class DefaultSessionService implements SessionService {
     return session;
   }
 
-  /** 本地终端未选择工作目录（缺省或空串）时落到 <项目根>/tmp_cli，并写回会话参数便于查看。 */
-  private withDefaultCwd(params: Record<string, unknown>): Record<string, unknown> {
+  /** 本地终端未选择工作目录（缺省或空串）时落到默认工作目录，并写回会话参数便于查看。 */
+  private async withDefaultCwd(params: Record<string, unknown>): Promise<Record<string, unknown>> {
     const cwd = params.cwd;
     if (typeof cwd === "string" && cwd !== "") return params;
-    return { ...params, cwd: ensureDefaultWorkdir() };
+    return { ...params, cwd: await ensureDefaultWorkdirForAsync(this.config.workspace?.defaultDir) };
   }
 
   private buildSerial(session: Session, params: Record<string, unknown>): SerialAdapter {
@@ -172,13 +174,28 @@ export class DefaultSessionService implements SessionService {
 
   private buildShell(session: Session, params: Record<string, unknown>): ShellAdapter {
     const spec = resolveShell(params.shell as string | undefined, this.config.shell.default);
+    const args = [...spec.args, ...((params.args as string[] | undefined) ?? [])];
+    // Windows PowerShell / pwsh 的 PSReadLine 默认读写 %APPDATA% 下的全局历史文件；
+    // 受限账户或便携版不可写时启动会报“访问被拒绝”并在提示符前混入转义残留。默认交互启动时
+    // 把历史重定向到 broker 自己的可写数据目录；若连该目录也准备失败则仅在本次进程内关闭历史落盘。
+    let psReadLineHistory: string | null | undefined;
+    if (process.platform === "win32" && args.length === 0 && powershellFamily(spec.command)) {
+      try {
+        const dir = path.resolve(this.config.dataDir, "psreadline");
+        mkdirSync(dir, { recursive: true });
+        psReadLineHistory = path.join(dir, "ConsoleHost_history.txt");
+      } catch {
+        psReadLineHistory = null;
+      }
+    }
     return new ShellAdapter(
       {
         shell: spec.command,
-        args: [...spec.args, ...((params.args as string[] | undefined) ?? [])],
-        cwd: (params.cwd as string | undefined) || ensureDefaultWorkdir(),
+        args,
+        cwd: (params.cwd as string | undefined) || ensureDefaultWorkdirFor(this.config.workspace?.defaultDir),
         cols: (params.cols as number) ?? 120,
         rows: (params.rows as number) ?? 30,
+        psReadLineHistory,
       },
       {
         onData: (b: Uint8Array) => session.appendOut(b, "process"),
@@ -250,8 +267,8 @@ export class DefaultSessionService implements SessionService {
       }
     } else {
       if (patch.shell !== undefined) next.shell = patch.shell;
-      if (patch.cwd !== undefined) next.cwd = patch.cwd === "" ? ensureDefaultWorkdir() : patch.cwd;
-      else if (next.cwd === undefined || next.cwd === "") next.cwd = ensureDefaultWorkdir();
+      if (patch.cwd !== undefined) next.cwd = patch.cwd === "" ? await ensureDefaultWorkdirForAsync(this.config.workspace?.defaultDir) : patch.cwd;
+      else if (next.cwd === undefined || next.cwd === "") next.cwd = await ensureDefaultWorkdirForAsync(this.config.workspace?.defaultDir);
       const changed = patch.shell !== undefined || patch.cwd !== undefined;
       if (changed) {
         session.appendSys("reconfigure", { ...detail, shell: next.shell, cwd: next.cwd });
@@ -327,7 +344,12 @@ export class DefaultSessionService implements SessionService {
     try {
       const journal = this.journals.get(session.id);
       this.journals.delete(session.id);
-      await journal?.close();
+      try {
+        await journal?.close();
+      } catch (err) {
+        // 日志收尾失败不应阻止会话关闭与设备释放。
+        console.error(`[session ${session.id}] journal close failed: ${(err as Error)?.message ?? err}`);
+      }
       const rec = this.attached.get(session.id);
       this.attached.delete(session.id);
       if (rec?.adapter) await rec.adapter.close();

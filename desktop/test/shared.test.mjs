@@ -5,6 +5,10 @@ import shared from "../dist/shared.js";
 const {
   normalizeBrokerUrl,
   normalizeProfileInput,
+  normalizeCloseAction,
+  normalizeOpacity,
+  isQuitRequestArg,
+  QUIT_REQUEST_FLAG,
   candidatePorts,
   redactSecrets,
   isSafeExternalUrl,
@@ -12,11 +16,49 @@ const {
   ensureVisibleBounds,
   TITLEBAR_HEIGHT,
   DESKTOP_VERSION,
+  DEFAULT_OPACITY,
+  MIN_OPACITY,
+  MAX_OPACITY,
 } = shared;
 
 test("桌面端版本与标题栏高度常量保持约定", () => {
-  assert.equal(DESKTOP_VERSION, "0.2.0");
+  assert.equal(DESKTOP_VERSION, "0.2.4");
   assert.equal(TITLEBAR_HEIGHT, 44);
+});
+
+test("关闭窗口行为只接受 ask/tray/quit，旧偏好或脏数据回退为每次询问", () => {
+  assert.equal(normalizeCloseAction("ask"), "ask");
+  assert.equal(normalizeCloseAction("tray"), "tray");
+  assert.equal(normalizeCloseAction("quit"), "quit");
+  assert.equal(normalizeCloseAction(undefined), "ask");
+  assert.equal(normalizeCloseAction(null), "ask");
+  assert.equal(normalizeCloseAction("minimize"), "ask");
+  assert.equal(normalizeCloseAction(1), "ask");
+});
+
+test("窗口透明度为 20–100 的整数百分比，默认 99，旧偏好缺失或脏值回退默认，已保存值不迁移", () => {
+  assert.equal(DEFAULT_OPACITY, 99);
+  assert.equal(MIN_OPACITY, 20);
+  assert.equal(MAX_OPACITY, 100);
+  assert.equal(normalizeOpacity(undefined), 99);
+  assert.equal(normalizeOpacity(null), 99);
+  assert.equal(normalizeOpacity(20), 20);
+  assert.equal(normalizeOpacity(80), 80);
+  assert.equal(normalizeOpacity(90), 90);
+  assert.equal(normalizeOpacity(99), 99);
+  assert.equal(normalizeOpacity(100), 100);
+  for (const bad of [0, 19, 101, -1, 80.5, Number.NaN, Infinity, "80", {}]) {
+    assert.equal(normalizeOpacity(bad), 99);
+  }
+});
+
+test("安装器退出请求：识别 --quit-request 与 --quit-request=值，普通参数不误判", () => {
+  assert.equal(QUIT_REQUEST_FLAG, "--quit-request");
+  assert.equal(isQuitRequestArg(["--disable-software-rasterizer", "--quit-request"]), true);
+  assert.equal(isQuitRequestArg(["--quit-request=1"]), true);
+  assert.equal(isQuitRequestArg(["--quit-request-other"]), false);
+  assert.equal(isQuitRequestArg(["--no-sandbox", "cli-server-desktop.exe"]), false);
+  assert.equal(isQuitRequestArg([]), false);
 });
 
 test("服务地址：省略协议默认 http，并规范为 origin", () => {

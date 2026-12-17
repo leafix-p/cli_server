@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import vm from "node:vm";
+import v8 from "node:v8";
 import type { AppConfig } from "../../config";
 import { stripAnsi as stripAnsiText } from "../../core/decoder";
 import { MatchWindow } from "../../core/decoder";
@@ -175,21 +177,70 @@ export function tailView(session: Session, tailLines: number, stripAnsi = false)
   };
 }
 
+const MAX_PATTERN_LENGTH = 512;
+
+const REGEX_MATCH_TIMEOUT_MS = 50;
+
+// 优先让 V8 在回溯过量时回退到线性时间引擎（普通灾难性回溯正则秒级完成）；
+// 不被线性引擎支持的模式（反向引用、前后瞻等）由下面的 VM 超时兜底。
+try {
+  v8.setFlagsFromString("--enable-experimental-regexp-engine-on-excessive-backtracks");
+} catch {
+  /* 不支持该开关的运行时仍由 VM 超时保护 */
+}
+
+const regexSandbox = vm.createContext({ __re: /x/, __text: "" }) as vm.Context & { __re: RegExp; __text: string };
+const regexTestScript = new vm.Script("__re.test(__text)");
+
+/** 在带超时的隔离上下文中执行正则匹配，保留 JavaScript RegExp 语义并阻止灾难性回溯长时间占用事件循环。 */
+export class CompiledPattern {
+  constructor(private readonly regex: RegExp) {}
+
+  get source(): string {
+    return this.regex.source;
+  }
+
+  test(text: string): boolean {
+    regexSandbox.__re = this.regex;
+    regexSandbox.__text = text;
+    try {
+      return Boolean(regexTestScript.runInContext(regexSandbox, { timeout: REGEX_MATCH_TIMEOUT_MS }));
+    } catch (err) {
+      if ((err as { code?: string }).code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
+        throw new AppError("BAD_REQUEST", `pattern match timed out (possible catastrophic backtracking): ${this.regex.source}`);
+      }
+      throw err;
+    }
+  }
+}
+
+/**
+ * 预编译 until.pattern。只在请求处理路径调用：非法正则在进入等待/订阅之前就转换为 BAD_REQUEST，
+ * 避免异常从 Session.append 的同步订阅回调里冒泡成 uncaughtException 杀死 broker 进程。
+ */
+export function compileUntilPattern(until: Until | undefined): CompiledPattern | undefined {
+  if (!until?.pattern) return undefined;
+  if (until.pattern.length > MAX_PATTERN_LENGTH) {
+    throw new AppError("BAD_REQUEST", `pattern too long (max ${MAX_PATTERN_LENGTH} characters)`);
+  }
+  try {
+    return new CompiledPattern(new RegExp(until.pattern));
+  } catch {
+    throw new AppError("BAD_REQUEST", `invalid pattern: ${until.pattern}`);
+  }
+}
+
 export function matchUntil(
   chunks: ChunkView[],
   window: MatchWindow,
   until: Until | undefined,
   bytes: number,
+  patternRe?: CompiledPattern,
 ): Matched | null {
   if (!until) return null;
   const lastSeq = chunks.length > 0 ? chunks[chunks.length - 1]!.seq : undefined;
   if (until.pattern) {
-    let re: RegExp;
-    try {
-      re = new RegExp(until.pattern);
-    } catch {
-      throw new AppError("BAD_REQUEST", `invalid pattern: ${until.pattern}`);
-    }
+    const re = patternRe ?? compileUntilPattern(until)!;
     if (re.test(window.value)) return { kind: "pattern", value: until.pattern, seq: lastSeq };
   }
   if (typeof until.bytes === "number" && bytes >= until.bytes) {
@@ -216,6 +267,8 @@ export async function waitFor(
   const maxBytes = Math.min(req.maxBytes ?? config.defaults.maxBytes, 4 * 1024 * 1024);
   const timeoutMs = Math.min(req.timeout ?? config.defaults.readTimeoutMs, 120000);
   const stripAnsi = req.stripAnsi === true;
+  // 在进入任何等待/订阅之前校验并预编译 pattern：非法正则作为 400 返回，不会进入输出回调。
+  const patternRe = compileUntilPattern(req.until);
 
   // 优先级：已有未读的「输出」才立即返回；只有自己写入的 in chunk 时必须继续等回显
   const immediate = session.read0(cursor, maxBytes, { split: false });
@@ -228,7 +281,7 @@ export async function waitFor(
       bytes += c.data.length;
     }
     const view = toView(session, immediate, stripAnsi);
-    view.matched = matchUntil(view.chunks, window, req.until, bytes);
+    view.matched = matchUntil(view.chunks, window, req.until, bytes, patternRe);
     view.timedOut = false;
     return view;
   }
@@ -247,19 +300,26 @@ export async function waitFor(
     return view;
   }
 
-  return new Promise<ReadView>((resolve) => {
+  return new Promise<ReadView>((resolve, reject) => {
     const window = new MatchWindow();
     let bytes = 0;
     let settled = false;
     let silenceTimer: NodeJS.Timeout | null = null;
+    let hardTimer: NodeJS.Timeout | null = null;
+    let off = () => {};
+    let onAbort = () => {};
+
+    const cleanup = () => {
+      off();
+      if (req.signal) req.signal.removeEventListener("abort", onAbort);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (silenceTimer) clearTimeout(silenceTimer);
+    };
 
     const finish = (matched: Matched | null, timedOut: boolean) => {
       if (settled) return;
       settled = true;
-      off();
-      if (req.signal) req.signal.removeEventListener("abort", onAbort);
-      clearTimeout(hardTimer);
-      if (silenceTimer) clearTimeout(silenceTimer);
+      cleanup();
       const page = session.read0(cursor, maxBytes, { split: false });
       const view = toView(session, page, stripAnsi);
       view.matched = matched;
@@ -267,21 +327,36 @@ export async function waitFor(
       resolve(view);
     };
 
-    const off = session.subscribe((c) => {
-      if (c.dir !== "out") return;
-      const text = stripAnsi ? stripAnsiText(c.text ?? "") : (c.text ?? "");
-      window.push(stripAnsiText(c.text ?? ""));
-      bytes += c.data.length;
-      const matched = matchUntil(
-        [{ seq: c.seq, ts: c.ts, dir: c.dir, source: c.source, text, binary: c.binary ?? false }],
-        window,
-        req.until,
-        bytes,
-      );
-      if (matched) return finish(matched, false);
-      if (req.until?.silence) {
-        if (silenceTimer) clearTimeout(silenceTimer);
-        silenceTimer = setTimeout(() => finish({ kind: "silence", seq: c.seq }, false), req.until.silence);
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    onAbort = () => finish(null, true);
+
+    off = session.subscribe((c) => {
+      if (settled || c.dir !== "out") return;
+      try {
+        const text = stripAnsi ? stripAnsiText(c.text ?? "") : (c.text ?? "");
+        window.push(stripAnsiText(c.text ?? ""));
+        bytes += c.data.length;
+        const matched = matchUntil(
+          [{ seq: c.seq, ts: c.ts, dir: c.dir, source: c.source, text, binary: c.binary ?? false }],
+          window,
+          req.until,
+          bytes,
+          patternRe,
+        );
+        if (matched) return finish(matched, false);
+        if (req.until?.silence) {
+          if (silenceTimer) clearTimeout(silenceTimer);
+          silenceTimer = setTimeout(() => finish({ kind: "silence", seq: c.seq }, false), req.until.silence);
+        }
+      } catch (err) {
+        // 订阅回调由 Session.append 同步触发：必须兜底，不能把异常抛回数据链路。
+        fail(err);
       }
     });
 
@@ -289,16 +364,38 @@ export async function waitFor(
       silenceTimer = setTimeout(() => finish({ kind: "silence" }, false), req.until.silence);
     }
 
-    const hardTimer = setTimeout(() => finish(null, true), timeoutMs);
-    const onAbort = () => finish(null, true);
+    hardTimer = setTimeout(() => finish(null, true), timeoutMs);
     req.signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function withRequestAbort<T>(
+  req: FastifyRequest,
+  reply: { raw: { once(event: string, listener: () => void): void; removeListener(event: string, listener: () => void): void; writableEnded: boolean } },
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let settled = false;
+  const abort = () => {
+    if (!settled && !controller.signal.aborted) controller.abort();
+  };
+  const onAborted = () => abort();
+  const onClose = () => {
+    if (!settled && !reply.raw.writableEnded) abort();
+  };
+  req.raw.once("aborted", onAborted);
+  reply.raw.once("close", onClose);
+  return run(controller.signal).finally(() => {
+    settled = true;
+    req.raw.removeListener("aborted", onAborted);
+    reply.raw.removeListener("close", onClose);
   });
 }
 
 export function registerReadRoutes(app: FastifyInstance, ctx: ReadCtx): void {
   const { auth, registry, config } = ctx;
 
-  app.post("/sessions/:id/read", async (req: FastifyRequest) => {
+  app.post("/sessions/:id/read", async (req: FastifyRequest, reply) => {
     const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
     const session = registry.get(id);
@@ -309,10 +406,10 @@ export function registerReadRoutes(app: FastifyInstance, ctx: ReadCtx): void {
       return tailView(session, body.tailLines as number, body.stripAnsi === true);
     }
     const cursor = (body.cursor as number | string | undefined) ?? session.next - 1;
-    return waitFor(session, cursor, body as never, config);
+    return withRequestAbort(req, reply, (signal) => waitFor(session, cursor, { ...body, signal } as never, config));
   });
 
-  app.get("/sessions/:id/read", async (req: FastifyRequest) => {
+  app.get("/sessions/:id/read", async (req: FastifyRequest, reply) => {
     const identity = auth.requireRead(req);
     const { id } = req.params as { id: string };
     const session = registry.get(id);
@@ -333,6 +430,7 @@ export function registerReadRoutes(app: FastifyInstance, ctx: ReadCtx): void {
     if (q.timeout) body.timeout = Number(q.timeout);
     if (q.maxBytes) body.maxBytes = Number(q.maxBytes);
     if (q.stripAnsi) body.stripAnsi = q.stripAnsi === "true";
-    return waitFor(session, (body.cursor as number | string | undefined) ?? session.next - 1, body as never, config);
+    const cursor = (body.cursor as number | string | undefined) ?? session.next - 1;
+    return withRequestAbort(req, reply, (signal) => waitFor(session, cursor, { ...body, signal } as never, config));
   });
 }

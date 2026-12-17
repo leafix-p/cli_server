@@ -23,6 +23,8 @@ export interface AppConfig {
   limits: { maxSessions: number; ringBytesTotal: number; idleTimeoutMs: number };
   serial: { reconnect: { enabled: boolean; maxDelayMs: number } };
   shell: { default: string };
+  /** 桌面/网页系统设置可修改的默认工作目录；空字符串表示使用运行时默认（TTYHUB_WORKDIR 或 <项目根>/tmp_cli）。 */
+  workspace: { defaultDir: string };
 }
 
 export function newToken(): string {
@@ -51,12 +53,15 @@ export function defaultConfig(): AppConfig {
     limits: { maxSessions: 16, ringBytesTotal: 256 * 1024 * 1024, idleTimeoutMs: 0 },
     serial: { reconnect: { enabled: true, maxDelayMs: 5000 } },
     shell: { default: process.platform === "win32" ? "powershell" : "bash" },
+    workspace: { defaultDir: "" },
   };
 }
 
 /** 深合并默认值，保证测试或部分配置也能运行。 */
 export function mergeConfig(input: Partial<AppConfig>): AppConfig {
   const base = defaultConfig();
+  const rawWorkspace = (input as { workspace?: { defaultDir?: unknown } } | undefined)?.workspace;
+  const defaultDir = typeof rawWorkspace?.defaultDir === "string" ? rawWorkspace.defaultDir : base.workspace.defaultDir;
   return {
     ...base,
     ...input,
@@ -67,6 +72,7 @@ export function mergeConfig(input: Partial<AppConfig>): AppConfig {
       reconnect: { ...base.serial.reconnect, ...(input.serial?.reconnect ?? {}) },
     },
     shell: { ...base.shell, ...(input.shell ?? {}) },
+    workspace: { defaultDir },
   };
 }
 

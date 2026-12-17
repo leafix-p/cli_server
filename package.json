@@ -16,9 +16,10 @@
     "serve": "node dist/index.js serve",
     "desktop:build": "node desktop/scripts/build.mjs",
     "desktop:start": "node desktop/scripts/start.mjs",
-    "desktop:test": "node --test \"desktop/test/*.test.mjs\"",
+    "desktop:test": "node desktop/scripts/build.mjs && node --test \"desktop/test/*.test.mjs\"",
     "desktop:assemble": "node desktop/scripts/assemble-broker.mjs",
-    "desktop:package": "node desktop/scripts/package.mjs"
+    "desktop:package": "node desktop/scripts/package.mjs",
+    "desktop:installer": "node desktop/scripts/build-installer.mjs"
   },
   "keywords": [],
   "author": "",

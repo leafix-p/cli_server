@@ -32,8 +32,9 @@
 | `serial.reconnect.enabled` | `true` | 设计为串口自动重连开关 | **未接入**：意外断开后的自动重连始终开启，无法用配置关闭（主动关闭的会话除外，见限制表） |
 | `serial.reconnect.maxDelayMs` | `5000` | 设计为自动重连最大退避间隔 | **未接入**：实际上限固定 5000 ms |
 | `shell.default` | Windows `"powershell"`，其他 `"bash"` | 创建终端会话但未指定 `shell` 时的默认预设 | 生效；可在网页「系统设置」修改 |
+| `workspace.defaultDir` | `""` | 新建终端/目录选择器未显式指定工作目录时的默认目录；必须是本机可写的绝对路径，非空时自动创建 | 生效；可在网页「系统设置」或桌面「设置」修改并立即作用于之后新建的会话，已有终端不变；优先于 `TTYHUB_WORKDIR`；留空清除覆盖。若持久化路径之后变得不可用，启动/创建会话/目录浏览会回退到环境变量目录或 `<项目根>/tmp_cli` 并记录告警，配置值保留以便在设置中修正 |
 
-网页「系统设置」（点击左下角已登录身份区，窄屏为页头身份区）由 `operator` 修改的技术设置会立即写回当前 `serve` 使用的配置文件并生效：默认终端 `shell.default`、默认行结束符 `defaults.lineEnding`、默认读取等待上限 `defaults.readTimeoutMs`、默认单次读取上限 `defaults.maxBytes`。`agent` / `viewer` 只能只读查看；不带 `-c` 时默认写入 `~/.ttyhub/config.json`。测试或嵌入式 `buildApp` 不传 `configFile` 时设置只保存在内存。`defaults.writerPolicy` 可在配置文件中修改；当前系统设置弹窗不暴露它，运行期按会话用 PATCH/`reconfigure_session` 调整。
+网页「系统设置」（点击左下角已登录身份区，窄屏为页头身份区）由 `operator` 修改的技术设置会立即写回当前 `serve` 使用的配置文件并生效：默认终端 `shell.default`、默认行结束符 `defaults.lineEnding`、默认读取等待上限 `defaults.readTimeoutMs`、默认单次读取上限 `defaults.maxBytes`、默认临时工作目录 `workspace.defaultDir`。`agent` / `viewer` 只能只读查看；不带 `-c` 时默认写入 `~/.ttyhub/config.json`。测试或嵌入式 `buildApp` 不传 `configFile` 时设置只保存在内存。`defaults.writerPolicy` 可在配置文件中修改；当前系统设置弹窗不暴露它，运行期按会话用 PATCH/`reconfigure_session` 调整。
 
 ### 环境变量
 
@@ -42,8 +43,9 @@
 | `TTYHUB_TOKEN_OPERATOR` | 加载配置时覆盖 `tokens.operator` |
 | `TTYHUB_TOKEN_AGENT` | 覆盖 `tokens.agent` |
 | `TTYHUB_TOKEN_VIEWER` | 覆盖 `tokens.viewer` |
+| `TTYHUB_WORKDIR` | 未显式指定工作目录的终端与目录选择器改用该目录作为默认工作目录，替代 `<项目根>/tmp_cli`；桌面端托管内嵌引擎时把它设为应用数据目录下的 `workspace`。若配置或系统设置里保存了非空 `workspace.defaultDir`，以用户设置为准；清除该设置后回到本环境变量/默认目录 |
 
-环境变量优先级高于配置文件；被覆盖后的值也会随配置加载写回配置文件。若用环境变量注入 token，应以环境变量为准。
+除 `workspace.defaultDir` 外，环境变量优先级高于配置文件；被覆盖后的值也会随配置加载写回配置文件。若用环境变量注入 token，应以环境变量为准。`workspace.defaultDir` 是用户显式保存的设置，优先于 `TTYHUB_WORKDIR`；该值为空时才使用 `TTYHUB_WORKDIR` 或默认目录；`TTYHUB_WORKDIR` 首尾的成对引号会被剥离。
 
 ## token、智能体连接与权限
 
@@ -77,7 +79,7 @@ node dist/index.js token rotate [角色]      # 轮换，角色省略为 operato
 | 每个会话的 journal | `<dataDir>/sessions/<sessionId>/journal.jsonl` | 每行一个 JSON：`seq`、`ts`、`dir`、`source`、`data`（原始字节的 base64）。`out` / `in` / `sys` 全部方向都会记录 |
 | 一键脚本状态 | `<项目目录>/.ttyhub/run-state.json` | 仅 `run.cmd` 后台启动时写：pid、port、bind、startedAt、log、errLog |
 | 一键脚本日志 | `<项目目录>/.ttyhub/logs/serve-<port>-<时间戳>.log` 与 `.err.log` | 仅 `run.cmd` 后台启动时写 |
-| 默认终端工作目录 | `<项目根>/tmp_cli` | 未选择工作目录时自动创建并作为本地终端（及目录选择器缺省入口）的运行临时路径，已在 `.gitignore` 忽略 |
+| 默认终端工作目录 | `<项目根>/tmp_cli` | 未选择工作目录时自动创建并作为本地终端（及目录选择器缺省入口）的运行临时路径，已在 `.gitignore` 忽略；可被 `workspace.defaultDir` 或 `TTYHUB_WORKDIR` 覆盖，失效时自动回退到可用目录 |
 
 - **journal 写入方式**：会话每产生一个 chunk 就追加到内存缓冲；缓冲达到 64 KB 立即落盘，否则最多等 50 ms 定时落盘。查询历史、导出和删除会话前都会先 flush。
 - **保留策略**：journal 只增不减，没有自动轮转、大小上限或过期清理；会话被 `DELETE` / `rm` 后文件仍留在磁盘（`GET /log` 仍可查这段历史）。长期运行请关注 `dataDir` 所在磁盘的占用，必要时停服后手工归档或删除旧会话目录。

@@ -53,7 +53,7 @@ node dist/index.js create shell --shell cmd --cwd <工作目录>
 | `-b, --baud <n>` | serial | 波特率，默认 115200（注意选项名是 `--baud`） |
 | `--name <name>` | 两者 | 会话名称 |
 | `--shell <name>` | shell | 预设 `powershell` / `pwsh` / `cmd` / `bash` / `wsl`（Linux 还有 `sh` / `zsh` 等），或可执行文件绝对路径 |
-| `--cwd <dir>` | shell | 工作目录；未指定时默认项目根目录下的 `tmp_cli`（自动创建） |
+| `--cwd <dir>` | shell | 工作目录；未指定时使用默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，默认项目根目录下的 `tmp_cli`，自动创建） |
 | `-a, --arg <value>` | shell | 追加传给 shell 的参数，可重复 |
 | `--url <url>` | 两者 | broker 地址 |
 

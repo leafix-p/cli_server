@@ -1,8 +1,17 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { access, mkdir, open, rmdir, stat, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
 import { saveConfig, type AppConfig } from "../config";
 import { AppError } from "../core/errors";
 import { listShells, resolveShell } from "../core/shells";
-import { ensureDefaultWorkdir, projectRoot } from "../core/workspace";
+import {
+  defaultWorkdirFor,
+  effectiveDefaultWorkdirFor,
+  projectRoot,
+  rememberUsableDefaultWorkdir,
+  setRuntimeDefaultWorkdir,
+} from "../core/workspace";
 
 export type SettingValue = string | number | boolean;
 
@@ -27,6 +36,8 @@ interface SettingDefinition {
   get(cfg: AppConfig): SettingValue;
   set(cfg: AppConfig, value: SettingValue): void;
   validate(raw: unknown): SettingValue;
+  /** 可选：校验通过后执行持久副作用（如创建目录并探测可写）；返回清理函数供保存失败时调用。 */
+  prepare?(value: SettingValue): Promise<(() => Promise<void>) | void>;
   options?(cfg: AppConfig): SettingOption[];
   min?: number;
   max?: number;
@@ -67,6 +78,87 @@ const TERMINAL_GROUP: SettingGroupMeta = {
   title: "终端与读写",
   description: "这些技术设置由 broker 持久化，修改后对之后的操作立即生效。",
 };
+
+const WORKDIR_PROBE_TIMEOUT_MS = 5000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`探测超时（${ms} ms）`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+async function prepareWritableDirectory(dir: string): Promise<() => Promise<void>> {
+  let createdDir = false;
+  let probePath: string | null = null;
+  let cancelled = false;
+  const cleanup = async (): Promise<void> => {
+    if (probePath) {
+      const target = probePath;
+      probePath = null;
+      try {
+        await withTimeout(unlink(target), 1000);
+      } catch {
+        /* 清理失败不覆盖原始错误 */
+      }
+    }
+    if (createdDir) {
+      try {
+        // 只删除本次新建的空目录，绝不递归删除共享路径；若已有其它文件则保留。
+        await withTimeout(rmdir(dir), 1000);
+        createdDir = false;
+      } catch {
+        /* 目录非空或已不存在：保留现状 */
+      }
+    }
+  };
+
+  const work = (async () => {
+    let existing: Awaited<ReturnType<typeof stat>> | null = null;
+    try {
+      existing = await stat(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    if (cancelled) throw new Error("操作已取消");
+    if (existing) {
+      if (!existing.isDirectory()) throw new Error("目标不是文件夹");
+    } else {
+      await mkdir(dir, { recursive: true });
+      createdDir = true;
+      if (cancelled) throw new Error("操作已取消");
+    }
+    const probe = path.join(dir, `.ttyhub-write-probe-${process.pid}-${randomUUID()}`);
+    probePath = probe;
+    const handle = await open(probe, "wx");
+    probePath = probe;
+    try {
+      if (cancelled) throw new Error("操作已取消");
+      await handle.writeFile("ok", "utf8");
+    } finally {
+      await handle.close();
+    }
+    if (cancelled) throw new Error("操作已取消");
+    await unlink(probe);
+    probePath = null;
+    await access(dir, constants.R_OK | constants.W_OK);
+  })().catch(async (err) => {
+    await cleanup();
+    throw err;
+  });
+
+  try {
+    await withTimeout(work, WORKDIR_PROBE_TIMEOUT_MS);
+  } catch (err) {
+    cancelled = true;
+    await cleanup();
+    throw new AppError("BAD_REQUEST", `默认临时工作目录不可用：${dir}（${(err as Error).message}）`);
+  }
+  return cleanup;
+}
 
 function parseIntSetting(raw: unknown, min: number, max: number, message: string): number {
   const value = typeof raw === "string" ? Number(raw.trim()) : raw;
@@ -168,11 +260,38 @@ const DEFINITIONS: SettingDefinition[] = [
     validate: (raw) =>
       parseIntSetting(raw, 1024, 4194304, "默认单次读取上限必须是 1024–4194304 之间的整数（字节）"),
   },
+  {
+    key: "workspace.defaultDir",
+    group: TERMINAL_GROUP,
+    label: "默认临时工作目录",
+    description: "新建终端、打开目录选择器且未显式指定工作目录时使用；修改后立即对之后新建的会话生效，不会移动已有终端的当前目录。必须是本机可写的绝对路径，留空恢复默认临时工作目录。",
+    kind: "text",
+    placeholder: "留空恢复默认临时工作目录",
+    get: (cfg) => cfg.workspace.defaultDir || defaultWorkdirFor(cfg.workspace.defaultDir),
+    set: (cfg, value) => {
+      cfg.workspace.defaultDir = String(value);
+    },
+    validate: (raw) => {
+      if (typeof raw !== "string") throw new AppError("BAD_REQUEST", "默认临时工作目录必须是文本路径");
+      const trimmed = raw.trim().replace(/^"(.*)"$/, "$1").trim();
+      if (!trimmed) return "";
+      if (trimmed.includes("\0")) throw new AppError("BAD_REQUEST", "默认临时工作目录包含无效字符");
+      if (!path.isAbsolute(trimmed)) throw new AppError("BAD_REQUEST", "默认临时工作目录必须是绝对路径，例如 D:\\workspace 或 /home/user/work");
+      return path.resolve(trimmed);
+    },
+    prepare: async (value) => {
+      const dir = String(value);
+      if (!dir) return;
+      return prepareWritableDirectory(dir);
+    },
+  },
 ];
 
 const DEFINITIONS_BY_KEY = new Map(DEFINITIONS.map((definition) => [definition.key, definition]));
 
 export class SettingsService {
+  private updateQueue: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly config: AppConfig,
     /** 配置文件路径；测试或内存模式下省略时不落盘。 */
@@ -209,11 +328,21 @@ export class SettingsService {
     return {
       groups: [...groups.values()],
       values,
-      runtime: { projectRoot: root, defaultWorkdir: ensureDefaultWorkdir(root) },
+      runtime: { projectRoot: root, defaultWorkdir: effectiveDefaultWorkdirFor(this.config.workspace.defaultDir) },
     };
   }
 
-  update(body: unknown): SettingsView {
+  /** 串行执行更新，避免并发 PATCH 互相覆盖回滚快照或误删对方刚创建/使用的目录。 */
+  update(body: unknown): Promise<SettingsView> {
+    const run = this.updateQueue.then(
+      () => this.performUpdate(body),
+      () => this.performUpdate(body),
+    );
+    this.updateQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async performUpdate(body: unknown): Promise<SettingsView> {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new AppError("BAD_REQUEST", "请求体必须是 JSON 对象");
     }
@@ -232,20 +361,45 @@ export class SettingsService {
     const entries = Object.entries(updates);
     if (entries.length === 0) throw new AppError("BAD_REQUEST", "没有需要修改的设置项");
 
-    // 先全量校验，任何一项失败都不应用，避免批量更新只改了一半。
+    // 第一阶段：纯值校验。任何一项失败都不产生文件系统副作用。
     const normalized: { definition: SettingDefinition; value: SettingValue }[] = [];
     for (const [key, raw] of entries) {
       const definition = DEFINITIONS_BY_KEY.get(key);
       if (!definition) throw new AppError("BAD_REQUEST", `未知设置项：${key}`);
       normalized.push({ definition, value: definition.validate(raw) });
     }
-    const previous = normalized.map(({ definition }) => definition.get(this.config));
-    normalized.forEach(({ definition, value }) => definition.set(this.config, value));
+
+    // 第二阶段：校验全部通过后再执行持久准备（创建目录/写探针）；失败时清理本次新建内容。
+    const cleanups: Array<() => Promise<void>> = [];
     try {
-      if (this.file) saveConfig(this.config, this.file);
+      for (const { definition, value } of normalized) {
+        if (!definition.prepare) continue;
+        const cleanup = await definition.prepare(value);
+        if (typeof cleanup === "function") cleanups.push(cleanup);
+      }
+      // 回滚必须恢复修改前的原始配置值，不能用展示用 getter（workspace.defaultDir 会返回 effective 路径）。
+      const snapshot = JSON.parse(JSON.stringify(this.config)) as AppConfig;
+      normalized.forEach(({ definition, value }) => definition.set(this.config, value));
+      try {
+        if (this.file) saveConfig(this.config, this.file);
+      } catch (err) {
+        Object.assign(this.config, snapshot);
+        throw new Error(`保存配置失败：${(err as Error).message}`);
+      }
     } catch (err) {
-      normalized.forEach(({ definition }, index) => definition.set(this.config, previous[index]!));
-      throw new Error(`保存配置失败：${(err as Error).message}`);
+      for (const cleanup of cleanups.reverse()) {
+        try {
+          await cleanup();
+        } catch {
+          /* 清理尽力而为，不覆盖原始错误 */
+        }
+      }
+      throw err;
+    }
+    // 配置保存成功后才切换运行期覆盖；保存失败时旧目录继续生效。
+    setRuntimeDefaultWorkdir(this.config.workspace.defaultDir);
+    if (this.config.workspace.defaultDir) {
+      rememberUsableDefaultWorkdir(this.config.workspace.defaultDir, this.config.workspace.defaultDir);
     }
     return this.view();
   }

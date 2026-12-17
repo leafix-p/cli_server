@@ -96,6 +96,25 @@ describe("write semantics", () => {
     expect(j.chunks.some((c: any) => c.text.includes("ok"))).toBe(true);
   });
 
+  it("waitFor 非法 pattern 返回 400，服务继续可用且不产生写入或半行副作用", async () => {
+    const s = await newSession();
+    s.lineGuard.noteHumanChar();
+    const r = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${s.id}/write`,
+      headers: H,
+      payload: { data: "echo ok", mode: "line", cursor: 0, waitFor: { pattern: "(?m)bad" }, timeoutMs: 3000 },
+    });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().code).toBe("BAD_REQUEST");
+    expect(r.json().message).toContain("invalid pattern");
+    expect(writes.length).toBe(0);
+    expect(s.read0(0, 1024).chunks.length).toBe(0);
+
+    const list = await app.inject({ method: "GET", url: "/api/v1/sessions", headers: H });
+    expect(list.statusCode).toBe(200);
+  });
+
   it("viewer 写请求返回 403", async () => {
     const s = await newSession();
     const r = await app.inject({

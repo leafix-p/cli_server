@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
-import { LOCAL_PROFILE_ID, normalizeProfileInput, type RectLike } from "./shared";
+import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeOpacity, normalizeProfileInput, type CloseAction, type RectLike } from "./shared";
 
 export interface StoredProfile {
   id: string;
@@ -36,10 +36,13 @@ export interface DesktopPrefs {
   profiles: StoredProfile[];
   window?: WindowState;
   theme?: "dark" | "light";
+  closeAction: CloseAction;
+  /** 主窗口不透明度百分比（20–100），默认 99。 */
+  opacity: number;
 }
 
 function defaults(): DesktopPrefs {
-  return { version: 1, allowLan: false, activeProfileId: LOCAL_PROFILE_ID, profiles: [] };
+  return { version: 1, allowLan: false, activeProfileId: LOCAL_PROFILE_ID, profiles: [], closeAction: "ask", opacity: normalizeOpacity(undefined) };
 }
 
 export function encryptToken(token: string): string {
@@ -96,6 +99,8 @@ export class DesktopStore {
         profiles,
         window: raw.window && typeof raw.window === "object" ? raw.window : undefined,
         theme: raw.theme === "light" || raw.theme === "dark" ? raw.theme : undefined,
+        closeAction: normalizeCloseAction(raw.closeAction),
+        opacity: normalizeOpacity(raw.opacity),
       };
     } catch {
       // 配置文件损坏：备份后回到默认值，不阻塞启动

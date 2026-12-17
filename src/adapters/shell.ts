@@ -1,5 +1,6 @@
 import * as pty from "node-pty";
 import { ensureDefaultWorkdir } from "../core/workspace";
+import { powershellFamily, psReadLineInitScript } from "../core/shells";
 
 export interface ShellOptions {
   shell?: string;
@@ -8,6 +9,11 @@ export interface ShellOptions {
   cols: number;
   rows: number;
   env?: Record<string, string>;
+  /**
+   * Windows PowerShell / pwsh 专用：PSReadLine 历史文件路径。
+   * 字符串 = 重定向到该可写文件；null = 本次进程禁用历史保存；undefined = 不干预（兼容自定义参数/非 PowerShell）。
+   */
+  psReadLineHistory?: string | null;
 }
 
 export interface ShellHooks {
@@ -46,7 +52,14 @@ export class ShellAdapter {
   async start(): Promise<void> {
     const { shell, args, cwd, cols, rows, env } = this.opts;
     const spawn = this.deps.spawn ?? pty.spawn;
-    const proc = spawn(shell ?? defaultShell(), args ?? [], {
+    const command = shell ?? defaultShell();
+    let spawnArgs = args ?? [];
+    // 仅在默认交互启动（未传自定义参数）时注入初始化：先设置 PSReadLine 再进入交互循环，
+    // 避免它先尝试读写不可写的全局历史文件；用户自带 -Command/-File 等参数原样保留。
+    if (process.platform === "win32" && this.opts.psReadLineHistory !== undefined && spawnArgs.length === 0 && powershellFamily(command)) {
+      spawnArgs = ["-NoLogo", "-NoExit", "-Command", psReadLineInitScript(this.opts.psReadLineHistory)];
+    }
+    const proc = spawn(command, spawnArgs, {
       name: "xterm-256color",
       cols,
       rows,
@@ -71,7 +84,7 @@ export class ShellAdapter {
         for (const notify of this.exitWaiters.splice(0)) notify();
       }
     });
-    this.hooks.onSys("started", { shell: shell ?? defaultShell(), pid: proc.pid });
+    this.hooks.onSys("started", { shell: command, pid: proc.pid });
   }
 
   async write(bytes: Uint8Array): Promise<void> {

@@ -342,7 +342,7 @@ interface AuditRecord {
 | `rtscts` | boolean | serial | 硬件流控，默认 false |
 | `shell` | string | shell | 预设名（`powershell` / `pwsh` / `cmd` / `bash` / `wsl` 等，Linux 还支持 `sh` / `zsh`）或可执行文件绝对路径；缺省用配置 `shell.default` |
 | `args` | string[] | shell | 追加传给 shell 的参数 |
-| `cwd` | string | shell | 工作目录；未传或为空串时默认 `<项目根>/tmp_cli`（自动创建），显式路径原样使用 |
+| `cwd` | string | shell | 工作目录；未传或为空串时使用默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，均未设置时为 `<项目根>/tmp_cli`，自动创建），显式路径原样使用 |
 | `cols` / `rows` | number | shell | PTY 初始列/行数，默认 120 / 30 |
 | `writerPolicy` | string | 两者 | 可选：`shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`；写入 `params.writerPolicy` 并立即生效 |
 
@@ -433,7 +433,7 @@ curl -s -X PATCH http://127.0.0.1:8848/api/v1/sessions/<id> \
 | 条件 | 语义 | 建议用途 |
 | --- | --- | --- |
 | `silence: 800` | 最后一个 `out` 数据块之后静默 800 ms；进入等待时如果一直没有新数据，计时从请求到达时开始 | 串口、通用 |
-| `pattern: "done"` | 输出文本命中正则（JavaScript `RegExp` 语法；非法正则 400） | 找特定日志、等结束标记 |
+| `pattern: "done"` | 输出文本命中正则（JavaScript `RegExp` 语法；非法正则 400；单次匹配在隔离上下文执行并限制约 50ms，超时返回 400 `BAD_REQUEST`） | 找特定日志、等结束标记 |
 | `bytes: 4096` | `out` 原始字节数累计达到阈值：有未读 `out` 时按立即返回的这批数据累计，进入等待时从 0 开始累计新收到的 `out` | 分页拉大段 |
 | `idle: true` | 没有未读的 `out` 数据时立即返回，不等待 | 探测有没有新东西 |
 | `prompt: true` | 文本行尾像提示符（`PS ...>`、`X:\...>` 或行尾 `$`/`#`/`>`） | **仅 shell 会话**；串口不可靠 |
@@ -629,8 +629,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 ```json
 {
   "groups": [{ "id": "terminal", "title": "终端与读写", "description": "...", "items": [{ "key": "defaults.lineEnding", "label": "默认行结束符", "description": "...", "type": "select", "value": "cr", "options": [{ "value": "cr", "label": "CR · \\r（回车）" }] }] }],
-  "values": { "shell.default": "powershell", "defaults.lineEnding": "cr", "defaults.readTimeoutMs": 25000, "defaults.maxBytes": 262144 },
-  "runtime": { "projectRoot": "<项目根绝对路径>", "defaultWorkdir": "<项目根>/tmp_cli" }
+  "values": { "shell.default": "powershell", "defaults.lineEnding": "cr", "defaults.readTimeoutMs": 25000, "defaults.maxBytes": 262144, "workspace.defaultDir": "<当前默认工作目录>" },
+  "runtime": { "projectRoot": "<项目根绝对路径>", "defaultWorkdir": "<当前生效的默认工作目录>" }
 }
 ```
 
@@ -642,6 +642,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 | `defaults.lineEnding` | `cr` / `crlf` / `lf` | `mode:"line"` 写入追加的结束符 |
 | `defaults.readTimeoutMs` | 整数 1000–120000 | 未指定 `timeout` 的读取等待上限 |
 | `defaults.maxBytes` | 整数 1024–4194304 | 未指定 `maxBytes` 的单次读取上限 |
+| `workspace.defaultDir` | 空字符串或本机可写的绝对目录 | 未指定 `cwd` 的新终端/目录选择器默认目录；保存时自动建目录并立即生效、写回配置 `workspace.defaultDir`，留空清除覆盖并回退 `TTYHUB_WORKDIR` 或 `<项目根>/tmp_cli`；已有终端不变 |
 
 ## 终端、串口与目录
 
@@ -663,7 +664,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 | 查询参数 | 说明 |
 | --- | --- |
-| `path` | 省略或空字符串 `""` 时使用默认工作目录 `<项目根>/tmp_cli`；相对路径相对该默认目录解析；支持绝对路径。Windows 下单独的 `"C:"` 视作 `C:\`。非空路径原样处理（包括首尾空格）；含 NUL 字节返回 `BAD_REQUEST`；`path` 不是单个字符串返回 `BAD_REQUEST` |
+| `path` | 省略或空字符串 `""` 时使用当前默认工作目录（`workspace.defaultDir` 或 `TTYHUB_WORKDIR`，均未设置时为 `<项目根>/tmp_cli`）；相对路径相对该默认目录解析；支持绝对路径。Windows 下单独的 `"C:"` 视作 `C:\`。非空路径原样处理（包括首尾空格）；含 NUL 字节返回 `BAD_REQUEST`；`path` 不是单个字符串返回 `BAD_REQUEST` |
 
 响应：
 

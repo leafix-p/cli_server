@@ -49,7 +49,7 @@ export const MCP_INSTRUCTIONS = `TTYHub 是终端与串口会话 broker 的 MCP 
 - read_session({id, tailLines?, stripAnsi?, cursor?, silence?, pattern?, timeout?, maxBytes?})：tailLines(1–5000) 立即返回最近 N 行并忽略 cursor/等待；否则增量读（cursor 默认 0 读历史，只看新输出用 next；silence 默认 800；timeout 默认 25000；maxBytes 默认 256KiB；stripAnsi:true 去颜色）。more:true 时用返回 cursor 续读。
 - write_session({id, data, mode?, waitPrompt?, pattern?, timeoutMs?})：data 必填；mode 默认 line（line 自动加行结束符/半行保护，raw 原样）；waitPrompt:true 等提示符；pattern 为正则且优先于 waitPrompt；timeoutMs 默认 10000；两者都不给则写完即返回。串口或提示符不稳用 pattern，或写后 read_session 等静默。
 - signal_session({id, kind})：kind="int" 发 Ctrl-C；kind="break" 发 0x00。
-- create_session({kind, path?, baudRate?, shell?, args?, cwd?, name?, reuse?, cols?, rows?})：kind 必填 "shell"|"serial"；串口先 list_ports，path 必填，baudRate 默认 115200，reuse:true 只对同串口复用；终端 shell 省略用服务端默认，cwd 默认 tmp_cli，cols/rows 默认 120/30。返回会话 JSON（含新 id）。
+- create_session({kind, path?, baudRate?, shell?, args?, cwd?, name?, reuse?, cols?, rows?})：kind 必填 "shell"|"serial"；串口先 list_ports，path 必填，baudRate 默认 115200，reuse:true 只对同串口复用；终端 shell 省略用服务端默认，cwd 省略用服务端默认工作目录（默认 tmp_cli），cols/rows 默认 120/30。返回会话 JSON（含新 id）。
 - rename_session({id, name})：name trim 后 1–64 字符无控制字符。reconfigure_session({id, path?, baudRate?, shell?, cwd?, writerPolicy?})：至少一项；writerPolicy 取 shared|exclusive-lease|human-only（立即生效）。reconnect_session({id})：串口重开，终端只记事件不重启。close_session({id})：销毁会话并释放设备/租约。
 - wait_events({since?, kinds?, sessionId?, timeoutMs?, limit?})：长轮询协作事件（session_created/session_closed/session_state/session_renamed/session_reconfigured/lease_claimed/lease_released）。since 省略只看新事件，显式 since 返回 id>since；把 next 作为下次 since。timeoutMs 默认 25000、上限 30000；limit 默认 100、上限 500。
 - read_log({id, sinceSeq?, limit?, grep?})：读磁盘历史；grep 是区分大小写字面子串；sinceSeq 默认 1；limit 默认 2000（上限 10000）。
@@ -83,7 +83,7 @@ export const TOOLS: ToolDef[] = [
         baudRate: { type: "number", description: "串口波特率，默认 115200" },
         name: { type: "string", description: "会话显示名（可选）" },
         reuse: { type: "boolean", description: "仅对串口 path 生效：同一设备已有会话时直接复用而不是报 409" },
-        cwd: { type: "string", description: "终端工作目录；缺省为 broker 项目根下 tmp_cli" },
+        cwd: { type: "string", description: "终端工作目录；缺省使用服务端默认工作目录（workspace.defaultDir / TTYHUB_WORKDIR，未设置时为 broker 项目根下 tmp_cli）" },
         shell: {
           type: "string",
           description: "终端预设或可执行路径：powershell / pwsh / cmd / bash / wsl",

@@ -5,7 +5,8 @@ import { AppError } from "../../core/errors";
 import type { SessionRegistry } from "../../core/registry";
 import type { SessionService } from "../service";
 import type { Auth } from "../auth";
-import { toView, waitFor, type ReadView } from "./read";
+import { compileUntilPattern, toView, waitFor, type ReadView } from "./read";
+import type { Until } from "../../core/types";
 import type { LeaseManager } from "../../core/leases";
 import { assertSessionVisible, assertWriteAllowed } from "../policy";
 
@@ -61,6 +62,8 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
 
     // 写策略/租约门禁必须在取得写锁、调用 SessionService.write 之前：被拒时无 in chunk、无 lineGuard 变化。
     assertWriteAllowed({ session, config, identity, kind: "write", leases });
+    // 写入前先校验 waitFor.pattern：非法正则直接返回 400，不能先向 PTY/串口写入命令或触发半行保护。
+    compileUntilPattern(body.waitFor as Until | undefined);
 
     const controller = new AbortController();
     let settled = false;

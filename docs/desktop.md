@@ -1,8 +1,10 @@
 # cli server 桌面端
 
-> 独立桌面控制台：双击即用，不需要浏览器访问 IP，也不需要手动输入地址、端口或 token。桌面外壳的架构与交互参照了开源终端项目 [Tabby](https://github.com/Eugeny/tabby)。
+> 独立桌面控制台：双击即用，不需要浏览器访问 IP，也不需要手动输入地址、端口或 token。
 
 ![cli server 桌面端主界面：原生标题栏、连接切换与内嵌引擎里的终端会话](images/desktop-main.png)
+
+> 注：本页部分桌面截图为 v0.2.3 开发过程留下的历史验证截图，可能仍显示当时的默认透明度（80%）、底部状态入口或开发机绝对路径；当前界面、无登录/无底部入口布局与默认 90% 透明度以正文说明和 v0.2.4 实际安装包为准。
 
 ## 它解决什么
 
@@ -15,30 +17,75 @@
 | 要连另一台机器的 cli server | 标题栏「连接」窗口保存多台远程服务，一键切换；远程 token 用系统安全存储加密后落盘 |
 | 引擎没起来或远程不可达 | 显示本机可操作的错误页：原因、诊断日志、重试、切换连接、打开日志文件夹 |
 | 多设备协作 | 内嵌引擎仍是标准 cli server broker：浏览器、CLI、MCP、其他 AI 客户端可同时接入同一实例 |
+| AI 已在执行长任务，但我想关掉窗口 | 关闭时选择「最小化到托盘」：只隐藏窗口，内嵌引擎与终端会话继续运行，AI / MCP 连接不断；要停止时再从托盘显式退出 |
 
-> 「独立」指不依赖外部浏览器和浏览器地址栏。与 Tabby 一样，桌面界面基于 Electron（自带 Chromium 渲染引擎），不是 Win32 原生控件逐件绘制，也不依赖系统已安装的 Edge/WebView2 或浏览器。
+> 「独立」指不依赖外部浏览器和浏览器地址栏。桌面界面基于 Electron（自带 Chromium 渲染引擎），不是 Win32 原生控件逐件绘制，也不依赖系统已安装的 Edge/WebView2 或浏览器。
 
 ![启动占位页](images/desktop-splash.png)
 
 ## 快速使用
 
-### 便携版（Windows 10/11 x64）
+### 安装版（Windows 10/11 x64，推荐）
 
-从 [仓库 release 目录](../release/desktop/v0.2.0/) 取 `cli-server-desktop-v0.2.0-win-x64.zip`，解压到任意文件夹后双击 `cli-server-desktop.exe`。可执行文件已经带上应用图标与版本元数据，无需安装 Node.js、无需管理员权限、无需联网下载。
+从 [v0.2.4 发布目录](../release/desktop/v0.2.4/) 取 `cli-server-desktop-setup-0.2.4-x64.exe`，双击进入安装向导。默认按当前用户安装到 `%LOCALAPPDATA%\Programs\cli-server-desktop`（可选安装目录），不需要管理员权限；创建桌面与开始菜单快捷方式，完成后可直接启动。安装向导与卸载器由 electron-builder 的 NSIS 目标生成，安装包约 158 MB，内含与便携目录相同的 Electron/Node 运行时、内嵌 broker 与 Web 控制台，无需另装 Node.js、无需联网。
+
+- **安装前检查并关闭运行中的程序**：自举安装器启动时检测正在运行的 `cli-server-desktop.exe` / `cli-server-runtime.exe`（含 Electron 子进程与托盘实例）。检测到后交互模式先提示确认：若运行中版本支持 `--quit-request`，点击「确定」会向现有桌面端发送第二实例退出请求，由运行中的桌面端执行正常 `app.quit()`（停止内嵌引擎、保存窗口状态、销毁托盘），安装器等待相关进程全部退出后再继续安装；若为不支持退出请求的旧版本，安装器不再启动第二实例，而是读取其 `resources/app.asar` 确认能力后向旧版本主窗口发送 `WM_CLOSE` 关闭窗口请求，由旧版本按自身关闭行为退出或弹出确认；仍未退出时提示从托盘手动退出后点「重试」或取消。静默安装（`/S`）自动发起同样的关闭请求，若在等待时间内未能确认退出则返回非零退出码并中止安装。`--quit-request` 在桌面端启动最早期处理，不会探测或创建数据目录、不会启动窗口与引擎，即使数据目录不可写也能安静退出。
+
+安装版的数据固定保存在用户目录，不随安装位置或版本变化：
+
+- 首选 `%APPDATA%\cli-server-desktop`；该目录不可写时依次回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级的 `cli-server-desktop-data`（即 `$INSTDIR\..\cli-server-desktop-data`，位于安装目录之外）、`%TEMP%\cli-server-desktop`。安装包带有 `resources\install-mode.json` 标记，因此不会像便携版那样优先落到临时目录；这些位置都不在 `$INSTDIR` 内，卸载/升级不会随程序目录一起删除。
+- 数据包含窗口/主题/关闭行为偏好 `desktop-prefs.json`（远程 token 由系统安全存储加密）、`logs\engine.log`、`workspace\` 默认终端目录。只有实际数据目录不是默认 `%APPDATA%\cli-server-desktop`（即处于回退模式）时，内嵌引擎才在该目录生成独立的 `ttyhub\config.json`、`data\` 会话日志与 `data\psreadline\` 历史；默认模式下内嵌引擎仍使用 `~/.ttyhub/config.json` 与其 `data\` 目录（桌面 `workspace\`、日志与偏好仍在 `%APPDATA%\cli-server-desktop`）。应用菜单「关于 cli server」会显示当前实际数据目录。
+- 卸载只删除程序文件，不删除上述用户数据；以后重装仍沿用原配置。升级使用相同 `appId`，已有安装（含自定义安装目录与“所有用户”模式）沿用注册表中的安装位置，覆盖程序但保留数据。
+- **代码签名与 SmartScreen**：最终安装包、入口启动器、运行时用本机自签名发布者证书 `CN=cli server, O=cli server`（SHA1 `71203D18AE9DC862817A967C0A07AE04B826448D`，有效期 2029-12-16）做 Authenticode + RFC3161 时间戳签名，公钥为发布目录里的 `cli-server-local-codesign.cer`，私钥仅存于当前用户证书存储。在受限自动化环境里，签名后真实 Explorer 双击仍触发 SmartScreen；展开详情后发行者从「发布者未知」变为 `cli server, cli server`，但证书无公共声誉，所以警告不会仅靠自签名消失。确认哈希/来源后可点「更多信息 → 仍要运行」一次。要面向其他用户真正消除拦截，需要公开受信任 CA 签发的代码签名证书（EV 通常立即有声誉，OV/新证书仍需积累）或 Microsoft Store 等受信任分发；本机无法生成公共受信任证书。安装/卸载不主动关闭其他正在运行的 broker。
+
+![cli server 安装向导：默认为当前用户安装，可改安装位置](images/desktop-installer-welcome.png)
+
+### 便携版（可选，Windows 10/11 x64）
+
+从 [v0.2.4 发布目录](../release/desktop/v0.2.4/) 取 `cli-server-desktop-v0.2.4-win-x64.zip`，解压到任意文件夹后双击 `cli-server-desktop.exe`。可执行文件已经带上应用图标与版本元数据，无需安装 Node.js、无需管理员权限、无需联网下载。便携版默认同样使用 `%APPDATA%\cli-server-desktop`（同一账户下会与安装版共享这份数据）；只有不可写时才回退到 `%TEMP%\cli-server-desktop` 与解压目录的 `portable-data`，换解压目录/版本不会自动迁移。需要与安装版隔离或长期保留数据，可设置 `CLI_SERVER_DESKTOP_USER_DATA` 指向独立目录，或改用安装版。
 
 启动后应看到：
 
 1. 墨绿色启动页，提示「正在启动本地引擎…」；
 2. 主窗口出现，标题栏左侧是 `cli server` 和带绿点的「本地引擎」胶囊；
-3. 左下角显示「已登录: operator · 本地工作区」；
+3. 桌面端直接进入工作区，界面不显示登录页、token 输入框、退出登录按钮，左下角也不再显示头像、身份或设置入口；按 `Ctrl+,` 或从标题栏汉堡菜单/「文件」菜单/托盘菜单打开原生「设置」窗口；
 4. 点「添加会话」即可创建本地终端（PowerShell / pwsh / cmd / bash / wsl）或串口会话，终端交互、主题、导出日志、实时保存、MCP 与「智能体接入」等功能与 Web 控制台一致。
 
 打包目录里的 `使用说明.txt` 是离线版速查，下面是要点：
 
 - **不能只复制一个 exe**：`cli-server-desktop.exe` 是入口启动器，同目录的 `cli-server-runtime.exe`、`resources\broker\`、`locales`、`*.dll/*.pak/*.bin` 都是运行所需。
-- **关闭窗口即退出**：由桌面端启动的内嵌引擎、它持有的终端/串口会话会随之关闭；如果桌面端复用的是一个已经在运行的 broker，则不会关闭那个外部实例。
-- **数据位置**：首选 `%APPDATA%\cli-server-desktop`；该目录不可写时依次回退到 `%TEMP%\cli-server-desktop`、程序目录旁的 `portable-data`。日志在数据目录的 `logs\engine.log`（token 已打码）。
+- **关闭窗口先选择**：点击 × 默认询问「最小化到托盘 / 退出 cli server / 取消」，可勾选记住选择。最小化到托盘只隐藏窗口，内嵌引擎及 AI / MCP 连接继续；只有选择退出才关闭由桌面端启动的引擎，复用的外部 broker 不受影响。托盘常驻与退出细节见下文。
+- **数据位置（便携版）**：首选 `%APPDATA%\cli-server-desktop`（与安装版同账户共享）；该目录不可写时依次回退到 `%TEMP%\cli-server-desktop`、程序目录旁的 `portable-data`。日志在数据目录的 `logs\engine.log`（token 已打码）。只有回退模式下才在该数据目录生成独立的 `ttyhub\config.json`、`data\` 与 `data\psreadline\`；默认模式下内嵌引擎沿用 `~/.ttyhub/config.json` 与其 `data\` 目录。
 - **启动兼容性**：部分远程桌面/受限终端里 Electron 会在进入应用代码前崩溃。启动器先以常规参数（仅禁用软件光栅化回退）启动真实运行时；若 2.5 秒内非零退出，才自动追加 `--no-sandbox` 重试一次。普通桌面环境保留 Chromium 沙箱。也可以手动执行 `cli-server-runtime.exe --no-sandbox --disable-gpu --disable-software-rasterizer` 排障。
+
+**v0.2.4 稳定性修复（Windows x64 安装版 / 便携版）**：
+
+- **非法 pattern 不再导致引擎进程退出**：`read` / `write` 的 `until.pattern` / `waitFor.pattern` 在进入等待或订阅前先校验并预编译；非法正则返回 `400 BAD_REQUEST`，不再从输出事件回调抛出未捕获异常从而结束 broker 进程、丢失内存中的全部会话。
+- **订阅与日志异常隔离**：会话订阅者抛错不会打断数据写入或其他订阅者；journal 后台落盘失败只记录错误，不会产生未处理 Promise rejection；删除会话时日志收尾失败也不会阻止终端关闭与设备释放。
+- **已删除会话关闭处理**：点击关闭已被其它客户端或 MCP `close_session` 删除的会话时按已关闭处理，清理本地标签并刷新列表；关闭按钮增加防重复提交。
+- **版本号与产物**：桌面端版本升级为 0.2.4，重新生成安装包与便携包；详细变更与 SHA256 见 [v0.2.4 发布说明](../release/desktop/v0.2.4/RELEASE-NOTES.md)。
+
+**v0.2.3 新增统一「设置」与无登录界面（Windows x64 安装版 / 便携版，版本号不变）**：
+
+- **桌面界面不再提供登录/退出功能**：桌面端启动仍由主进程自动取得本机会话或已保存的远程凭据，但界面完全移除 Web 登录页、Access token 输入框、「记住 token」、登录/退出按钮。**左下角原来的身份/系统设置入口已整体移除**（`#status` 隐藏并退出按钮语义），桌面主界面不再有任何底部设置入口。自动进入失败时仅显示原因与「重新连接」「连接管理…」，不显示登录表单。浏览器与普通 Web 控制台仍保留原登录、角色提示与退出功能；服务端鉴权未取消。详见下文「桌面适配」与验证记录。
+
+- **一个原生「设置」窗口合并全部配置**：原左下角的 Web 系统设置（默认终端、默认行结束符、默认读取等待上限、默认单次读取上限）与桌面外观（默认临时工作目录、窗口透明度）全部并入同一个桌面风格窗口。`Ctrl+,` 或标题栏汉堡菜单 /「文件」菜单 / 托盘右键 →「设置…」打开；窗口标题、页面主标题均改为「设置」，不再叫「桌面设置」。整窗复用桌面设置原有的深色/浅色颜色令牌、青绿强调色、圆角卡片、图标与底部保存栏，不再弹出 Web 风格系统设置对话框。下文「设置（统一的桌面端原生窗口）」详述。
+
+- **默认临时工作目录可修改**：在统一设置窗口输入当前服务所在机器的可写绝对路径或点「选择文件夹…」（本地连接），保存后立即对之后新建的终端与目录选择器生效，无需重启内嵌引擎，也不移动已有终端；留空保存恢复默认数据目录下 `workspace`。持久化到活动服务配置 `workspace.defaultDir`。
+- **窗口透明度可调**：同一窗口的滑块可调 `20%–100%` 整数百分比，默认 **99%**；拖动滑块时主窗口实时调用 `setOpacity` 预览，点击「保存并应用」后写入 `desktop-prefs.json` 的 `opacity` 并重启自动恢复；取消或直接关闭设置窗口则恢复为已保存值。已有偏好里的显式值（包括先前保存的 80%）保持不变；仅未设置或损坏时回退新的默认 99%。设置窗、原生对话框、托盘菜单保持不透明便于阅读。
+- **统一提交与失败保护**：透明度滑块拖动时实时预览主窗口；其余页面只标记未保存更改，点击一次「保存并应用」同时应用终端/读写设置、目录、透明度的修改。后端项由活动服务 `settings` 接口整批校验并落盘，成功后更新桌面偏好；任何服务端校验失败都不修改任何一项（含透明度），主窗口透明度恢复为已保存值，界面显示原因并保留输入。
+
+**v0.2.2 新增安装版与托盘驻留**：
+
+- 新增 Windows x64 安装向导与卸载器；安装版优先使用固定的 AppData 用户数据目录，卸载保留数据，解决便携版换目录后“数据每次都像没保存”的问题。
+- 关闭窗口可选择最小化到系统托盘保持服务运行；新增托盘图标与菜单、记住关闭行为、应用菜单入口；隐藏期间内嵌引擎、终端会话、MCP / HTTP / WebSocket 客户端继续工作。
+- 桌面端同时继续发布 v0.2.2 便携目录；旧版 v0.2.1 的内容不变。
+
+**v0.2.1 修复**（v0.2.0 用户请换用 v0.2.1 或更新的版本并重新创建 PowerShell 会话）：
+
+- Windows PowerShell / pwsh 不再读写用户全局 PSReadLine 历史，避免受限账户或便携模式启动时刷出「ConsoleHost_history.txt 访问被拒绝」并在提示符前残留 `ưm` 一类乱码前缀；历史改存到应用数据目录的 `data\psreadline\ConsoleHost_history.txt`。
+- 终端文本区右键会打开「复制 / 粘贴 / 剪切 / 全选」菜单；无选区时复制、剪切置灰，仍可粘贴或全选。原有左键拖选后的就近菜单保留。
+- 桌面端未指定工作目录的新终端默认落在应用数据目录的 `workspace\`，不再显示或写入安装目录下的 `resources\broker\tmp_cli`。
 
 ### 从源码运行
 
@@ -60,16 +107,24 @@ npm run desktop:start          # 开发模式打开桌面窗口
 
 > 本仓库当前环境的 `npm run build` 受限说明：交付时使用的 Web 产物由等价的 Vite 配置构建后放入暂存目录；正常开发机直接 `npm run build` 即可。`desktop:assemble` 支持 `--web <目录>`、`--dist <目录>`、`--runtime <node.exe>`、`--skip-install` 覆盖来源。
 
-### 重新打包 Windows 便携版
+### 重新打包 Windows 便携版与安装版
 
 前置：已完成上面的 `npm run build`、`npm --prefix desktop install`、`npm run desktop:build`、`npm run desktop:assemble`。Windows 自带 .NET Framework 4.x 的 `csc.exe`（系统目录里通常已有）用于编译启动器。
 
 ```powershell
 npm run desktop:package
-# 产物：release/desktop/v0.2.0/cli-server-desktop-v0.2.0-win-x64/
+# 产物：release/desktop/v0.2.4/cli-server-desktop-v0.2.4-win-x64/
+npm run desktop:installer
+# 安装程序：release/desktop/v0.2.4/cli-server-desktop-setup-0.2.4-x64.exe
 ```
 
-打包用 `@electron/packager`：应用代码、启动页、错误页、连接管理页、图标进入 `resources/app.asar`（约 0.2 MB）；内嵌 broker 放在 `resources/broker`（约 192 MB，含约 103 MB 生产依赖与 92 MB 自带 Node 24 运行时）；整个目录约 561 MB。首次打包若本机没有 Electron 缓存需要下载对应版本；发布物目录结构与启动器编译已由 `desktop/scripts/package.mjs` 固化。
+打包用 `@electron/packager`：应用代码、启动页、错误页、连接管理页、图标进入 `resources/app.asar`（约 0.4 MB）；内嵌 broker 放在 `resources/broker`（约 192 MB，含约 103 MB 生产依赖与 92 MB 自带 Node 24 运行时）；整个目录约 561 MB。首次打包若本机没有 Electron 缓存需要下载对应版本；发布物目录结构与启动器编译已由 `desktop/scripts/package.mjs` 固化。
+
+安装版由 `desktop/scripts/build-installer.mjs` 生成：它把上一步的便携目录复制到 `desktop/build/installer-stage`，加入 `resources/install-mode.json` 与 `INSTALLED-README.txt`，再由 `electron-builder`（`desktop/electron-builder.yml`，NSIS 辅助安装向导、`perMachine:false`、`deleteAppDataOnUninstall:false`）压成 Setup.exe，成功后删除暂存目录。入口 exe 仍是 `cli-server-desktop.exe`，启动器/运行时/自带 broker 与原打包一致。首次构建需联网下载 NSIS/7zip 工具到 `desktop/build/eb-cache`；NSIS 的临时目录固定到 `desktop/build/nsis-temp`；构建日志与中间产物在 `desktop/build/installer-out`，不进入版本库。
+
+**安装自举层（解决受限会话 TEMP 不可写）**：`electron-builder` 直接产出的 NSIS 程序会先把插件解到运行进程继承的 `TEMP/TMP`；实测在受限 Windows 会话中双击会立刻报 `NSIS Error: Error writing temporary file. Make sure your temp folder is valid.`，而且默认 `%LOCALAPPDATA%\Programs` 也可能不可写。最终交付的 Setup.exe 不是裸 NSIS 包，而是 `desktop/launcher/InstallerBootstrapper.cs` 编译的 .NET Framework 4.x 自举启动器（`winexe`、`anycpu`，约 70 KB 代码 + 内嵌约 166 MB 的已签名 NSIS 载荷资源 `cli-server-inner.bin`）。它：① 依次用可写探针检查 `%TEMP%`、`%TMP%`、`%LOCALAPPDATA%\Temp`、安装器所在目录、当前目录，创建本进程专用的 `.cli-server-setup-<pid>-<随机>` 目录；② 安装位置：调用方显式传 `/D=` 时校验并尊重；否则若注册表已有 `InstallLocation`（含自定义目录、所有用户安装）则不传 `/D=`，让 NSIS 沿用旧目录和向导选择的安装模式；默认 `%LOCALAPPDATA%\Programs\cli-server-desktop` 可写时同样不传 `/D=`，由向导决定 per-user/all-users；只有默认目录不可写且没有既有安装时，才回退到安装器旁的 `<安装包目录>\installed\cli-server-desktop` 并传 `/D=`；③ 把内嵌载荷写到专用临时目录，以 `TEMP=TMP=TMPDIR=该目录` 启动子进程，透传调用方其余参数（`/allusers`、`/currentuser` 等）并按需补 `/S`，`/D=` 放在参数最后；④ 安装成功后从注册表（`HKCU/HKLM\Software\<appId GUID>`）与常见位置读取实际版本匹配的 `cli-server-desktop.exe`（不再按预选目录校验），退出码 1 视为用户取消不报错；交互模式显示实际版本与安装目录，最后清理专用临时目录。启动器不修改系统环境变量、不关闭安全软件、不绕过 SmartScreen。构建时先给内层 NSIS 签名再嵌入，外层启动器再签名；两者都带版本资源与时间戳。用户在能写默认路径的普通桌面会话看到正常中文向导；受限会话看到的目标路径自动落在可写的安装包旁目录。`desktop/electron-builder.yml` 的 `appId` 是升级/卸载标识，发布后不要修改（`InstallerBootstrapper.cs` 内的 `AppGuid` 与 `appId` 对应，修改时需同步）。
+
+代码签名由 `desktop/scripts/code-sign.mjs` 完成：优先读环境变量 `CLI_SERVER_SIGN_CERT_SHA1`，否则读取 ignored 的本机状态 `desktop/build/codesign-local.json`（只存公开指纹，不存私钥），再退到当前用户 `Cert:\CurrentUser\My` 中主题为 `CN=cli server, O=cli server` 的代码签名证书；没有证书时打印告警并继续打未签名开发包，`CLI_SERVER_SKIP_SIGN=1` 可显式跳过。`package.mjs` 编译启动器后给 `cli-server-desktop.exe`、`cli-server-runtime.exe` 签名；`build-installer.mjs` 用已签名的发布目录压 NSIS，再给最终 Setup.exe 签名；`electron-builder.yml` 设置 `signExecutable: false`（连同 `signAndEditExecutable: false`）并移除 `CSC_LINK`/`WIN_CSC_LINK` 等环境变量，确保内层安装器/卸载器不会被 electron-builder 二次签名。`signtool.exe` 来自 `@electron/windows-sign/vendor`，时间戳为 `http://timestamp.digicert.com`（可用 `CLI_SERVER_SIGN_TIMESTAMP_URL` 覆盖）。这是**自签名发布者证书**，能提供可验证的发布者身份显示，但不等同于公共受信任代码签名，不能消除 SmartScreen 对新证书/未知声誉的警告；内层 `Uninstall cli-server-desktop.exe` 未单独签名。正式对外分发请用公共 CA 证书替换签名身份。
 
 ## 界面与操作
 
@@ -82,8 +137,39 @@ npm run desktop:package
 - **拖拽窗口**：标题栏空白区域是 `-webkit-app-region: drag`，所有按钮、链接单独设为 `no-drag`。
 - **品牌与连接胶囊**：`›_ cli server` 后面是「本地引擎」或当前远程连接名。绿点表示已就绪；点击打开连接管理。
 - **汉堡菜单**：在鼠标位置弹出应用菜单，内容与原生应用菜单一致。浏览器访问时这些元素全部 `display: none`，不会影响原 Web 控制台。
-- **主题按钮与 GitHub 链接**：原侧栏顶部的主题切换移到标题栏并驱动整个原生窗口；GitHub 链接交给系统默认浏览器打开，不在应用内导航。
-- **桌面适配**：登录后原 Web 侧栏的品牌顶栏隐藏，保留侧栏背景、会话导航与底部身份区；页面内容整体下移 44 px；登录页由桌面标题栏承担品牌入口。桌面端自动登录，不再显示「退出登录」。
+- **主题按钮与关于入口**：原侧栏顶部的主题切换移到标题栏并驱动整个原生窗口；原 GitHub 图标改为 i（信息）按钮，点击打开页面内「关于」界面（当前版本、运行方式与 GitHub 仓库入口），仓库链接交给系统默认浏览器打开，不在应用内导航。原生菜单「帮助 → 关于 cli server」仍保留系统对话框（环境、连接、数据目录等桌面信息）。
+- **桌面适配（无登录界面、无底部设置入口）**：`index.html` 在解析正文前检测 `window.cliServerDesktop` 并标记 `html.desktop-shell`，CSS 从首帧起隐藏 `#loginBox`、`#logout` 与 `#status`；主脚本也设置其 `hidden` 并移除桌面端 `#status` 的按钮角色、tabindex 与可访问性属性，不进入可访问性树。主进程仍通过受控的 `getBootstrap` 把一次性会话凭据交给页面，`login()` 仅在后台建立内存会话（不写 localStorage），保留服务端真实角色与权限。页面不渲染手动登录、token 输入、记住 token、登录或退出按钮，左下角身份/设置按钮也不再显示；系统设置不再由页面内 Web 弹窗打开，改由原生「设置」窗口统一承载。自动进入失败时显示桌面专属提示与「重新连接」「连接管理…」，不会回退到登录表单。浏览器/远程 Web 控制台不标记 desktop-shell，原有登录、已登录身份、退出与页面内系统设置完全保留。原 Web 侧栏品牌顶栏隐藏，保留侧栏背景与会话导航；页面整体下移 44 px。
+
+### 设置（统一的桌面端原生窗口）
+
+![统一设置窗口：桌面主题下的默认临时工作目录与窗口透明度](images/desktop-preferences.png)
+
+![同一个设置窗口向下滚动：终端与读写的下拉框、数字输入与单位](images/desktop-settings-terminal.png)
+
+打开方式：按 `Ctrl+,`，或标题栏汉堡菜单、应用「文件」菜单、托盘右键菜单里的「设置…」。窗口为不透明的模态子窗口（默认 760×820，最小 640×600），标题 `设置 · cli server`，页面主标题「设置」，复用桌面设置/连接管理的深浅色颜色令牌、圆角卡片、强调色图标与固定底部保存栏。桌面端不再显示原 Web 系统设置弹窗，左下角也没有任何设置入口；普通浏览器 Web 控制台仍保留自己的登录、身份区与页面内系统设置。
+
+- **终端与读写（原 Web 系统设置全部内容）**：窗口向当前活动服务 `GET /api/v1/settings`，按 `groups[].items` 动态渲染除 `workspace.defaultDir` 之外的设置项（工作目录在上方专用卡片中，不重复）。当前为「默认终端」下拉（powershell / pwsh / cmd / bash / wsl 等可用 shell）、「默认行结束符」下拉（CR / CRLF / LF）、「默认读取等待上限」数字（1000–120000，步长 1000，单位 ms）、「默认单次读取上限」数字（1024–4194304，步长 1024，单位字节）。控件在统一桌面主题中绘制：深色输入底、青绿焦点环、右对齐等宽数字与单位。服务端 `DEFINITIONS` 仍是唯一登记处，字段说明、选项、最小/最大值与单位全部来自接口；与 Web 系统设置操作的是同一份配置（`shell.default`、`defaults.lineEnding`、`defaults.readTimeoutMs`、`defaults.maxBytes`）。
+- **默认临时工作目录**：专用卡片支持输入当前服务所在机器的绝对路径或点「选择文件夹…」（本机连接时由 Electron 原生文件夹选择器选择）；修改只影响之后新建的终端与目录选择器，不重启引擎、不移动已有终端。保存时后端的 `workspace.defaultDir` 校验会自动创建不存在目录并做写探针，拒绝相对路径、普通文件、非法或不可写路径；留空或「恢复默认」保存后清空覆盖回到默认目录。
+- **窗口透明度**：滑块 `20%–100%` 整数百分比，初始/旧偏好缺失默认 `99%`（`DEFAULT_OPACITY=99`，0–19/101+、小数、非数字也回退99）；已保存的合法整数不迁移，例如旧偏好明确记录的 `80` 仍以80%启动。每次创建主窗口即按偏好调用 `BrowserWindow.setOpacity(opacity/100)`，在 Windows 上表现为分层窗口 `WS_EX_LAYERED` + Alpha；拖动滑块时通过 `preferences:preview-opacity` 实时调用 `setOpacity` 预览（不写偏好），保存后写回 `desktop-prefs.json`，关闭设置窗口恢复已保存值。仅主窗口（包括其终端内容与标题栏整体）透明，设置窗和消息框不透明。Windows/macOS 支持；Linux 上 Electron 不支持窗口透明度时保持不透明，设置仍可保存。
+- **活动连接与权限**：主进程仅为当前活动连接（本地内嵌/复用的 broker，或已保存的远程 cli_server）在内存中使用 `operator` 或已加密保存的 token 读写设置，不把 token交给设置页面。连接后先查 `/api/v1/whoami`：`operator` 可编辑；`agent`/`viewer` 时字段只读并显示「只读」标记，仍可调整本地窗口透明度。角色查询失败或接口不可达时显示具体原因并标记「不可用」，不会把 operator 误判成只读角色。设置窗口绑定打开时的连接目标；切换活动连接会自动关闭设置窗，且保存时若发现连接已切换会拒绝写入。远程连接时隐藏本机文件夹选择按钮并提示路径指远程主机，文本保存会在远程服务上校验与生效。连接未就绪、凭据失败或接口不可达时显示原因，目录/技术字段禁用，透明度仍可用。
+- **交互、校验与原子性**：透明度滑块拖动时实时预览主窗口透明度（不写偏好）；下拉、数字输入与目录输入只标记「有未保存的更改」，不提前改配置。点击「保存并应用」时先在页面校验数字为空/非整数/超出字段范围并给出可读提示（不发请求）；再把改动字段、透明度与打开设置时的连接目标标识一起交给主进程。主进程先校验连接目标未切换（切换后拒绝并提示重新打开设置）；再按需写入本地 `desktop-prefs.json.opacity`（失败则恢复窗口透明度并直接返回，不触碰服务端）；然后通过活动服务一次 `PATCH /api/v1/settings { values: 改动项 }` 做整批校验并持久化，失败时回滚本地透明度并恢复窗口透明度。成功后直接使用 PATCH 返回的最新设置视图刷新控件（纯透明度修改无需再次读取服务端），应用窗口透明度并显示绿色「已保存并立即生效」。任一项服务端校验失败时整批不改、透明度也不改，界面显示服务端原因并保留用户输入；没有改动时保存按钮禁用。取消/Esc 关闭且不应用未保存更改，并恢复拖动预览前的已保存透明度。
+
+### 系统托盘与关闭行为
+
+- **关闭窗口时三选一**：首次（默认 `closeAction: "ask"`）点击窗口 × 会弹出原生对话框「关闭窗口后要如何处理？」：`最小化到托盘`（默认按钮）、`退出 cli server`、`取消`。说明文字明确告知托盘会保持引擎与 AI / MCP 连接、退出会断开由桌面端启动的引擎；勾选「记住我的选择，下次不再询问」后写入 `desktop-prefs.json` 的 `closeAction`，下次直接按所选动作执行。旧版本偏好没有该字段或值损坏时自动回退为 `ask`。
+- **最小化到托盘**：只调用窗口 `hide()`，窗口对象、渲染进程与主进程都保持；内嵌 broker 完全不受影响，AI / MCP / HTTP / WebSocket 客户端与终端会话继续工作。`webPreferences.backgroundThrottling=false` 避免隐藏时渲染层定时器被节流。首次隐藏用系统托盘气泡提示仍在后台运行及如何恢复。
+- **托盘图标**：使用应用自有 `assets/icon.ico`。左键单击/双击或点击气泡恢复并聚焦主窗口；再次运行桌面快捷方式通过 `requestSingleInstanceLock`/`second-instance` 唤回已隐藏窗口而不是启动第二个实例。右键菜单包含：显示主窗口、新建会话、当前状态（本地为“内嵌引擎运行中 · URL”/“已连接本机引擎 · URL”，远程为“远程控制台：名称”，未运行为“引擎未运行”）、`关闭窗口时` 单选子菜单（每次关闭时询问 / 最小化到托盘（保持 AI 连接）/ 直接退出（停止桌面端））、`退出 cli server（结束内嵌引擎）`。托盘提示文字在隐藏时为「cli server — 后台运行中（AI 连接保持）」。
+- **在哪里修改偏好**：关闭提示的“记住我的选择”只是快捷方式；之后可在托盘图标右键 →「关闭窗口时」、标题栏汉堡菜单或应用「文件」菜单的「关闭窗口时」随时改回每次询问/直接退出。应用「窗口」菜单与汉堡菜单也提供「最小化到托盘（保持 AI 连接）」立即隐藏。切换后偏好立即落盘并同步所有菜单的单选勾选状态。
+- **如何真正退出**：托盘菜单「退出 cli server（结束内嵌引擎）」、应用“退出”或 `closeAction: "quit"` 时点击 ×。这些都走 `app.quit()` → `before-quit` 先停止由桌面端启动的引擎并销毁托盘图标，再关闭窗口退出进程；已隐藏的窗口不会阻止退出。复用外部 broker 的模式下退出只停止桌面端，不关闭外部 broker。
+
+### 终端交互与 PowerShell 历史
+
+![终端右键操作菜单：复制/粘贴/剪切/全选，PowerShell 提示符与输出无历史报错和乱码前缀](images/desktop-terminal-menu.png)
+
+- **右键菜单**：在终端文本区任意位置右键（无论是否已有选区）弹出终端操作条：`复制`、`粘贴`、`剪切`、`全选`。没有选区时 `复制`/`剪切` 置灰并给出提示，可直接 `粘贴` 或先 `全选`；`全选` 只改变本地选区，不再向 PTY 发送字节，只读 viewer 也可用。有选区后再次右键即可复制或剪切；`剪切` 的语义仍是复制成功后清本地选区，不删除终端历史。`Esc`、点击菜单外部、滚轮/方向键滚动视口或切换标签会收起菜单。Electron 没有默认网页右键菜单，因此由控制台自绘；浏览器直接访问 Web 控制台同样生效。
+- **左键拖选保留**：在终端里用左键拖选非空文本，释放后菜单仍出现在选区旁，与右键共用同一套菜单与动作校验。
+- **PowerShell 历史隔离**：Windows 上的 `powershell`（Windows PowerShell 5.1）与 `pwsh`（PowerShell 7）默认以交互方式启动时，broker 在 `config.dataDir/psreadline/ConsoleHost_history.txt` 准备专用历史文件，并用 `-NoLogo -NoExit -Command "Set-PSReadLineOption -HistorySavePath '<该文件>'"` 先完成设置再进入提示符。这样既不触碰用户的 `%APPDATA%\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt`，也不会因受限进程无法写 APPDATA 而在首屏报错或混入终端重绘乱码。历史目录无法准备时退化为仅该进程 `-HistorySaveStyle SaveNothing`；用户显式传入自定义 `args`（如 `-File`/`-Command`）时原样保留，不改写启动参数。Windows PowerShell 的启动会因此不再显示版权横幅，保留用户配置的提示符（如 conda 的 `(base)`）。
+- **默认工作目录**：桌面端启动内嵌引擎时设置 `TTYHUB_WORKDIR=<应用数据目录>/workspace` 并创建该目录；新建终端未填 `cwd` 或目录选择器留空时使用它。普通 `serve` 不设置该环境变量，未保存 `workspace.defaultDir` 时按配置回退 `<项目根>/tmp_cli`，保存了则优先使用 `workspace.defaultDir`；`TTYHUB_WORKDIR` 的通用行为见 [配置](configuration.md#环境变量)。
 
 ### 连接管理
 
@@ -120,7 +206,7 @@ npm run desktop:package
 | 开发者工具 | 应用菜单「视图」 | 排查渲染层 |
 | 最小化 / 关闭窗口 | 应用菜单「窗口」 | 原生 role |
 | 打开日志文件夹 | 无 | 系统文件管理器打开数据目录的 `logs` |
-| 关于 cli server | 无 | 版本、Electron/Chromium/Node 版本、当前连接、引擎模式、Tabby 参照声明 |
+| 关于 cli server | 无 | 版本、Electron/Chromium/Node 版本、当前连接、引擎模式 |
 | 退出 cli server | 无 | 应用菜单「文件」/ 弹出菜单末项 |
 
 编辑菜单提供撤销/重做/剪切/复制/粘贴/全选原生 role，保证输入框与终端粘贴等快捷键正常。
@@ -129,7 +215,7 @@ npm run desktop:package
 
 - 默认 1440×900，最小 1024×680；记住普通状态下的位置、尺寸与最大化状态，换显示器/分辨率后若可见区域不足 160×80 自动回退居中。
 - `app.requestSingleInstanceLock()`：再次启动会恢复并聚焦已有窗口。
-- `show: false` + `ready-to-show`；启动页先出现，引擎就绪并过了最短展示时间（默认 500 ms，可用 `CLI_SERVER_DESKTOP_SPLASH_MIN_MS` 调整）再加载控制台，避免闪现登录框或半成品布局。
+- `show: false` + `ready-to-show`；启动页先出现，引擎就绪并过了最短展示时间（默认 500 ms，可用 `CLI_SERVER_DESKTOP_SPLASH_MIN_MS` 调整）再加载控制台，并在进入已自动认证的控制台前隐藏首屏；桌面端 CSS 与内联预标记保证登录框不会闪现。
 
 ## 架构
 
@@ -165,24 +251,10 @@ npm run desktop:package
 
 - **引擎是独立 broker 子进程，不是库调用**：串口/PTY 原生模块由自带 Node 运行时加载，与 Electron ABI 解耦；桌面端退出或崩溃不会把 broker 与 Electron 渲染进程绑死在同一地址空间。桌面端只是它的第一个客户端。
 - **为什么打包 broker 到 `resources/broker`**：`node-pty`、`serialport` 有原生 `.node` 文件，放在 asar 外、由同包自带的 `node.exe` 运行最稳妥；Web 控制台仍是同一套 `public/`，不维护第二份终端实现。
-- **自动登录只走内存**：`preload` 通过同步/异步 `ipcRenderer.invoke` 向主进程取当前目标的 token；主进程校验 sender 必须是主窗口，连接窗口的 IPC 也各自校验来源。渲染层 `nodeIntegration: false`、`contextIsolation: true`，只通过 `contextBridge` 暴露白名单方法。
+- **后台自动认证（界面无登录表单）**：服务端仍以登录 cookie 建立会话，桌面界面不展示也不允许手动登录/退出；自动认证只走内存：`preload` 通过同步/异步 `ipcRenderer.invoke` 向主进程取当前目标的 token；主进程校验 sender 必须是主窗口，连接窗口的 IPC 也各自校验来源。渲染层 `nodeIntegration: false`、`contextIsolation: true`，只通过 `contextBridge` 暴露白名单方法。
 - **页面自我约束**：主窗口 `setWindowOpenHandler` 只把 `http/https/mailto` 交给 `shell.openExternal`；`will-navigate` 只允许当前连接 origin 与其子路径，其他链接外跳，不把远程页面的跳转当桌面导航。连接窗口拒绝所有新窗口与导航。
 - **日志脱敏**：引擎 stdout/stderr 先经 `redactSecrets` 再进入内存环形日志、`engine.log` 与错误页。已知 token 精确擦除；broker 启动时打印的 `operator/agent/viewer token: …`、`--token`、`Bearer …` 一律打码。
 - **输入不可信**：连接资料在 IPC 处理器里重新做长度、控制字符、协议、路径、凭据校验；不信任渲染层传来的 id/对象；打开远程前再次探测，不直接 `loadURL` 任意输入。
-
-## 参照 Tabby 的来源与边界
-
-参照仓库：[Eugeny/tabby](https://github.com/Eugeny/tabby)，`master` 提交 `4f0654da4b95ed5b68a34abd09e15d268535c82d`（2026-12-01），MIT License。许可全文随仓库保存在 [desktop/licenses/Tabby-LICENSE.txt](../desktop/licenses/Tabby-LICENSE.txt)。
-
-| Tabby 源码对象 | 借鉴的模式 | 本项目落点 |
-| --- | --- | --- |
-| `tabby-core/src/components/titleBar.component.scss`、`titleBar.component.pug` | 把应用顶部当可拖拽标题栏：拖拽区用 `-webkit-app-region: drag`，交互控件排除；主题背景与文字颜色来自设计令牌 | `web/style.css` 桌面端外壳 `.desktop-titlebar`、`web/index.html` 的标题栏标记、`desktop/src/main.ts` 原生 `titleBarOverlay` |
-| `tabby-core/src/components/windowControls.component.*` | 标题栏右侧留给窗口控制按钮，并用主题色驱动图标颜色 | 本项目保留 Windows 原生控制按钮（不复制其 Angular 组件与 SVG 按钮），用 `setTitleBarOverlay` 按深浅色同步 |
-| `tabby-core/src/services/themes.service.ts`、`tabby-core/src/api/theme.ts` | 由终端/应用主题派生外壳各级背景色、前景色、悬停色 | `web/style.css` 原有的 `--auth-rail-bg/--auth-nav-*` 等令牌继续驱动桌面标题栏与连接页；`applyTheme` 同时更新 `#desktopTheme` 与原生窗口颜色 |
-| `app/index.pug`、`app/src/entry.ts`、`app/src/entry.preload.ts` | 先渲染启动占位页（logo、进度条），等应用初始化完再切换到正式界面；预加载桥接隔离 | `desktop/static/splash.html`、`desktop/src/preload.ts`、`desktop/src/main.ts` 的 `createMainWindow → showSplashPage → loadURL` 流程 |
-| `tabby-electron/src/index.ts`、`tabby-electron/src/config.ts` | Electron 主进程作为桌面集成层：向后端/窗口/主题发送命令，平台默认与配置分离 | `desktop/src/main.ts` 的 IPC、菜单、窗口持久化，`desktop/src/engine.ts` 的引擎托管，`desktop/src/prefs.ts` 的资料与加密存储 |
-
-**没有做的事**：本项目不是 Tabby fork；没有引入 Angular、NgRx、Tabby 插件体系或其 SSH/Telnet 实现；没有复制上述文件中的业务代码。借鉴的是交互结构、Electron 分层和样式思路，全部桌面端实现为本仓库独立的 TypeScript/C#/HTML/CSS。Tabby 本身的终端能力（xterm.js、node-pty、串口）在本项目里来自 cli server 既有的 `web/` 与 `src/`，不是从 Tabby 拿来的。此外，Tabby 的插件扩展、多窗口、托盘后台、自动更新不在本版本范围内。
 
 ## 源码目录
 
@@ -191,15 +263,17 @@ desktop/
   package.json / package-lock.json   独立 Electron 开发依赖（electron 44.12.2、@electron/packager、typescript）
   tsconfig.json                      typecheck 配置
   src/
-    main.ts                          主进程：窗口、引擎激活、IPC、菜单、主题、数据目录回退
+    main.ts                          主进程：窗口、引擎激活、IPC、菜单、主题、系统托盘与关闭行为、统一设置窗桥接、活动连接设置接口、透明度、数据目录回退
     engine.ts                        内嵌引擎生命周期：选端口/复用探测/拉起/健康等待/token 校验/回收
     prefs.ts                         desktop-prefs.json、远程资料校验、safeStorage 加解密
     preload.ts                       主窗口桥接（最小 API + 主题观察）
     preload-connections.ts           连接窗口桥接
-    shared.ts                        纯函数：URL/资料校验、端口候选、日志脱敏、窗口可见性
+    preload-settings.ts              「设置」窗口桥接（读取完整设置/选目录/批量保存/关闭）
+    shared.ts                        纯函数：URL/资料校验、关闭行为归一化、透明度归一化、端口候选、日志脱敏、窗口可见性
   static/
     splash.html / error.html         启动占位页 / 可操作错误页（含深浅色）
     connections.html/.css/.js        连接管理窗口
+    settings.html/.css/.js           统一「设置」窗口（终端与读写、默认临时工作目录、窗口透明度，桌面主题）
   assets/icon.png / icon.ico         应用图标（由 scripts/make-icon.py 生成）
   launcher/Launcher.cs               入口启动器源码（.NET Framework 4.x）
   scripts/
@@ -207,10 +281,14 @@ desktop/
     start.mjs                        开发启动，清除 ELECTRON_RUN_AS_NODE 后启动 Electron
     assemble-broker.mjs              组装自包含 broker 暂存目录（生产依赖 npm ci --omit=dev）
     package.mjs                      @electron/packager 打包 + 启动器编译 + 产物核对
+    build-installer.mjs              暂存安装版 + NSIS + 编译内嵌载荷的自举启动器 + 签名 Setup.exe
+  launcher/InstallerBootstrapper.cs   安装自举启动器源码（选择可写临时/安装目录并启动内嵌 NSIS）
     make-icon.py                     图标生成
-  test/shared.test.mjs               node:test 纯函数测试（9 项）
-  licenses/Tabby-LICENSE.txt         Tabby MIT 许可
+  test/shared.test.mjs               node:test 纯函数测试（12 项）
+  licenses/Node.js-LICENSE.txt       Node.js 许可
   PORTABLE-README.txt                随包的使用说明
+  INSTALLED-README.txt               安装版使用说明（构建时写入安装包的“使用说明.txt”）
+  electron-builder.yml               安装版 NSIS 配置（appId、快捷方式、卸载保留数据等）
 ```
 
 ## 验证记录
@@ -220,33 +298,54 @@ desktop/
 | 验证项 | 实际结果 |
 | --- | --- |
 | 类型检查 | 根 `tsc --noEmit` 通过；`desktop` `tsc --noEmit -p desktop/tsconfig.json` 通过 |
-| 既有后端回归 | `vitest run`：**54 个测试文件、423 项全部通过**（含真实时钟租约续期等） |
-| 桌面端纯函数测试 | `node --test "desktop/test/*.test.mjs"`：**9/9 通过**（地址/资料校验、端口候选、脱敏、窗口回退等） |
-| 开发态真实窗口 | 启动后先显示 splash，再自动进入 `http://127.0.0.1:8849/`；`body.authed=true`、`已登录: operator`、连接胶囊「本地引擎」；独立窗口截图见上 |
-| 内嵌引擎真实终端 | 通过内嵌引擎新建 cmd 会话 `5wz6e9`，WebSocket 控制台实际显示 PowerShell/cmd 输出；截图 `docs/images/desktop-main.png` 即在桌面窗口中执行的 `echo cli server desktop terminal ready`、`node -v` 等结果 |
+| 既有后端回归 | `vitest run`：**56 个测试文件、451 项全部通过**（含真实时钟租约续期、PowerShell 历史隔离、运行期默认工作目录修改/持久化/校验原子性、非法/不安全 pattern 校验、后端等待断开清理等） |
+| 桌面端纯函数测试 | `node --test "desktop/test/*.test.mjs"`：**12/12 通过**（地址/资料校验、关闭行为与透明度归一化、端口候选、脱敏、窗口回退等） |
+| 开发态真实窗口 | 启动后先显示 splash，再自动进入 `http://127.0.0.1:8849/`；`body.authed=true`，`#loginBox`/`#logout`/`#status` 隐藏且无登录/退出/底部设置入口，连接胶囊「本地引擎」；独立窗口截图见上 |
+| 内嵌引擎真实终端 | 通过内嵌引擎新建终端会话并在桌面窗口中显示实时输出；截图 `docs/images/desktop-main.png` 为桌面窗口中的终端会话示例 |
 | 原生交互 | 用系统级鼠标点击标题栏主题按钮（深↔浅切换并持久化 `theme=light/dark`）、点击连接胶囊打开模态窗口、点击汉堡菜单看到原生弹出菜单；窗口控制按钮由 titleBarOverlay 驱动，浅色下原生图标随之变深 |
 | 连接管理·测试 | 对隔离的真实 broker（127.0.0.1:8860）测试有效 operator token：`连接成功 · 身份 operator（可读写删）`；篡改 token：`服务可达，但访问 token 无效或已失效`；离线端口：提示无法连接并保持表单可改 |
 | 连接管理·保存/加密 | 仅保存后 `desktop-prefs.json` 出现 1 条资料；`tokenSealed` 长度 84 的密文；对临时 broker 的明文 token 做全文件搜索结果为 `false`；界面只见名称与地址 |
 | 远程切换/自动登录 | 点击「连接」后主窗口加载 `http://127.0.0.1:8860/`、自动 `operator` 登录、胶囊显示「验收远程主机」、窗口标题 `cli server — 验收远程主机`；`localStorage.getItem('ttyhub.token') === null` |
 | 错误页与恢复 | 保存不可达资料「离线主机」并连接，主窗口显示可操作错误页（浅色主题），同时连接窗口展示同一错误。实测发现并修复了一个 UI 状态 bug：激活失败后连接窗口的「当前使用」未刷新、导致本地引擎按钮消失；修复为失败后重新拉取 `connections:state`，复测点「切换连接」→ 本地引擎按钮出现 → 成功恢复本地控制台 |
 | 局域网开关 | 打开开关：日志显示 `启动内嵌引擎：0.0.0.0:8849`，`Get-NetTCPConnection` 监听 `0.0.0.0:8849`，胶囊与详情显示「已允许局域网访问」；关闭后恢复 `127.0.0.1:8849`。两次均按新设置重启并重新登录成功 |
-| 退出回收 | 关闭窗口后 Electron 进程退出、由桌面端启动的引擎进程退出、8849 端口释放；复用外部实例场景不停止外部 broker（设计如此） |
+| 退出回收（v0.2.0/0.2.1 旧行为） | 旧版关闭窗口即退出：Electron 进程退出、由桌面端启动的引擎进程退出、8849 端口释放；复用外部实例场景不停止外部 broker（设计如此）。v0.2.2 起默认改为关闭时询问，见下方新增验证 |
 | 重启持久化 | 关闭后重开：记住上次端口 8849、主题、当前连接与已保存远程资料；`localStorage` 主题仍生效 |
-| 便携版打包 | `desktop/scripts/package.mjs` 成功：`resources/app.asar` 约 0.2 MB、`resources/broker` 约 191.6 MB、整目录约 560.6 MB；真实 Electron 运行时改名 `cli-server-runtime.exe`、入口为编译的 61 KB 启动器 |
-| 便携版实跑 | 从最终 `release/desktop/v0.2.0/cli-server-desktop-v0.2.0-win-x64/cli-server-desktop.exe` 启动：自动选择可写数据目录，打包内的 `resources/broker/runtime/node.exe` 拉起打包内 `resources/broker/dist/index.js`；窗口自动登录 `operator`、胶囊「本地引擎」、标题「cli server — 本地引擎」；关闭后应用与内嵌引擎进程均退出 |
+| 便携版打包 | `desktop/scripts/package.mjs` 成功：`resources/app.asar` 约 0.4 MB、`resources/broker` 约 191.6 MB、整目录约 560.8 MB；真实 Electron 运行时改名 `cli-server-runtime.exe`、入口为编译的 61 KB 启动器 |
+| 便携版实跑（v0.2.1） | 从 `release/desktop/v0.2.1/cli-server-desktop-v0.2.1-win-x64/cli-server-desktop.exe` 启动：自动选择可写数据目录，打包内的 `resources/broker/runtime/node.exe` 拉起打包内 `resources/broker/dist/index.js`；窗口自动登录 `operator`、胶囊「本地引擎」、标题「cli server — 本地引擎」；关闭后应用与内嵌引擎进程均退出 |
 | 兼容启动 | 本机自动化终端环境里 Electron 直接启动会因 GPU/沙箱初始化退出；启动器实测能先常规尝试、再自动以兼容参数拉起，`ELECTRON_RUN_AS_NODE=1` 被正确清除；在应用数据目录不可写时 `portable-data` 回退完整可用（引擎、页面与登录均正常） |
+| v0.2.1 修复·PowerShell 输出 | 重建内核后在隔离桌面实例创建 Windows PowerShell 会话：提示符显示 `...\workspace>`，实际写入 `Write-Output 'PS-MARKER-ONE'`、`Get-Location`、`Write-Output 'PS-MARKER-TWO'`，终端行文本完整包含两个结果与工作目录，`hasHistoryError=false`、无 `ư` 等乱码前缀；同一数据目录下的 `data\psreadline\ConsoleHost_history.txt` 记录了这些命令，原用户全局历史文件未被新进程写入；安装目录下不再生成 `tmp_cli` |
+| v0.2.1 修复·pwsh | 以同样方式创建 PowerShell 7（`pwsh`）会话，状态 `running`，写入 `Write-Output 'PWSH-OK'` 成功并进入同一个隔离历史文件（该文件追加了该命令） |
+| v0.2.1 修复·右键菜单 | 用 CDP 原生鼠标事件在终端文本区右键：`#termSelectionMenu` 出现在指针旁（708,312），四个按钮为复制/粘贴/剪切/全选；无选区时复制与剪切 `disabled=true`，粘贴、全选可用；点击「全选」后菜单收起、xterm 出现选中高亮（3 个高亮块），再次右键复制/剪切均变为可用（`disabled=false`）。回归左键拖选：释放后菜单出现在选区旁（628,192），复制/剪切仍可用 |
+| v0.2.1 修复·便携包复验 | 从 `release/desktop/v0.2.1/cli-server-desktop-v0.2.1-win-x64/cli-server-desktop.exe` 启动隔离数据目录实例：打包内 `resources/broker/runtime/node.exe` 拉起自带引擎（127.0.0.1:8850），自动登录 operator；新建 PowerShell 会话后提示符位于数据目录 `workspace`，写入两条 `PS-MARKER` 与 `Get-Location` 的输出全部正确显示，`hasHistoryError=false`、无乱码；隔离历史文件记录命令，用户全局 `ConsoleHost_history.txt` 的修改时间在测试前后不变（未写入），安装目录未生成 `tmp_cli`。最终包内再次右键终端，菜单在 (907,295) 弹出且四按钮禁用状态正确；关闭后应用与引擎进程退出。截图见 `images/desktop-terminal-menu.png` |
+| v0.2.2·关闭提示三选一 | 用隔离数据目录启动重建后的真实 Electron 窗口（默认 `closeAction=ask`），触发窗口关闭后主窗口被原生模态框禁用；UIA 读到对话框标题「关闭 cli server 窗口」、正文「关闭窗口后要如何处理？」、三个按钮 `最小化到托盘`/`退出 cli server`/`取消` 与复选框「记住我的选择，下次不再询问」，截图核对中文排版完整。真实点击「最小化到托盘」（不勾选）后主进程仍存活且 `Responding=True`、`MainWindowHandle=0`、CDP 页面 target 仍存在、内嵌引擎继续监听 8849 且 `/api/v1/health` 返回 200 `{"ok":true,"app":"ttyhub","sessions":0}`；`closeAction` 保持 `ask` 未改 |
+| v0.2.2·托盘恢复与退出 | 隐藏到托盘后再次启动同一可执行文件：第二个进程立即退出，原主窗口恢复为可见并聚焦（`MainWindowHandle` 重新非 0、窗口标题「cli server — 本地引擎」、`document.hasFocus()=true`），没有产生第二套引擎。再次触发关闭，真实点击勾选“记住我的选择”后选择「退出 cli server」：`desktop-prefs.json` 写入 `closeAction:"quit"`，Electron 进程退出、内嵌引擎进程退出、8849 端口释放。强制托盘偏好 `tray` 时关闭直接隐藏不再弹框；`CDP Browser.close` 退出同样回收引擎 |
+| v0.2.2·安装向导 | 最终 Setup.exe 的文件版本/产品版本均为 0.2.2，启动后出现真实中文 NSIS 向导（`cli server 安装`，截图 `images/desktop-installer-welcome.png`）：首页「为哪位用户安装该应用？」默认选中「仅为我安装 (<当前用户>)」；下一步到「选定安装位置」，默认目标 `%LOCALAPPDATA%\Programs\cli-server-desktop`、所需空间 562.1 MB；点击「安装」进入带进度条的「正在安装」页。本自动化终端运行在受限令牌下，向默认 LocalAppData 安装目录写入时无法完成，因此最终完整安装用同一 Setup.exe 的 `/S /D=<隔离目录>`（TEMP/TMP 指向可写工作区）验证 |
+| v0.2.2·安装与数据持久化 | 最终安装包静默安装到隔离目录 `desktop/build/installed-final`：退出码 0，约 51 秒；产物 6638 个文件、561.2 MB，含入口启动器、真实运行时、内嵌 broker、`resources\app.asar`（425,265 字节，SHA256 与便携版一致）、`resources\install-mode.json`（`mode:"installed", version:"0.2.2"`）及安装版使用说明。从安装产物的 `cli-server-desktop.exe` 启动（无数据目录覆盖）：实际运行安装目录内的 `cli-server-runtime.exe`，由安装目录内 `resources\broker\runtime\node.exe` 拉起内嵌引擎并自动登录本地 operator。受限令牌下 Roaming/LocalAppData 不可写时按当时的安装版候选顺序落到安装目录的持久 `portable-data`（这是 v0.2.2 的旧回退位置；当前安装版已改为安装目录同级的 `cli-server-desktop-data`，避免卸载/升级时随 `$INSTDIR` 被删除）；通过真实界面切到浅色主题后 `desktop-prefs.json` 写入 `theme:"light"`，退出再启动同一安装目录仍为浅色且自动登录；程序化退出后引擎与端口回收 |
+| v0.2.2·代码签名与 SmartScreen | 自动流水线给 `cli-server-desktop.exe`、`cli-server-runtime.exe` 与最终 `cli-server-desktop-setup-0.2.2-x64.exe` 签名（自签名发布者 `CN=cli server, O=cli server`，SHA1 `71203D18AE9DC862817A967C0A07AE04B826448D`，DigiCert RFC3161 时间戳至 2037-11-05）；三者 `Get-AuthenticodeSignature` 均为 `Valid / Authenticode`，安装产物的入口与运行时也验证为 `Valid`（内层 `Uninstall cli-server-desktop.exe` 为 `NotSigned`）。把已签名 Setup 复制为全新文件名 `cli-server-signed-test.exe` 后经真实资源管理器选中回车启动：SmartScreen 仍拦截；展开「更多信息」看到「发行者: cli server, cli server」（不再是发布者未知）。结论：本机自签名证书让发布者可验证，但无公共声誉，**不能消除 SmartScreen**；需要公共受信任 CA 签发的正式代码签名证书或受信任分发渠道。测试弹窗均选择「不运行」关闭，未绕过系统安全拦截 |
+| v0.2.2·自举安装（TEMP 修复） | 用户实测旧裸 NSIS 包报 `NSIS Error: Error writing temporary file`；新增 `.NET InstallerBootstrapper` 后，以原始会话 `TEMP=%TEMP%`、不设置任何环境变量覆盖，直接启动最终带签名的 Setup.exe `/S`：退出码 0、耗时约 118 秒；启动器自动探测默认 `%LOCALAPPDATA%\Programs\cli-server-desktop` 不可写，改用安装包旁 `release/desktop/v0.2.2/installed/cli-server-desktop`，安装 6638 个文件、约 588 MB（含 `install-mode.json`、签名有效的入口与运行时、修正后的安装版使用说明），自身临时目录已清理。随后启动安装产物 `installed\cli-server-desktop\cli-server-desktop.exe`：实际 Electron/内嵌 Node broker 进程路径都在该安装目录，title「cli server — 本地引擎」、监听 127.0.0.1:8849、health HTTP 200、`desktop-prefs.json` 持久化在安装目录的 `portable-data`；退出后应用与引擎进程全部回收。受限会话未写 Start Menu/Desktop 快捷方式与 Uninstall 注册项（启动器与内嵌 NSIS 均受同一令牌限制）；普通交互令牌下仍优先默认 LocalAppData，建议首次运行时确认快捷方式与卸载项 |
+| v0.2.3 早期同版本构建·当时默认 80% 透明度 | 隔离开发实例首次启动（desktop-prefs.json 没有历史透明度）后主窗口 WS_EX_LAYERED=True，GetLayeredWindowAttributes 返回 alpha=204（204/255≈80%）；设置窗显示默认 80%。编译后的 shared.js 中 DEFAULT_OPACITY=80、取值范围 20–100 |
+| v0.2.3·桌面设置即时生效 | 对隔离实例真实窗口发送 Ctrl+,，CDP targets 出现「桌面设置 · cli server」（file:///…/settings.html?theme=dark&version=0.2.3）；初始滑块 80%、工作目录为 `<隔离数据>/workspace`、保存按钮禁用。把滑块调到65%并把目录改为带空格和中文的新绝对路径（…/custom work/终端 数据），点击「保存并应用」：界面显示「已保存并立即生效」、路径规范化为反斜杠绝对路径、目录自动创建；desktop-prefs.json 写入 opacity:65，内嵌 broker 配置写入 workspace.defaultDir 自定义路径，原生 Alpha 变为 165（≈65%）。保存前后内嵌引擎 PID 均为 33864（未重启），通过该引擎创建的新 cmd 会话 params.cwd 直接为自定义路径；8849 端口与既有 AI 连接不断 |
+| v0.2.3·持久化/失败原子性/恢复默认 | 保存72%与自定义目录后 Browser.close 正常回收应用与引擎，以同一隔离数据目录重启：原生 Alpha=183（≈72%），设置窗回显72%与自定义目录，重启后新建终端 cwd 仍为自定义目录（201）。再把透明度改为73%、目录改为相对路径 relative/bad 点击保存：显示「保存失败」与可读提示「默认临时工作目录必须是绝对路径…」（无 BAD_REQUEST: 前缀），磁盘仍为72%与原目录、原生窗口不变。把滑块调回80%、目录留空保存：界面显示默认数据目录下 workspace，desktop-prefs.json opacity=80、broker 配置 workspace.defaultDir 为空串，原生 Alpha=204。全程仅操作 desktop/build 下隔离测试实例，你自行安装的本机既有进程未被关闭或改动 |
+| v0.2.3·打包核对 | desktop:package / desktop:installer 生成 release/desktop/v0.2.3/：便携目录与 zip、自举 Setup.exe、公钥证书、SHA256SUMS 均已写入；外层 Setup、入口启动器、运行时 Get-AuthenticodeSignature 均为 Valid（仍是自签名，SmartScreen 说明同 v0.2.2）。检查打包后的 app.asar 版本为 0.2.3，包含 dist/preload-settings.js 与 static/settings.html/.css/.js；打包后 broker 的 dist/index.js 包含 workspace.defaultDir 设置实现 |
+| v0.2.3·同版本界面修订无登录 | 版本号保持0.2.3（历史记录），重建 Web/暂存 broker 后在隔离真实 Electron 实例检查：自动认证后 `desktop-shell=true`、`authed=true`、`appVisible=true`；登录区 `hidden=true`、计算样式 `display:none`，退出按钮与桌面错误页均不可见；（该历史构建当时仍保留底部状态块；最终 v0.2.4 已隐藏 `#status` 并移除底部设置入口）；localStorage 无 token；无需人工输入即可新建并操作 cmd 终端，整页可见文字无「登录」、可见按钮无「退出」。主界面截图已更新为 `images/desktop-main.png` |
+| v0.2.3·同版本界面修订失败回退 | 隔离实例模拟自动进入失败：登录区仍 `display:none`、token 输入不可见，桌面专属错误区可见，仅显示失败原因、「重新连接」「连接管理…」与自动会话说明。普通浏览器不注入桌面桥、不带 `desktop-shell` 类，原 Web 登录/退出逻辑与样式保留；两端类型检查、Web 构建及全量测试通过。重打包仍为0.2.3：Setup/入口/运行时签名 `Valid`，zip6634个文件且随包说明含无登录界面，SHA256SUMS 已刷新。仅操作隔离实例，本机既有安装进程未改动 |
+| v0.2.3·同版本合并设置与移除底部入口 | 版本仍为0.2.3。隔离真实 Electron 实例（数据目录 `desktop/build/ua-merge`，引擎监听8850、初始PID20932）自动认证后：`#status` 为 `hidden=true`、计算样式 `display:none`、无 button role/tabindex/文本，页面可见按钮只有本地引擎、添加会话、智能体接入、刷新，底部无任何设置入口。向主窗口发送 `Ctrl+,` 后 target 标题为「设置 · cli server」，页面 `h1` 为「设置」、版本0.2.3、视口744×781。DOM 显示新桌面主题卡片：默认临时工作目录、窗口透明度（当时默认80%，当前默认90%）、「终端与读写」动态分组；字段为默认终端 powershell（下拉）、默认行结束符 cr（下拉）、默认读取等待上限25000（number，min1000、max120000、step1000、单位ms）、默认单次读取上限262144（number，min1024、max4194304、step1024、单位字节）；`workspace.defaultDir` 只在专用卡片出现、不重复生成；初始保存按钮禁用。截图更新为 `docs/images/desktop-main.png`（无左下角）、`docs/images/desktop-preferences.png`、`docs/images/desktop-settings-terminal.png` |
+| v0.2.3·同版本合并保存实测 | 在统一窗口一次改动透明度65%、默认工作目录为带空格/中文的不存在路径（…/merged-work space/终端）、默认终端cmd、行结束符lf、读取上限45000、单次上限131072；界面先显示有未保存更改，点击一次「保存并应用」显示「已保存并立即生效」，所有控件回显规范化值与路径，按钮回禁用。磁盘 `desktop-prefs.json` opacity=65，隔离引擎 `config.json`：shell.default=cmd、defaults.lineEnding=lf、defaults.readTimeoutMs=45000、defaults.maxBytes=131072、workspace.defaultDir=自定义路径且目录创建。原生窗口 Alpha=165（≈65%），保存前后引擎 PID仍20932；`GET /api/v1/settings` 返回全部新值，不指定 shell/cwd 的新会话返回 cwd 为自定义目录，进程树出现引擎子进程 cmd.exe（实际使用新默认终端） |
+| v0.2.3·同版本合并校验/原子性/恢复/重启 | 客户端校验：透明度改40%、读取上限999点击保存 → 无请求，显示「保存失败」「默认读取等待上限必须在1000–120000之间」，磁盘仍 opacity65、timeout45000，原生 Alpha165。服务端原子性：透明度改40%、timeout46000、maxBytes262144、lineEndingcr、工作目录改为相对路径 `relative/bad`，点击保存 → 整批400，显示「默认临时工作目录必须是绝对路径…」，磁盘仍65%、cmd、lf、45000、131072与原目录，窗口Alpha165、引擎20932仍在。用同一隔离数据目录退出重启：原生 Alpha165，设置窗回显65%、自定义目录、cmd、lf、45000、131072，保存按钮禁用。再在界面恢复默认：透明度100%、目录留空、powershell、cr、25000、262144，一次保存成功；磁盘opacity100、目录空串与其余默认值，原生Alpha255（100%），引擎PID6280未重启 |
+| v0.2.3·最终同版本修订·默认窗口透明度90% | 版本仍0.2.3。重建桌面后以全新隔离数据目录 `desktop/build/ua-op90` 启动真实 Electron：无历史透明度时 Windows Alpha=229（229/255≈89.8%，来自 `setOpacity(0.9)`），`desktop-prefs.json` 写入 opacity=90；设置窗当前值90%、滑块值90、范围20–100、默认提示90%，无旧版本透明度80/204残留。仅在该隔离目录将已保存 opacity 改为80再启动：原生 Alpha=204（≈80%），设置窗当前80%、默认提示仍90%，磁盘保存的80不被覆盖，确认只改默认值、不迁移或重写用户显式偏好；你自行安装实例的保存值98仅只读检查未改。桌面端纯函数测试11/11通过；最终打包的 `app.asar` 中 `dist/shared.js` 为 `DEFAULT_OPACITY=90`、设置页回退标签90%，zip中便携说明默认90%，最终 `SHA256SUMS.txt` 与发布说明使用新哈希 |
 
-未在本轮自动化中覆盖、需真机手测的项目：真实串口设备收发、物理多显示器热插拔、非 Windows 平台打包。这些能力复用 cli server 原有适配器与 Electron 标准行为。
+未在本轮自动化中覆盖、需在普通交互桌面令牌下最终手测的项目：真实串口设备收发、物理多显示器热插拔、非 Windows 平台打包（这些能力复用 cli server 原有适配器与 Electron 标准行为）；以及安装到默认 `%LOCALAPPDATA%\Programs\cli-server-desktop` 后桌面/开始菜单快捷方式、Windows「已安装的应用」条目与交互式卸载流程。本自动化终端令牌无法写这些受限位置，已验证向导真实页面、显式隔离目录的完整安装/升级所需标记/启动/持久化与最终包哈希；快捷方式、卸载注册和普通用户 AppData 首选写入沿用 electron-builder NSIS 标准模板与既有启动逻辑，未在无限制用户会话中伪造结果。
 
 ## 已知限制与排障
 
-- **构建为 Windows x64 便携目录**：`desktop/scripts/package.mjs` 当前固定 `platform: win32, arch: x64` 并使用 Windows 自带 C# 编译器与 `runtime/node.exe`；Linux/macOS 可运行 Electron 开发态（入口启动器与自带运行时需另备），未作为本次交付验证范围。
+- **构建为 Windows x64 安装版/便携目录**：`desktop/scripts/package.mjs` 当前固定 `platform: win32, arch: x64` 并使用 Windows 自带 C# 编译器与 `runtime/node.exe`；安装版还依赖 electron-builder/NSIS（仅 Windows 上验证）。Linux/macOS 可运行 Electron 开发态（入口启动器与自带运行时需另备），未作为本次交付验证范围。
+- **自签名不能消除 SmartScreen**：本机没有商业代码签名证书，发布物使用当前用户自签名发布者证书（`cli-server-local-codesign.cer`，指纹 `71203D18AE9DC862817A967C0A07AE04B826448D`）。实测签名有效且发布者显示为 `cli server, cli server`，但 SmartScreen 仍提示无法识别的应用；点击「更多信息 → 仍要运行」可安装。真正消除需公共受信任的 OV/EV 代码签名证书或受信任分发渠道，不能靠改文件名或伪造签名绕过。本机把自签名公钥加入了当前用户 Root/TrustedPublisher 以验证签名链；这对其他用户/电脑无效且有本机信任风险，不需要时可按发布说明中的指纹命令移除。内层卸载器未签名。
 - **不内置 TLS 终止/OAuth**：远程连接沿用 cli server 服务端本身的安全模型（明文 HTTP + token，适合可信局域网）。自签 HTTPS 证书不在桌面端绕过，会提示使用受信任证书或局域网 http 地址。
 - **远程 token 依赖当前系统用户的安全存储**：换 Windows 账户/重置密钥后旧密文无法解密，编辑该连接重新填写即可。
-- **只支持单窗口**：尚未实现多窗口、托盘常驻、后台保活、开机自启、自动更新；关闭窗口会退出进程。需要长期在后台运行的 broker 时，继续用 `serve` 启动，桌面端会探测并复用它。
+- **单主窗口 + 一个托盘图标**：尚未实现多主窗口、多账号并存、开机自启、自动更新或崩溃后自动重启托盘进程；需要跨重启长期运行的 broker 时，仍可用 `serve`/Windows 服务启动，桌面端会探测并复用它。桌面端退出后由它启动的内嵌引擎会停止。
 - **引擎端口不是固定值**：优先上次端口与配置端口，占用时顺延。桌面端记住实际端口；浏览器书签/外部模板如果写死端口，请以「连接」窗口显示的地址或 `token` 命令输出为准。
 - **错误页「打开日志文件夹」** 调起系统文件管理器；远程桌面环境没有默认资源管理器时可能失败，日志实际路径已在关于/数据目录说明中给出。
-- **日志是排障用途**：引擎 stdout 可能包含第三方库的告警（例如本机无交互控制台下 PowerShell 的 PSReadLine 历史文件告警、ConPTY 辅助进程退出信息），不等于桌面端或 broker 崩溃；内嵌引擎状态以连接胶囊与 `/api/v1/health` 为准。
+- **日志是排障用途**：引擎 stdout 可能包含第三方库的告警（例如用户显式给 PowerShell 传自定义参数时的 PSReadLine 告警、ConPTY 辅助进程退出信息），不等于桌面端或 broker 崩溃；内嵌引擎状态以连接胶囊与 `/api/v1/health` 为准。
 
 ## 开发调试环境变量
 
@@ -254,7 +353,7 @@ desktop/
 
 | 变量 | 作用 |
 | --- | --- |
-| `CLI_SERVER_DESKTOP_USER_DATA` | 重定向桌面端数据/日志/Chromium 配置目录（隔离测试，不碰真实配置） |
+| `CLI_SERVER_DESKTOP_USER_DATA` | 重定向桌面端数据/日志/Chromium 配置目录（隔离测试；默认模式下内嵌引擎仍读取 `~/.ttyhub/config.json`，完整隔离内嵌引擎配置与 data 目录需同时设置 `CLI_SERVER_DESKTOP_BROKER_CONFIG`） |
 | `CLI_SERVER_DESKTOP_BROKER_CONFIG` | 传给内嵌引擎 `-c` 的配置文件路径；测试时用独立 token 与 `dataDir` |
 | `CLI_SERVER_DESKTOP_BROKER_ROOT` | 覆盖内嵌 broker 根目录（开发态指向暂存目录或自建 bundle） |
 | `CLI_SERVER_DESKTOP_NODE` | 指定运行 broker 的 Node 可执行文件（未用自带运行时时） |

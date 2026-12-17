@@ -521,7 +521,7 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 ### 5.4 创建、改名、重配、重连与关闭
 
 ```jsonc
-// 创建本地终端；cwd 省略时为 broker 项目根下的 tmp_cli
+// 创建本地终端；cwd 省略时使用服务端默认工作目录（未设置时为 broker 项目根下的 tmp_cli）
 { "kind": "shell", "shell": "pwsh", "name": "build", "cwd": "<可选工作目录>" }
 ```
 

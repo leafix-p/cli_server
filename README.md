@@ -8,7 +8,7 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 
 从本版本起，broker 同时是面向多智能体客户端的标准 MCP 服务端：保留本地 stdio 入口，新增 Streamable HTTP `/mcp`；每个智能体可以获得独立、可限定范围、可吊销且重启后仍有效的连接身份，并通过事件长轮询、尾部读取与租约协作。
 
-**v0.2.0 新增独立桌面端**：Windows 便携版双击即用，窗口内嵌并自动启动 cli server 引擎，自动登录，不需要浏览器访问 IP，也不需要手填地址或 token。标题栏提供本地/远程连接切换、深浅主题与原生窗口按钮；远程 token 由系统安全存储加密。桌面外壳为本项目独立实现，架构与交互参照了 [Tabby](https://github.com/Eugeny/tabby)（未复制其源码），详见 **[桌面端手册](docs/desktop.md)**。
+**独立桌面端（当前 v0.2.4）**：Windows **安装版**按向导安装到当前用户目录，数据首选 `%APPDATA%\cli-server-desktop`（不可写时回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`），重装/升级不丢；也提供便携版。窗口内嵌并自动启动 cli server 引擎，自动登录，不需要浏览器访问 IP，也不需要手填地址或 token。标题栏提供本地/远程连接切换、深浅主题与原生窗口按钮；远程 token 由系统安全存储加密。桌面外壳为本项目独立实现，详见 **[桌面端手册](docs/desktop.md)**。v0.2.1 修复了 Windows PowerShell / pwsh 的历史文件访问报错、乱码前缀与终端右键菜单；v0.2.2 新增安装版，并在关闭窗口时可选择最小化到系统托盘，让内嵌引擎继续运行、保持 AI / MCP 连接。v0.2.3 新增统一的原生「设置」窗口（Ctrl+,）：把原 Web 系统设置的默认终端、默认行结束符、读取等待上限、单次读取上限，与默认临时工作目录、主窗口透明度（默认 99%）合并到桌面主题的同一个窗口。桌面界面不再显示 Web 登录页、token 输入框、退出登录按钮，左下角的身份/设置入口也已移除：启动后由主进程自动认证并直接进入工作区；浏览器 Web 控制台仍保留登录、退出及页面内系统设置。v0.2.4 是稳定性修复版：修复条件等待中的非法 pattern 导致内嵌引擎进程崩溃、所有会话丢失的问题，隔离订阅回调与日志落盘异常，并让已删除会话的关闭操作自动清理本地标签和刷新列表。
 
 ## 解决什么问题
 
@@ -23,7 +23,7 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 ## 主要能力
 
 - **会话共享**：串口和本地终端（真实 PTY）都作为会话由服务端持有；网页、CLI、MCP、curl 都是客户端。
-- **独立桌面端（v0.2.0，Windows x64 便携版）**：Electron 原生窗口直接显示控制台，主进程托管内嵌引擎；自动选择本机空闲端口、复用已有 broker 或拉起自带引擎，启动页/错误页/连接管理均为本机界面；支持切换远程 cli server、加密保存 token、局域网访问开关、窗口状态记忆与原生应用菜单。不影响原有 Web 控制台与后端接口。
+- **独立桌面端（v0.2.4，Windows x64 安装版 / 便携版）**：Electron 原生窗口直接显示控制台，主进程托管内嵌引擎；自动选择本机空闲端口、复用已有 broker 或拉起自带引擎，启动页/错误页/连接管理均为本机界面；支持切换远程 cli server、加密保存 token、局域网访问开关、窗口状态记忆与原生应用菜单；安装版把数据优先固定在用户目录的可写数据区（回退目录也在安装目录之外），可经安装向导安装/卸载且卸载保留数据；安装/升级前会检测正在运行的桌面端，请求其优雅退出并等待关闭后再安装；关闭窗口可每次询问、最小化到系统托盘保持 AI / MCP 连接，或直接退出，托盘菜单可恢复窗口、查看引擎状态、更改关闭行为与退出；终端支持左键拖选与右键操作菜单，默认工作目录放在应用可写数据目录，PowerShell 历史隔离到独立历史文件；桌面界面隐藏 Web 登录/退出并自动进入内存会话，底部不再保留身份或设置入口；原生「设置」窗口沿用桌面主题，一次「保存并应用」统一提交终端与读写默认值、默认临时工作目录（无需重启引擎，对之后新建的终端生效；系统设置 API 同时新增 `workspace.defaultDir`）与窗口透明度（20%–100%，默认 99%，拖动即时预览、保存后持久化），失败不改任何一项。不影响原有 Web 控制台与后端接口。
 - **游标增量读**：每条输出带单调递增 `seq`，从上次的 `cursor` 续读不重不漏；内存环形缓冲淘汰数据时返回 `dropped`，历史仍保留在磁盘 journal。
 - **条件等待与条件写**：支持 `silence` / `pattern` / `bytes` / `idle` / `prompt`；`write` 可在一次调用里完成写入、等待和读取输出，并带输入冲突保护。
 - **尾部读取 `tailLines`**：`read_session` 与读接口可直接取最近 N 行（跨 chunk、可去 ANSI、带 ring 淘汰标注与续读 cursor），适合让 AI 快速看懂“现在屏幕上是什么”。
@@ -39,14 +39,15 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 
 ### 方式 A：独立桌面端（推荐，无需浏览器或手输 IP）
 
-取 [Windows 便携版发布目录](release/desktop/v0.2.0/) 的 `cli-server-desktop-v0.2.0-win-x64.zip`，解压后双击 `cli-server-desktop.exe`。自带 Electron/Node 运行时与 Web 控制台，无需安装 Node、无需打开浏览器；首次启动会自动拉起内嵌引擎并登录为 operator。使用说明与原理见 **[桌面端手册](docs/desktop.md)**，源码在 [`desktop/`](desktop/)：
+推荐安装 [Windows 安装版](release/desktop/v0.2.4/cli-server-desktop-setup-0.2.4-x64.exe)：按向导安装到当前用户（默认 `%LOCALAPPDATA%\Programs\cli-server-desktop`），桌面与开始菜单出现 `cli server` 快捷方式；数据首选 `%APPDATA%\cli-server-desktop`；不可写时依次回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级的 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`（均在安装目录之外，升级或卸载不会清除这些用户数据）。v0.2.2+ 的 Setup.exe 是自举安装器：自动选择可写临时目录；若受限会话不能写 `%LOCALAPPDATA%\Programs`，会默认装到安装包旁的 `installed\cli-server-desktop`，不再直接报 TEMP 写入失败。也可取 [便携版](release/desktop/v0.2.4/) 目录中的 `cli-server-desktop-v0.2.4-win-x64.zip`，解压后双击 `cli-server-desktop.exe`。当前发布物使用本机自签名发布者证书（可显示发行者 `cli server`，但没有公共 SmartScreen 声誉，Windows 仍可能提示无法识别的应用；确认来源与 SHA256 后选择“更多信息 → 仍要运行”，详见 [v0.2.4 发布说明](release/desktop/v0.2.4/RELEASE-NOTES.md)）。两者都自带 Electron/Node 运行时与 Web 控制台，无需另装 Node、无需打开浏览器；首次启动会自动拉起内嵌引擎并登录为 operator。使用说明与原理见 **[桌面端手册](docs/desktop.md)**，源码在 [`desktop/`](desktop/)：
 
 ```bash
 npm run desktop:build      # 编译 desktop/src
 npm run desktop:assemble   # 组装自包含 broker 暂存目录
 npm run desktop:start      # 开发态打开桌面窗口
 npm run desktop:test       # 桌面端纯函数测试
-npm run desktop:package    # 重新打 Windows 便携版
+npm run desktop:package    # 重新打 Windows 桌面目录（便携版）
+npm run desktop:installer  # 基于上面的产物生成 Windows 安装版 Setup.exe
 ```
 
 ### 方式 B：运行 broker，用浏览器 / CLI / MCP 接入
@@ -164,7 +165,7 @@ Windows 也可以直接用项目根目录的 `run.cmd` 一键启动：自动挑�
 
 | 文档 | 内容 |
 | --- | --- |
-| [桌面端手册](docs/desktop.md) | **独立桌面控制台**：便携版使用、标题栏/应用菜单/连接管理、内嵌引擎与端口复用、远程 token 加密、启动兼容性、Tabby 参照来源、架构与验证记录 |
+| [桌面端手册](docs/desktop.md) | **独立桌面控制台**：便携版使用、标题栏/应用菜单/连接管理、内嵌引擎与端口复用、远程 token 加密、启动兼容性、架构与验证记录 |
 | [安装与启动](docs/getting-started.md) | 环境要求、安装构建、启动与停止、Windows 一键脚本、静态 token 与智能体连接 |
 | [网页控制台](docs/web-console.md) | 登录、会话与终端、MCP 弹窗、**智能体接入面板**（连接/一次性 token/模板/审计）、系统设置 |
 | [命令行参考](docs/cli.md) | 全部 CLI 命令、参数、示例与本地 attach 快捷键 |
@@ -188,8 +189,7 @@ Windows 也可以直接用项目根目录的 `run.cmd` 一键启动：自动挑�
 
 | 模块 / 部分 | 项目或来源 | 关系 | 说明与许可 |
 | --- | --- | --- | --- |
-| 独立桌面外壳 `desktop/` | [Eugeny/tabby](https://github.com/Eugeny/tabby)，参照提交 `4f0654da4b95ed5b68a34abd09e15d268535c82d` | **架构与交互参照，独立实现，非代码复用、非 Fork** | 参照 Electron 主进程托管、标题栏拖拽区、主题令牌驱动外壳、先显示启动占位页等模式；没有引入 Angular、Tabby 插件体系或其 SSH/Telnet 实现，没有打包 Tabby 代码。Tabby 为 MIT 许可，原文保存在 [`desktop/licenses/Tabby-LICENSE.txt`](desktop/licenses/Tabby-LICENSE.txt)，逐文件参照清单见[桌面端手册](docs/desktop.md#参照-tabby-的来源与边界)。 |
-| 桌面端入口图标 | 本项目原创 | 自研素材 | 由 `desktop/scripts/make-icon.py` 生成，未使用 Tabby 的名称、Logo 或图标素材。 |
+| 桌面端入口图标 | 本项目原创 | 自研素材 | 由 `desktop/scripts/make-icon.py` 生成。 |
 | Web 终端渲染 `web/` | [xterm.js](https://github.com/xtermjs/xterm.js)（`@xterm/xterm`、`@xterm/addon-fit`） | **直接依赖** | 终端模拟与自适应渲染由 xterm.js 提供，本项目实现会话列表、多标签、主题、选区菜单、导出等控制台功能；许可证随依赖包提供。 |
 | PTY 与串口适配 `src/adapters/` | [node-pty](https://github.com/microsoft/node-pty)（微软）、[serialport](https://github.com/serialport/node-serialport) | **直接依赖** | 伪终端进程与串口设备访问由这两个库提供，本项目实现会话托管、游标缓冲、journal、共享与重连等；许可证随依赖包提供。 |
 | HTTP / WebSocket / MCP / CLI 基础设施 | [Fastify](https://github.com/fastify/fastify)、[ws](https://github.com/websockets/ws)、[@modelcontextprotocol/sdk](https://github.com/modelcontextprotocol/typescript-sdk)、commander、iconv-lite 等 | **直接依赖** | 协议与传输库为第三方项目；会话共享、鉴权、租约、审计、15 个 MCP 工具与接入模板等业务逻辑为本项目实现；许可证随依赖包提供。 |
@@ -206,7 +206,7 @@ npm run typecheck  # tsc --noEmit
 npm run build      # 打包 CLI（dist/）与 Web UI（public/）
 ```
 
-当前全量测试 54 个文件、423 项，覆盖既有功能以及身份/审计/事件/租约/尾部读取/模板/MCP 工具/stdio/HTTP MCP；另有桌面端 9 项纯函数测试。详见 [开发指南](docs/development.md) 与 [桌面端手册](docs/desktop.md)。
+当前全量测试 56 个文件、451 项，覆盖既有功能以及身份/审计/事件/租约/尾部读取/模板/MCP 工具/stdio/HTTP MCP、PowerShell 历史隔离与默认工作目录覆盖、非法/不安全 pattern 校验与订阅/日志异常隔离；另有桌面端 12 项纯函数测试。详见 [开发指南](docs/development.md) 与 [桌面端手册](docs/desktop.md)。
 
 ## 目录速览
 

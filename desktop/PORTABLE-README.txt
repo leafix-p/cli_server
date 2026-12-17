@@ -1,11 +1,12 @@
-cli server 桌面端 v0.2.0 · Windows x64 便携版
+cli server 桌面端 v0.2.4 · Windows x64 便携版
 ================================================================
 
 一、启动
-  双击 cli-server-desktop.exe。
+  双击 cli-server-desktop.exe（本包 exe 使用本机自签名发布者证书签名；SmartScreen 仍可能因证书无公共声誉提示无法识别的应用，
+  确认文件来自本仓库发布目录并核对 SHA256 后，可在“更多信息”里核对发行者 cli server 并选择“仍要运行”）。
   不需要打开浏览器，不需要输入 IP、端口或 token，也不需要另装 Node.js。
-  首次启动会自动拉起内嵌的 cli server 引擎并登录为本机 operator；
-  显示「本地引擎」且右上角状态为「已登录: operator」即可开始使用。
+  首次启动会自动拉起内嵌的 cli server 引擎并直接进入工作区（界面不显示登录页或登录状态）；
+  看到标题栏左侧的「本地引擎」胶囊即可开始使用。
 
 二、这文件夹里哪些东西不能删
   cli-server-desktop.exe   入口启动器（不要把真实运行时单独移走）
@@ -14,6 +15,11 @@ cli server 桌面端 v0.2.0 · Windows x64 便携版
   locales / *.dll / *.pak / *.bin 等是 Electron 运行所需文件，请整体保留或整体复制。
 
 三、连接与界面
+  · 桌面界面无需手动登录：启动后由桌面端自动取得会话并进入工作区，不显示 Web 登录页、token 输入框、
+    “记住 token”或“退出登录”按钮；凭据只用于本次内存会话，不写入 localStorage。左下角不再显示登录身份、头像或设置入口；
+    原 Web 系统设置和桌面外观已合并为原生「设置」窗口（标题栏汉堡菜单/文件菜单/托盘菜单 →「设置…」或 Ctrl+,）。
+    自动进入失败时只显示原因及「重新连接」「连接管理…」，不会退回 token 登录表单。
+    若要结束服务请在托盘或应用菜单退出；浏览器/远程 Web 控制台保留自己的登录与退出功能。
   · 标题栏左侧的「本地引擎」胶囊：点击打开「连接」窗口，可切换到远程 cli server 或删除已保存连接。
   · 标题栏汉堡按钮：打开应用菜单（新建会话 Ctrl+N、连接管理 Ctrl+Shift+O、全屏 F11、关于、退出等）。
   · 标题栏太阳/月亮图标：切换深浅色，原生窗口按钮颜色会跟随。
@@ -21,14 +27,40 @@ cli server 桌面端 v0.2.0 · Windows x64 便携版
     会改为监听 0.0.0.0，并重启由桌面端启动的引擎（内存中的会话会结束）。
   · 使用方式与浏览器控制台一致：左侧「添加会话」可建本地终端或串口会话；「智能体接入」管理 MCP 连接。
   · 浏览器控制台、CLI、MCP 客户端仍可同时接入同一个引擎；桌面端只是更直接的入口。
+  · 终端内右键：打开「复制 / 粘贴 / 剪切 / 全选」菜单。没有选中文本时复制与剪切置灰，
+    可直接粘贴或先全选；左键拖选文本后仍会在选区旁弹出同一菜单，Esc 或点击别处收起。
+  · Windows PowerShell 与 pwsh：历史文件隔离到内嵌引擎 data 目录下的 psreadline\ConsoleHost_history.txt
+    （回退数据目录时位于 <数据目录>\data\psreadline\），不再读写用户全局 PSReadLine 历史；受限账户下也不会再出现
+    历史文件“访问被拒绝”或提示符前的乱码前缀。
+  · 未选择工作目录的新终端默认位于数据目录的 workspace 下（不再使用程序目录里的 resources\broker\tmp_cli）。
+  · 安装版为 cli-server-desktop-setup-0.2.4-x64.exe（自举安装器）：把它安装到电脑后，
+    设置/连接/工作目录优先保存在 %APPDATA%\cli-server-desktop，重装或升级不会丢数据。
+    便携版默认同样使用 %APPDATA%\cli-server-desktop（同账户下与安装版共享）；不可写时才回退到 %TEMP%\cli-server-desktop
+    或解压目录 portable-data。若需要便携版独立数据，可设置 CLI_SERVER_DESKTOP_USER_DATA 指向解压目录内的独立路径；
+    需要长期保留数据建议使用安装版。
+  · 关闭窗口（点右上角 ×）默认弹出选择：最小化到托盘 / 退出 cli server / 取消。
+    选择「最小化到托盘」只隐藏主窗口，内嵌引擎、终端会话和已连接的 AI / MCP 客户端继续运行；
+    勾选“记住我的选择，下次不再询问”可固定下次行为。左键单击/双击托盘图标或再次运行快捷方式可恢复窗口。
+    右键托盘图标可查看当前引擎/远程状态、修改「关闭窗口时」的行为，或选择「退出 cli server」真正停止服务。
+  · 稳定性修复（v0.2.4）：条件等待传入非法 pattern 时返回错误而不再导致内嵌引擎进程退出；
+    订阅者或日志落盘异常不会中断引擎服务；点击关闭已被其它客户端删除的会话时会自动清理并刷新列表。
+  · 统一设置（v0.2.3）：标题栏汉堡菜单 / 应用「文件」菜单 / 托盘右键菜单 →「设置…」，或按 Ctrl+,。
+    窗口沿用桌面设置的配色与卡片风格，包含：
+    - 终端与读写：默认终端、默认行结束符、默认读取等待上限、默认单次读取上限（与原 Web 系统设置同一套后端校验）；
+    - 默认临时工作目录：输入可写绝对路径或「选择文件夹…」，留空保存恢复默认；立即对之后新建的终端生效，不移动已有终端；
+    - 窗口透明度：滑块 20%–100%，默认 99%（旧偏好缺失时回退99%，已保存的值不覆盖），拖动时主窗口实时预览，保存后写入偏好并记住；取消或关闭设置窗恢复已保存值；设置窗和对话框保持不透明。
+    点击一次「保存并应用」提交全部修改；任一项校验失败则不修改任何设置。浏览器 Web 控制台仍保留自己的页面内系统设置。
 
 四、本地数据放在哪里
-  首选：%APPDATA%\cli-server-desktop
+  首选：%APPDATA%\cli-server-desktop（同账户下与安装版共享）
   若该目录不可写，会依次回退到：系统临时目录\cli-server-desktop、程序目录\portable-data
   可写目录里包含：desktop-prefs.json（窗口位置、主题、上次连接；远程 token 用系统安全存储加密）、
-  logs\engine.log（引擎日志，token 已打码）、ttyhub\config.json（内嵌引擎配置）。
-  回退数据目录时，内嵌引擎使用自己的配置与会话数据目录，不会写用户主目录下的 .ttyhub。
-  关闭窗口即退出桌面端；由桌面端启动的引擎与其会话会一起关闭。复用的本机已有 broker 不会被关闭。
+  logs\engine.log（引擎日志，token 已打码）、workspace\（桌面端默认终端工作目录）。
+  回退数据目录时，内嵌引擎还会在该目录生成独立的 ttyhub\config.json、data\（会话日志）与
+  data\psreadline\（PowerShell 历史），不会写用户主目录下的 .ttyhub。
+  使用默认 %APPDATA% 数据目录时，内嵌引擎沿用用户主目录的 ~/.ttyhub/config.json 与其 data\ 目录。
+  只有选择「退出 cli server」（或把关闭行为设为直接退出后关闭窗口）才会退出桌面端；由桌面端启动的引擎与其会话会一起关闭。
+  复用的本机已有 broker 不会被关闭。选择「最小化到托盘」只隐藏窗口，服务与 AI 连接保持。
 
 五、启动兼容性
   部分远程桌面或受限终端环境里，Electron 的沙箱/软件光栅化初始化可能让进程提前退出。
@@ -37,11 +69,7 @@ cli server 桌面端 v0.2.0 · Windows x64 便携版
       cli-server-runtime.exe --no-sandbox --disable-gpu --disable-software-rasterizer
   排查时请勿只复制其中一个 exe；必须保留整个文件夹结构。
 
-六、许可与源码参照
-  本桌面端是 cli server 项目的一部分，不是 Tabby 的分支，也没有打包 Tabby 的代码或插件。
-  桌面外壳的 Electron 进程托管、标题栏拖拽区、主题令牌与启动占位页做法参照了
-  Eugeny/tabby（MIT License，https://github.com/Eugeny/tabby，参照提交 4f0654d）。
-  Tabby 的 MIT 许可全文见桌面端源码 desktop\licenses\Tabby-LICENSE.txt。
+六、开源许可
   Electron / Chromium / Node.js 的许可文件分别随程序目录的 LICENSE、LICENSES.chromium.html
   以及 resources\broker\licenses\Node.js-LICENSE.txt 提供。
   完整说明、架构与开发方式：仓库 docs\desktop.md。

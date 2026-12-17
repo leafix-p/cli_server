@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parseDshYaml } from "./helpers/dsh-yaml";
 import { AppError } from "../src/core/errors";
 import {
   DEFAULT_TOKEN_ENV_VAR,
@@ -301,7 +301,7 @@ describe("dsh（YAML）", () => {
     expect(t.content).toContain("# TTYHub MCP（stdio 桥接；需已运行 ttyhub serve）\n");
     expect(t.content).toContain('      name: "@deepseek-ai/dsh-mcp-client"\n');
     expect(t.content).toContain("        failOnStartupError: false\n");
-    const parsed = parseYaml(t.content);
+    const parsed = parseDshYaml(t.content);
     expect(parsed).toEqual([
       {
         insert: [
@@ -328,7 +328,7 @@ describe("dsh（YAML）", () => {
     const t = renderOne("dsh", "stdio", { serverName: "codex-box" });
     expect(t.content).toContain("# ttyhub-mcp-codex-box: begin\n");
     expect(t.content).toContain("# ttyhub-mcp-codex-box: end\n");
-    const parsed = parseYaml(t.content);
+    const parsed = parseDshYaml(t.content);
     expect(parsed[0].insert[0].id).toBe("ttyhub-mcp-codex-box");
     expect(parsed[0].insert[0].config.serverName).toBe("codex-box");
   });
@@ -337,7 +337,7 @@ describe("dsh（YAML）", () => {
     const weirdCwd = 'C:\\work "quoted"\\dir\\';
     const weirdEntry = "C:\\a b\\entry\"x.js";
     const t = renderOne("dsh", "stdio", { cwd: weirdCwd, entry: weirdEntry, command: 'C:\\node "x".exe' });
-    const config = parseYaml(t.content)[0].insert[0].config;
+    const config = parseDshYaml(t.content)[0].insert[0].config;
     expect(config.cwd).toBe(weirdCwd);
     expect(config.command).toBe('C:\\node "x".exe');
     expect(config.args[0]).toBe(weirdEntry);
@@ -346,7 +346,7 @@ describe("dsh（YAML）", () => {
 
   it("sessionId 插入 --session 到 --url 之后；纯函数 cwd 默认 path.dirname(entry)", () => {
     const t = renderOne("dsh", "stdio", { sessionId: "k2m9qa" });
-    const config = parseYaml(t.content)[0].insert[0].config;
+    const config = parseDshYaml(t.content)[0].insert[0].config;
     expect(config.args).toEqual([
       ENTRY,
       "mcp",
@@ -358,7 +358,7 @@ describe("dsh（YAML）", () => {
       TEMPLATE_TOKEN_PLACEHOLDER,
     ]);
     const defaults = renderClientTemplates({ target: "dsh", url: URL_BASE });
-    const cfg = parseYaml(defaults[0]!.content)[0].insert[0].config;
+    const cfg = parseDshYaml(defaults[0]!.content)[0].insert[0].config;
     expect(cfg.command).toBe("ttyhub");
     expect(cfg.args[0]).toBe("dist/index.js");
     expect(cfg.cwd).toBe(path.dirname("dist/index.js"));
@@ -471,7 +471,7 @@ describe("参数校验、session 规则与纯函数性质", () => {
     }
     const dsh = renderClientTemplates(baseInput({ target: "dsh", sessionId: "K2M9QA" }));
     expect(dsh).toHaveLength(1);
-    expect(parseYaml(dsh[0]!.content)[0].insert[0].config.args).toContain("K2M9QA");
+    expect(parseDshYaml(dsh[0]!.content)[0].insert[0].config.args).toContain("K2M9QA");
     expect(renderOne("claude-code", "stdio", { sessionId: "a".repeat(24) }).includesToken).toBe(false);
   });
 

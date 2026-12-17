@@ -4,9 +4,11 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   screen,
   shell,
+  Tray,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from "electron";
@@ -16,15 +18,23 @@ import { EmbeddedEngine, EngineError, type EngineEndpoint } from "./engine";
 import { DesktopStore } from "./prefs";
 import {
   APP_NAME,
+  DEFAULT_OPACITY,
   DESKTOP_VERSION,
   ensureVisibleBounds,
   isSafeExternalUrl,
   LOCAL_PROFILE_ID,
+  MAX_OPACITY,
+  MIN_OPACITY,
+  normalizeCloseAction,
   normalizeBrokerUrl,
+  normalizeOpacity,
+  QUIT_REQUEST_FLAG,
+  isQuitRequestArg,
   tailText,
   TITLEBAR_HEIGHT,
   WINDOW_BG_DARK,
   WINDOW_BG_LIGHT,
+  type CloseAction,
 } from "./shared";
 
 const isWin = process.platform === "win32";
@@ -62,10 +72,44 @@ function pickWritableDataDir(candidates: string[]): string {
 const userDataOverride = process.env.CLI_SERVER_DESKTOP_USER_DATA;
 const defaultUserDataDir = path.join(app.getPath("appData"), "cli-server-desktop");
 const fallbackUserDataDir = path.join(app.getPath("temp"), "cli-server-desktop");
+const exeDir = path.dirname(app.getPath("exe"));
 // 便携版最后一级回退：程序目录旁的 portable-data（前两级都不可写时仍能直接使用，数据随文件夹走）。
-const portableDataDir = path.join(path.dirname(app.getPath("exe")), "portable-data");
-const candidates = userDataOverride ? [path.resolve(userDataOverride), fallbackUserDataDir] : [defaultUserDataDir, fallbackUserDataDir];
-if (app.isPackaged && path.resolve(portableDataDir) !== path.resolve(userDataOverride ?? "")) candidates.push(portableDataDir);
+const portableDataDir = path.join(exeDir, "portable-data");
+// 安装版由 installer 写入 resources/install-mode.json：优先使用固定的用户数据目录，其次 LocalAppData，
+// 再退到安装目录同级的独立数据目录（在 $INSTDIR 之外，卸载/升级不会递归删除），最后才是临时目录。
+const installedBuild = existsSync(path.join(process.resourcesPath, "install-mode.json"));
+const localAppDataRoot = process.env.LOCALAPPDATA?.trim() || path.join(app.getPath("appData"), "..", "Local");
+const localUserDataDir = path.join(localAppDataRoot, "cli-server-desktop");
+const exeSiblingDataDir = path.join(path.dirname(exeDir), "cli-server-desktop-data");
+const candidates: string[] = userDataOverride
+  ? [path.resolve(userDataOverride), fallbackUserDataDir]
+  : installedBuild
+    ? [defaultUserDataDir, localUserDataDir, exeSiblingDataDir, fallbackUserDataDir]
+    : [defaultUserDataDir, fallbackUserDataDir];
+if (!installedBuild && !userDataOverride && app.isPackaged) candidates.push(portableDataDir);
+
+// 安装/升级程序会以 --quit-request 启动第二个实例请求正在运行的桌面端优雅退出。
+// 退出请求必须早于数据目录探测和窗口/引擎初始化：即使当前会话里数据目录不可写，也要能通知主实例并安静退出，
+// 不能再弹出“找不到可写数据目录”的 JS 异常框，也不能在没有主实例时反而拉起一个新窗口。
+const quitRequested = isQuitRequestArg(process.argv);
+if (quitRequested) {
+  let quitUserDataDir: string;
+  try {
+    quitUserDataDir = pickWritableDataDir(candidates);
+  } catch {
+    // 受限会话中写探测可能失败，但主实例可能已经在使用默认/已有数据目录；尽力用同一目录请求单实例锁。
+    quitUserDataDir = candidates.find((dir) => existsSync(dir)) ?? defaultUserDataDir;
+  }
+  try {
+    app.setPath("userData", quitUserDataDir);
+  } catch {
+    /* userData 设置失败也继续请求主实例退出 */
+  }
+  // 已有主实例时，requestSingleInstanceLock 会把带 --quit-request 的 argv 转发给它并触发 second-instance；
+  // 没有主实例时本次进程拿到锁后同样立即退出。
+  app.requestSingleInstanceLock();
+  app.quit();
+} else {
 const userDataDir = pickWritableDataDir(candidates);
 const usingFallbackDataDir = userDataDir !== (userDataOverride ? path.resolve(userDataOverride) : defaultUserDataDir);
 app.setPath("userData", userDataDir);
@@ -74,9 +118,11 @@ const staticDir = path.join(__dirname, "..", "static");
 const iconPath = path.join(__dirname, "..", "assets", "icon.png");
 const preloadPath = path.join(__dirname, "preload.js");
 const connectionsPreloadPath = path.join(__dirname, "preload-connections.js");
+const preferencesPreloadPath = path.join(__dirname, "preload-settings.js");
 const splashHtml = path.join(staticDir, "splash.html");
 const errorHtml = path.join(staticDir, "error.html");
 const connectionsHtml = path.join(staticDir, "connections.html");
+const preferencesHtml = path.join(staticDir, "settings.html");
 
 interface ActiveTarget {
   kind: "local" | "remote";
@@ -95,6 +141,7 @@ let store: DesktopStore;
 let engine: EmbeddedEngine;
 let mainWindow: BrowserWindow | null = null;
 let connectionsWindow: BrowserWindow | null = null;
+let preferencesWindow: BrowserWindow | null = null;
 let activeTarget: ActiveTarget | null = null;
 let pageTheme: "dark" | "light" = "dark";
 let splashShownAt = 0;
@@ -102,8 +149,181 @@ let windowSaveTimer: NodeJS.Timeout | null = null;
 let cleanupStarted = false;
 let cleanupFinished = false;
 let quitting = false;
+let tray: Tray | null = null;
+let isHiddenToTray = false;
+let closePromptOpen = false;
+let trayHintShown = false;
+let isSessionEnding = false;
+let sessionEndResetTimer: NodeJS.Timeout | null = null;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- 托盘与关闭行为
+
+function closeActionLabel(action: CloseAction): string {
+  if (action === "tray") return "最小化到托盘（保持 AI 连接）";
+  if (action === "quit") return "直接退出（停止桌面端）";
+  return "每次关闭时询问";
+}
+
+function buildCloseActionSubmenu(): MenuItemConstructorOptions[] {
+  return [
+    { label: "每次关闭时询问", type: "radio", checked: store.prefs.closeAction === "ask", click: () => setCloseAction("ask") },
+    { label: "最小化到托盘（保持 AI 连接）", type: "radio", checked: store.prefs.closeAction === "tray", click: () => setCloseAction("tray") },
+    { label: "直接退出（停止桌面端）", type: "radio", checked: store.prefs.closeAction === "quit", click: () => setCloseAction("quit") },
+  ];
+}
+
+function setCloseAction(action: CloseAction): boolean {
+  if (store.prefs.closeAction === action) return true;
+  const previous = store.prefs.closeAction;
+  store.prefs.closeAction = action;
+  try {
+    store.save();
+  } catch (err) {
+    store.prefs.closeAction = previous;
+    console.error(`保存关闭行为偏好失败：${(err as Error).message}`);
+    return false;
+  }
+  // 让应用菜单、汉堡菜单与托盘菜单的勾选状态立即同步。
+  Menu.setApplicationMenu(buildApplicationMenu());
+  refreshTrayPresentation();
+  return true;
+}
+
+function trayStatusLine(): string {
+  if (activeTarget?.kind === "remote") return `远程控制台：${activeTarget.name}`;
+  const endpoint = engine?.getEndpoint();
+  if (endpoint?.mode === "spawned") return `内嵌引擎运行中 · ${endpoint.url}`;
+  if (endpoint?.mode === "reused") return `已连接本机引擎 · ${endpoint.url}`;
+  return "引擎未运行";
+}
+
+function buildTrayMenu(): Menu {
+  return Menu.buildFromTemplate([
+    { label: "显示主窗口", click: () => showMainWindow() },
+    {
+      label: "新建会话",
+      click: () => {
+        showMainWindow();
+        triggerNewSession();
+      },
+    },
+    {
+      label: "设置…",
+      click: () => {
+        showMainWindow();
+        openPreferencesWindow();
+      },
+    },
+    { type: "separator" },
+    { label: trayStatusLine(), enabled: false },
+    { type: "separator" },
+    { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
+    { type: "separator" },
+    { label: "退出 cli server（结束内嵌引擎）", click: () => app.quit() },
+  ]);
+}
+
+function refreshTrayPresentation(): void {
+  if (!tray) return;
+  try {
+    const hidden = isHiddenToTray || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible();
+    const target = activeTarget ? (activeTarget.kind === "local" ? "本地引擎" : activeTarget.name) : "正在启动";
+    tray.setToolTip(hidden ? `${APP_NAME} — 后台运行中（AI 连接保持）` : `${APP_NAME} — ${target}`);
+    tray.setContextMenu(buildTrayMenu());
+  } catch {
+    /* 托盘被系统回收时不影响主窗口与引擎 */
+  }
+}
+
+function createTray(): void {
+  if (tray) return;
+  try {
+    const icoPath = path.join(__dirname, "..", "assets", "icon.ico");
+    let image = nativeImage.createFromPath(existsSync(icoPath) ? icoPath : iconPath);
+    if (image.isEmpty()) image = nativeImage.createFromPath(iconPath);
+    if (image.isEmpty()) return;
+    tray = new Tray(isWin ? image : image.resize({ width: 16, height: 16 }));
+    tray.on("click", () => showMainWindow());
+    tray.on("double-click", () => showMainWindow());
+    tray.on("balloon-click", () => showMainWindow());
+    refreshTrayPresentation();
+  } catch {
+    tray = null;
+  }
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  isHiddenToTray = false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  refreshTrayPresentation();
+}
+
+function hideToTray(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (!tray) {
+    // 极端情况下系统托盘不可用：退化为最小化到任务栏，至少不中断服务。
+    win.minimize();
+    return;
+  }
+  if (connectionsWindow && !connectionsWindow.isDestroyed()) closeConnectionsWindow();
+  if (preferencesWindow && !preferencesWindow.isDestroyed()) closePreferencesWindow();
+  saveWindowState();
+  isHiddenToTray = true;
+  win.hide();
+  refreshTrayPresentation();
+  if (!trayHintShown && isWin) {
+    trayHintShown = true;
+    try {
+      tray.displayBalloon({
+        iconType: "info",
+        title: "cli server 正在后台运行",
+        content: "窗口已最小化到托盘，AI / MCP 连接保持不断。双击托盘图标恢复窗口；右键托盘图标并选择「退出 cli server」才会停止服务。",
+      });
+    } catch {
+      /* 通知被系统专注助手/策略屏蔽时忽略 */
+    }
+  }
+}
+
+async function promptCloseAction(win: BrowserWindow): Promise<void> {
+  let result: Awaited<ReturnType<typeof dialog.showMessageBox>>;
+  try {
+    result = await dialog.showMessageBox(win, {
+      type: "question",
+      title: "关闭 cli server 窗口",
+      message: "关闭窗口后要如何处理？",
+      detail: [
+        "最小化到托盘：只隐藏窗口，桌面端与内嵌引擎继续运行；已连接的 AI / MCP 客户端和终端会话不会中断。",
+        "退出 cli server：结束桌面端和由它启动的内嵌引擎，当前终端会话会断开。若桌面端复用的是本机已有 broker，该外部实例不受影响。",
+        "之后可随时在托盘图标（或应用菜单）的「关闭窗口时」里更改。",
+      ].join("\n\n"),
+      buttons: ["最小化到托盘", "退出 cli server", "取消"],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+      checkboxLabel: "记住我的选择，下次不再询问",
+      checkboxChecked: false,
+    });
+  } catch {
+    closePromptOpen = false;
+    return;
+  }
+  closePromptOpen = false;
+  if (win.isDestroyed()) return;
+  if (result.response === 0) {
+    if (result.checkboxChecked) setCloseAction("tray");
+    hideToTray();
+  } else if (result.response === 1) {
+    if (result.checkboxChecked) setCloseAction("quit");
+    app.quit();
+  }
+}
 
 function applyNativeTheme(theme: "dark" | "light"): void {
   pageTheme = theme;
@@ -120,10 +340,22 @@ function applyNativeTheme(theme: "dark" | "light"): void {
   }
 }
 
+/** 主窗口不透明度：偏好存整数百分比，Electron 接收 0–1；仅主窗口受影响，对话框/设置窗保持不透明便于阅读。 */
+function applyWindowOpacity(opacity: number = store.prefs.opacity): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!isWin && process.platform !== "darwin") return;
+  try {
+    mainWindow.setOpacity(Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, normalizeOpacity(opacity))) / 100);
+  } catch {
+    /* 个别窗口管理器不支持设置透明度时保持系统默认不透明 */
+  }
+}
+
 function updateWindowTitle(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const suffix = activeTarget ? (activeTarget.kind === "local" ? "本地引擎" : activeTarget.name) : "";
   mainWindow.setTitle(suffix ? `${APP_NAME} — ${suffix}` : APP_NAME);
+  refreshTrayPresentation();
 }
 
 function scheduleSaveWindowState(): void {
@@ -138,10 +370,15 @@ function scheduleSaveWindowState(): void {
 function saveWindowState(): void {
   if (!store) return;
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const maximized = mainWindow.isMaximized();
-  const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
-  store.prefs.window = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, maximized };
-  store.save();
+  try {
+    const maximized = mainWindow.isMaximized();
+    const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+    store.prefs.window = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, maximized };
+    store.save();
+  } catch (err) {
+    // 窗口状态保存失败不应阻断关闭、隐藏到托盘或退出流程。
+    console.error(`保存窗口状态失败：${(err as Error).message}`);
+  }
 }
 
 async function createMainWindow(): Promise<BrowserWindow> {
@@ -167,10 +404,12 @@ async function createMainWindow(): Promise<BrowserWindow> {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
+      backgroundThrottling: false,
     },
   });
   mainWindow = win;
   win.setMenuBarVisibility(false);
+  applyWindowOpacity(store.prefs.opacity);
 
   win.once("ready-to-show", () => {
     if (!win.isDestroyed() && !win.isVisible()) win.show();
@@ -183,15 +422,58 @@ async function createMainWindow(): Promise<BrowserWindow> {
   });
   win.on("resize", scheduleSaveWindowState);
   win.on("move", scheduleSaveWindowState);
-  win.on("close", () => {
+  win.on("query-session-end", () => {
+    // Windows 关机/注销不会触发 before-quit；标记会话结束并保存状态，让关闭事件直接放行。
+    isSessionEnding = true;
+    saveWindowState();
+    // 关机/注销可能被其他程序或用户取消；超时或窗口重新获得焦点后恢复正常关闭行为。
+    if (sessionEndResetTimer) clearTimeout(sessionEndResetTimer);
+    sessionEndResetTimer = setTimeout(() => {
+      sessionEndResetTimer = null;
+      if (!quitting && !cleanupFinished) isSessionEnding = false;
+    }, 15000);
+    sessionEndResetTimer.unref?.();
+  });
+  win.on("focus", () => {
+    if (isSessionEnding && !quitting && !cleanupFinished) isSessionEnding = false;
+  });
+  win.on("session-end", () => {
+    isSessionEnding = true;
+    if (sessionEndResetTimer) {
+      clearTimeout(sessionEndResetTimer);
+      sessionEndResetTimer = null;
+    }
+  });
+  win.on("close", (event) => {
     if (windowSaveTimer) {
       clearTimeout(windowSaveTimer);
       windowSaveTimer = null;
     }
+    // 程序化退出（菜单退出、托盘退出）或系统关机/注销直接放行；用户点窗口关闭按钮则按偏好处理。
+    if (quitting || cleanupFinished || isSessionEnding) {
+      saveWindowState();
+      return;
+    }
+    event.preventDefault();
     saveWindowState();
+    const action = store.prefs.closeAction;
+    if (action === "tray") {
+      hideToTray();
+      return;
+    }
+    if (action === "quit") {
+      app.quit();
+      return;
+    }
+    if (closePromptOpen) return;
+    closePromptOpen = true;
+    void promptCloseAction(win);
   });
   win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      isHiddenToTray = false;
+    }
   });
   win.webContents.on("page-title-updated", (event) => {
     event.preventDefault();
@@ -303,6 +585,231 @@ function openConnectionsWindow(): void {
   updateConnectionsTheme();
 }
 
+// ---------------------------------------------------------------- 设置窗口（系统设置 + 桌面外观）
+
+interface PreferencesWorkdirView {
+  editable: boolean;
+  value: string;
+  effective: string;
+  browsable: boolean;
+  reason?: string;
+}
+
+interface PreferencesConnectionView {
+  kind: "local" | "remote";
+  name: string;
+  canEdit: boolean;
+}
+
+interface SettingsConnection {
+  url: string;
+  token: string;
+  kind: "local" | "remote";
+  name: string;
+}
+
+interface DesktopPreferencesPayload {
+  theme: "dark" | "light";
+  version: string;
+  /** 设置窗口加载时的活动连接目标标识；保存时回传，用于拒绝向已切换的连接写入旧表单。 */
+  targetKey: string | null;
+  opacity: { value: number; min: number; max: number; default: number };
+  workdir: PreferencesWorkdirView;
+  groups: Array<Record<string, any>>;
+  runtime: Record<string, any> | null;
+  connection: PreferencesConnectionView | null;
+  roleError?: string;
+}
+
+function activeTargetKey(): string | null {
+  if (!activeTarget) return null;
+  return `${activeTarget.kind}:${activeTarget.id}:${activeTarget.url}`;
+}
+
+function closePreferencesIfTargetChanged(previousKey: string | null): void {
+  if (!preferencesWindow || preferencesWindow.isDestroyed()) return;
+  if (activeTargetKey() !== previousKey) closePreferencesWindow();
+}
+
+/** 当前设置窗口对应的活动服务及内存凭据（本地内嵌/复用 broker，或已保存的远程连接）。 */
+function settingsConnection(): SettingsConnection | null {
+  const target = activeTarget;
+  if (!target || !target.url) return null;
+  if (target.kind === "local") {
+    const token = engine.operatorToken();
+    if (!token) return null;
+    return { url: target.url, token, kind: "local", name: "本地引擎" };
+  }
+  try {
+    return { url: target.url, token: store.remoteToken(target.id), kind: "remote", name: target.name };
+  } catch {
+    return null;
+  }
+}
+
+/** 通过指定连接（默认当前活动连接）的 /api/v1/settings 读写系统设置；凭据只在主进程内使用。 */
+async function settingsRequest(method: "GET" | "PATCH", body?: unknown, connectionOverride?: SettingsConnection): Promise<Record<string, any>> {
+  const connection = connectionOverride ?? settingsConnection();
+  if (!connection) throw new Error("当前连接尚未就绪或凭据不可用，请重新连接后再打开设置");
+  let response: Response;
+  try {
+    response = await fetch(`${connection.url}/api/v1/settings`, {
+      method,
+      headers: { authorization: `Bearer ${connection.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      // 服务端保存工作目录最多执行 5 秒目录探测；PATCH 留出更宽裕的超时，避免客户端先超时而服务端已提交。
+      signal: AbortSignal.timeout(method === "PATCH" ? 12000 : 6000),
+    });
+  } catch (err) {
+    throw new Error(`无法连接${connection.kind === "local" ? "本地引擎" : `远程服务「${connection.name}」`}：${(err as Error).message}`);
+  }
+  const data = (await response.json().catch(() => ({}))) as Record<string, any>;
+  if (!response.ok) {
+    const message = String(data.message ?? `服务返回 HTTP ${response.status}`).replace(/^[A-Z][A-Z_]+:\s*/, "");
+    throw new Error(message);
+  }
+  return data;
+}
+
+/** 读取当前会话角色；决定设置项能否编辑。查询失败必须抛错，不能伪装成 viewer 只读角色。 */
+async function settingsRole(connectionOverride?: SettingsConnection): Promise<"operator" | "agent" | "viewer"> {
+  const connection = connectionOverride ?? settingsConnection();
+  if (!connection) throw new Error("当前连接尚未就绪或凭据不可用");
+  // 本地引擎使用主进程持有的 operator token，角色恒为 operator，不受 whoami 瞬时抖动影响。
+  if (connection.kind === "local") return "operator";
+  let response: Response;
+  try {
+    response = await fetch(`${connection.url}/api/v1/whoami`, {
+      headers: { authorization: `Bearer ${connection.token}` },
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch (err) {
+    throw new Error(`无法确认当前会话角色：${(err as Error).message}`);
+  }
+  if (!response.ok) throw new Error(`无法确认当前会话角色：服务返回 HTTP ${response.status}`);
+  const data = (await response.json().catch(() => ({}))) as { role?: unknown };
+  if (data.role === "operator" || data.role === "agent" || data.role === "viewer") return data.role;
+  throw new Error("无法确认当前会话角色：服务返回了未知角色");
+}
+
+function buildPreferencesPayload(
+  data: Record<string, any> | null,
+  connection: SettingsConnection | null,
+  options: { canEdit: boolean; targetKey: string | null; roleError?: string; error?: string },
+): DesktopPreferencesPayload {
+  const base = {
+    theme: pageTheme,
+    version: DESKTOP_VERSION,
+    targetKey: options.targetKey,
+    opacity: { value: store.prefs.opacity, min: MIN_OPACITY, max: MAX_OPACITY, default: DEFAULT_OPACITY },
+  };
+  const view: PreferencesConnectionView | null = connection ? { kind: connection.kind, name: connection.name, canEdit: options.canEdit } : null;
+  if (!data) {
+    return {
+      ...base,
+      workdir: {
+        editable: false,
+        value: "",
+        effective: "",
+        browsable: false,
+        reason: options.error ?? options.roleError ?? "当前连接尚未就绪或凭据不可用",
+      },
+      groups: [],
+      runtime: null,
+      connection: view,
+      roleError: options.roleError,
+    };
+  }
+  const effective = String(data.runtime?.defaultWorkdir ?? data.values?.["workspace.defaultDir"] ?? "");
+  const configured = String(data.values?.["workspace.defaultDir"] ?? effective);
+  return {
+    ...base,
+    workdir: {
+      editable: options.canEdit,
+      value: configured,
+      effective,
+      browsable: !!connection && connection.kind === "local",
+      reason: options.canEdit
+        ? undefined
+        : options.roleError
+          ? `无法确认会话权限：${options.roleError}`
+          : "当前会话为只读角色，不能修改服务设置",
+    },
+    groups: Array.isArray(data.groups) ? data.groups : [],
+    runtime: data.runtime && typeof data.runtime === "object" ? data.runtime : null,
+    connection: view,
+    roleError: options.roleError,
+  };
+}
+
+async function desktopPreferencesPayload(connectionOverride?: SettingsConnection): Promise<DesktopPreferencesPayload> {
+  const connection = connectionOverride ?? settingsConnection();
+  const targetKey = activeTargetKey();
+  try {
+    const data = await settingsRequest("GET", undefined, connection ?? undefined);
+    let canEdit = false;
+    let roleError: string | undefined;
+    try {
+      const role = await settingsRole(connection ?? undefined);
+      canEdit = role === "operator";
+    } catch (err) {
+      roleError = (err as Error).message;
+    }
+    return buildPreferencesPayload(data, connection, { canEdit, targetKey, roleError });
+  } catch (err) {
+    return buildPreferencesPayload(null, connection, { canEdit: false, targetKey, error: (err as Error).message });
+  }
+}
+
+function closePreferencesWindow(): void {
+  if (preferencesWindow && !preferencesWindow.isDestroyed()) preferencesWindow.close();
+}
+
+function openPreferencesWindow(): void {
+  if (preferencesWindow && !preferencesWindow.isDestroyed()) {
+    if (preferencesWindow.isMinimized()) preferencesWindow.restore();
+    preferencesWindow.show();
+    preferencesWindow.focus();
+    return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const win = new BrowserWindow({
+    width: 760,
+    height: 820,
+    minWidth: 640,
+    minHeight: 600,
+    parent: mainWindow,
+    modal: isWin,
+    show: false,
+    backgroundColor: pageTheme === "light" ? "#f6f6f4" : "#121416",
+    title: "设置 · cli server",
+    icon: existsSync(iconPath) ? iconPath : undefined,
+    autoHideMenuBar: true,
+    minimizable: false,
+    maximizable: false,
+    webPreferences: {
+      preload: preferencesPreloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: false,
+    },
+  });
+  preferencesWindow = win;
+  win.setMenuBarVisibility(false);
+  win.once("ready-to-show", () => {
+    if (!win.isDestroyed()) win.show();
+  });
+  win.on("closed", () => {
+    if (preferencesWindow === win) preferencesWindow = null;
+    // 关闭设置窗口时丢弃未保存的透明度预览，恢复为已保存值。
+    applyWindowOpacity();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  void win.loadFile(preferencesHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION } });
+}
+
 // ---------------------------------------------------------------- 引擎与连接切换
 
 async function ensureLocalEngine(): Promise<EngineEndpoint> {
@@ -311,7 +818,12 @@ async function ensureLocalEngine(): Promise<EngineEndpoint> {
   const endpoint = await engine.start({ allowLan: store.prefs.allowLan, preferredPort: store.prefs.embeddedPort });
   if (store.prefs.embeddedPort !== endpoint.port) {
     store.prefs.embeddedPort = endpoint.port;
-    store.save();
+    try {
+      store.save();
+    } catch (err) {
+      // 端口偏好落盘失败不能把已经成功启动的引擎误报成启动失败。
+      console.error(`保存内嵌引擎端口偏好失败：${(err as Error).message}`);
+    }
   }
   return endpoint;
 }
@@ -355,11 +867,16 @@ async function probeRemoteService(url: string, token: string): Promise<ProbeResu
 async function activateProfile(id: string, opts: { showSplash?: boolean } = {}): Promise<ActivationResult> {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return { ok: false, error: "主窗口不可用" };
+  const previousTargetKey = activeTargetKey();
   let desiredId = id;
   if (desiredId !== LOCAL_PROFILE_ID && !store.getRemote(desiredId)) desiredId = LOCAL_PROFILE_ID;
   if (store.prefs.activeProfileId !== desiredId) {
     store.prefs.activeProfileId = desiredId;
-    store.save();
+    try {
+      store.save();
+    } catch (err) {
+      console.error(`保存上次连接偏好失败：${(err as Error).message}`);
+    }
   }
   const displayName = desiredId === LOCAL_PROFILE_ID ? "本地引擎" : store.getRemote(desiredId)?.name ?? "远程服务";
   if (opts.showSplash !== false) await showSplashPage(displayName);
@@ -370,7 +887,9 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
       const endpoint = await ensureLocalEngine();
       target = { kind: "local", id: LOCAL_PROFILE_ID, name: "本地引擎", url: endpoint.url, mode: endpoint.mode };
     } catch (err) {
+      if (quitting || cleanupFinished) return { ok: false, error: "应用正在退出" };
       activeTarget = { kind: "local", id: LOCAL_PROFILE_ID, name: "本地引擎", url: "" };
+      closePreferencesIfTargetChanged(previousTargetKey);
       const message = err instanceof EngineError ? err.message : (err as Error).message;
       const detail = err instanceof EngineError ? err.tail : engine.getRecentLog(30);
       showErrorPage({ title: "本地引擎启动失败", message, detail });
@@ -380,6 +899,7 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
     const profile = store.getRemote(desiredId)!;
     target = { kind: "remote", id: profile.id, name: profile.name, url: profile.url };
     activeTarget = target;
+    closePreferencesIfTargetChanged(previousTargetKey);
     let token: string;
     try {
       token = store.remoteToken(profile.id);
@@ -397,6 +917,7 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
 
   activeTarget = target;
   updateWindowTitle();
+  closePreferencesIfTargetChanged(previousTargetKey);
   const elapsed = Date.now() - splashShownAt;
   if (splashShownAt > 0 && elapsed < SPLASH_MIN_MS) await sleep(SPLASH_MIN_MS - elapsed);
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "主窗口已关闭" };
@@ -460,6 +981,10 @@ function isConnectionsSender(event: IpcMainInvokeEvent): boolean {
   return !!connectionsWindow && !connectionsWindow.isDestroyed() && event.sender === connectionsWindow.webContents;
 }
 
+function isPreferencesSender(event: IpcMainInvokeEvent): boolean {
+  return !!preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents;
+}
+
 function triggerNewSession(): void {
   if (!mainWindow || mainWindow.isDestroyed() || !activeTarget?.url || mainWindow.webContents.getURL().startsWith("file:")) return;
   void mainWindow.webContents
@@ -487,8 +1012,9 @@ async function showAbout(): Promise<void> {
     `运行环境：Electron ${process.versions.electron} / Chromium ${process.versions.chrome} / Node ${process.versions.node}`,
     activeTarget ? `当前连接：${activeTarget.kind === "local" ? "本地引擎" : activeTarget.name}${activeTarget.url ? `（${activeTarget.url}）` : ""}` : "当前连接：尚未就绪",
     endpoint ? `内嵌引擎：${endpoint.mode === "reused" ? "复用本机已有服务" : "由桌面端启动"}，日志在 ${engine.getLogDir()}` : `内嵌引擎：未运行，日志在 ${engine.getLogDir()}`,
-    "",
-    "桌面外壳的架构与交互参照了开源项目 Tabby（MIT License）：Electron 主进程托管窗口与后端生命周期、原生标题栏拖拽区、先显示启动占位页再由应用接管。",
+    `数据目录：${userDataDir}${usingFallbackDataDir ? "（回退位置）" : ""}`,
+    `关闭窗口时：${closeActionLabel(store.prefs.closeAction)}`,
+    `窗口透明度：${store.prefs.opacity}%`,
   ].join("\n");
   const options = { type: "info" as const, title: "关于 cli server", message: "cli server 桌面端", detail, buttons: ["好"], noLink: true };
   if (mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, options);
@@ -510,6 +1036,8 @@ function buildApplicationMenu(): Menu {
       submenu: [
         { label: "新建会话", accelerator: "CmdOrCtrl+N", click: triggerNewSession },
         { label: "连接管理…", accelerator: "CmdOrCtrl+Shift+O", click: openConnectionsWindow },
+        { label: "设置…", accelerator: "CmdOrCtrl+,", click: openPreferencesWindow },
+        { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
         { type: "separator" },
         { label: "打开日志文件夹", click: () => void openLogsFolder() },
         ...(isMac ? [] : [{ type: "separator" as const }, { label: "退出 cli server", role: "quit" as const }]),
@@ -544,6 +1072,7 @@ function buildApplicationMenu(): Menu {
     {
       label: "窗口",
       submenu: [
+        { label: "最小化到托盘（保持 AI 连接）", click: hideToTray },
         { label: "最小化", role: "minimize" },
         { label: "关闭窗口", role: "close" },
       ],
@@ -564,12 +1093,15 @@ function popupAppMenu(): void {
   const menu = Menu.buildFromTemplate([
     { label: "新建会话", accelerator: "CmdOrCtrl+N", click: triggerNewSession },
     { label: "连接管理…", accelerator: "CmdOrCtrl+Shift+O", click: openConnectionsWindow },
+    { label: "设置…", accelerator: "CmdOrCtrl+,", click: openPreferencesWindow },
     { type: "separator" },
     { label: "重新加载页面", role: "reload" },
     { label: "切换全屏", role: "togglefullscreen" },
     { type: "separator" },
     { label: "打开日志文件夹", click: () => void openLogsFolder() },
     { label: "关于 cli server", click: () => void showAbout() },
+    { type: "separator" },
+    { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
     { type: "separator" },
     { label: "退出 cli server", role: "quit" },
   ]);
@@ -593,7 +1125,9 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:retry", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
-    void activateProfile(store.prefs.activeProfileId, { showSplash: true });
+    const result = await activateProfile(store.prefs.activeProfileId, { showSplash: true });
+    if (!result.ok) throw new Error(result.error ?? "重新连接失败");
+    return result;
   });
   ipcMain.handle("desktop:open-logs", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
@@ -604,8 +1138,14 @@ function registerIpc(): void {
     if (theme !== "light" && theme !== "dark") return;
     if (pageTheme === theme && store.prefs.theme === theme) return;
     if (store.prefs.theme !== theme) {
+      const previousTheme = store.prefs.theme;
       store.prefs.theme = theme;
-      store.save();
+      try {
+        store.save();
+      } catch (err) {
+        store.prefs.theme = previousTheme;
+        console.error(`保存主题偏好失败：${(err as Error).message}`);
+      }
     }
     applyNativeTheme(theme);
   });
@@ -684,8 +1224,14 @@ function registerIpc(): void {
     if (store.prefs.allowLan === enabled) return { ok: true, restarted: false, note: "" };
     const endpoint = engine.getEndpoint();
     const owned = endpoint?.mode === "spawned";
+    const previousAllowLan = store.prefs.allowLan;
     store.prefs.allowLan = enabled;
-    store.save();
+    try {
+      store.save();
+    } catch (err) {
+      store.prefs.allowLan = previousAllowLan;
+      return { ok: false, error: `保存局域网访问设置失败：${(err as Error).message}` };
+    }
     if (!owned) {
       return {
         ok: true,
@@ -705,6 +1251,115 @@ function registerIpc(): void {
     if (!isConnectionsSender(event)) throw new Error("unauthorized");
     closeConnectionsWindow();
   });
+
+  ipcMain.handle("preferences:get", async (event) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    return desktopPreferencesPayload();
+  });
+
+  ipcMain.handle("preferences:preview-opacity", async (event, opacity: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    if (typeof opacity !== "number" || !Number.isInteger(opacity) || opacity < MIN_OPACITY || opacity > MAX_OPACITY) {
+      return { ok: false, error: `窗口透明度必须是 ${MIN_OPACITY}–${MAX_OPACITY} 之间的整数百分比` };
+    }
+    // 只实时应用到主窗口，不写偏好；点击「保存并应用」才持久化，取消/关闭时恢复。
+    applyWindowOpacity(opacity);
+    return { ok: true };
+  });
+
+  ipcMain.handle("preferences:choose-workdir", async (event, current: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    const win = preferencesWindow;
+    if (!win || win.isDestroyed()) return { canceled: true };
+    const defaultPath = typeof current === "string" && current.trim() ? current.trim() : undefined;
+    const result = await dialog.showOpenDialog(win, {
+      title: "选择默认终端工作目录",
+      defaultPath,
+      properties: ["openDirectory", "createDirectory"],
+      buttonLabel: "选择此文件夹",
+    });
+    if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+    return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle("preferences:save", async (event, input: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    try {
+      const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+      const opacity = raw.opacity;
+      if (typeof opacity !== "number" || !Number.isInteger(opacity) || opacity < MIN_OPACITY || opacity > MAX_OPACITY) {
+        return { ok: false, error: `窗口透明度必须是 ${MIN_OPACITY}–${MAX_OPACITY} 之间的整数百分比` };
+      }
+      const values: Record<string, string | number | boolean> = {};
+      if (raw.values !== undefined) {
+        if (!raw.values || typeof raw.values !== "object" || Array.isArray(raw.values)) return { ok: false, error: "设置内容格式不正确" };
+        for (const [key, value] of Object.entries(raw.values as Record<string, unknown>)) {
+          if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+            return { ok: false, error: `设置项 ${key} 的值格式不正确` };
+          }
+          values[key] = value;
+        }
+      }
+      if (raw.defaultWorkdir !== undefined) {
+        if (typeof raw.defaultWorkdir !== "string") return { ok: false, error: "默认临时工作目录必须是文本路径" };
+        values["workspace.defaultDir"] = raw.defaultWorkdir;
+      }
+      // 设置窗读取时的连接目标快照：切换连接后必须拒绝，不能把旧表单值写到新服务。
+      const connection = settingsConnection();
+      const targetKey = activeTargetKey();
+      if (raw.targetKey !== targetKey) {
+        return { ok: false, error: "当前连接已切换，请重新打开设置后再保存" };
+      }
+      if (Object.keys(values).length > 0 && !connection) {
+        return { ok: false, error: "当前连接尚未就绪或凭据不可用，请重新连接后再保存" };
+      }
+      // 先写本地透明度（失败时不触碰服务端），再提交服务端设置；服务端失败时回滚本地偏好。
+      const previousOpacity = store.prefs.opacity;
+      const opacityChanged = opacity !== previousOpacity;
+      if (opacityChanged) {
+        try {
+          store.prefs.opacity = opacity;
+          store.save();
+        } catch (err) {
+          store.prefs.opacity = previousOpacity;
+          return { ok: false, error: `保存窗口透明度失败：${(err as Error).message}` };
+        }
+      }
+      let patchView: Record<string, any> | null = null;
+      if (Object.keys(values).length > 0) {
+        try {
+          patchView = await settingsRequest("PATCH", { values }, connection ?? undefined);
+        } catch (err) {
+          if (opacityChanged) {
+            store.prefs.opacity = previousOpacity;
+            try {
+              store.save();
+            } catch (rollbackErr) {
+              console.error(`回滚窗口透明度偏好失败：${(rollbackErr as Error).message}`);
+            }
+            applyWindowOpacity(previousOpacity);
+          }
+          return { ok: false, error: (err as Error).message };
+        }
+      }
+      if (opacityChanged) applyWindowOpacity(opacity);
+      if (patchView) {
+        // 直接使用 PATCH 返回的最新设置视图，避免保存成功后再次 GET 失败把降级模型当作成功结果覆盖界面。
+        return { ok: true, settings: buildPreferencesPayload(patchView, connection, { canEdit: true, targetKey }) };
+      }
+      return { ok: true, opacity, opacityOnly: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    } finally {
+      // 拖动滑块时可能已实时预览透明度：保存成功时 store 已是新值，失败时恢复为已保存值。
+      applyWindowOpacity();
+    }
+  });
+
+  ipcMain.handle("preferences:close", async (event) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    closePreferencesWindow();
+  });
 }
 
 // ---------------------------------------------------------------- 生命周期
@@ -722,8 +1377,9 @@ async function boot(): Promise<void> {
       writeFileSync(brokerConfig, JSON.stringify({ dataDir: path.join(userDataDir, "data") }, null, 2), "utf8");
     }
   }
-  engine = new EmbeddedEngine({ configPath: brokerConfig, logDir: path.join(userDataDir, "logs") });
+  engine = new EmbeddedEngine({ configPath: brokerConfig, logDir: path.join(userDataDir, "logs"), workDir: path.join(userDataDir, "workspace") });
   registerIpc();
+  createTray();
   Menu.setApplicationMenu(buildApplicationMenu());
   engine.on("exit", (info: { code: number | null; signal: NodeJS.Signals | null }) => {
     if (quitting) return;
@@ -739,15 +1395,18 @@ async function boot(): Promise<void> {
   await activateProfile(store.prefs.activeProfileId, { showSplash: false });
 }
 
+// 正常启动路径：--quit-request 已在前面单独处理，这里只处理真正的应用实例。
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
+  app.on("second-instance", (_event, argv) => {
+    if (isQuitRequestArg(argv)) {
+      // 走正常 app.quit()/before-quit：停止内嵌引擎、保存窗口状态、销毁托盘后再退出，供安装器等待完成。
+      app.quit();
+      return;
+    }
+    showMainWindow();
   });
 
   app.on("window-all-closed", () => {
@@ -755,6 +1414,10 @@ if (!gotLock) {
   });
 
   app.on("activate", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showMainWindow();
+      return;
+    }
     if (!mainWindow) {
       void (async () => {
         await createMainWindow();
@@ -775,6 +1438,10 @@ if (!gotLock) {
         if (engine) await engine.stop();
       } finally {
         cleanupFinished = true;
+        if (tray) {
+          tray.destroy();
+          tray = null;
+        }
         app.quit();
       }
     })();
@@ -786,4 +1453,5 @@ if (!gotLock) {
     cleanupFinished = true;
     app.quit();
   });
+}
 }

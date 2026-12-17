@@ -98,7 +98,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 
 ### create_session / list_sessions / list_ports
 
-- `create_session` 返回新建会话的完整 `SessionView`，**新建的 `id` 由服务端随机生成，调用后请立即记住返回的 id，不要假设固定 id 或复用已关闭会话**。默认：串口 `baudRate=115200`；终端 `shell` 未传用配置 `shell.default`，`cwd` 缺省为 broker 项目根下 `tmp_cli`，`cols=120`、`rows=30`。`reuse:true` 仅对 serial 的 `path` 生效，同一设备已有会话且调用者可见时直接返回已有会话（200），不占新配额；不可见时返回 `SESSION_EXISTS`。
+- `create_session` 返回新建会话的完整 `SessionView`，**新建的 `id` 由服务端随机生成，调用后请立即记住返回的 id，不要假设固定 id 或复用已关闭会话**。默认：串口 `baudRate=115200`；终端 `shell` 未传用配置 `shell.default`，`cwd` 缺省为默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，默认 broker 项目根下 `tmp_cli`），`cols=120`、`rows=30`。`reuse:true` 仅对 serial 的 `path` 生效，同一设备已有会话且调用者可见时直接返回已有会话（200），不占新配额；不可见时返回 `SESSION_EXISTS`。
 - 未通过 MCP 暴露的创建参数：串口 `dataBits`/`stopBits`/`parity`/`rtscts`、`encoding`、`writerPolicy`（需要时用 HTTP `POST /sessions`；`writerPolicy` 也可创建后用 `reconfigure_session` 设置）。
 - `list_sessions {sessions:[...]}` 已按调用者 scope 过滤。`next` 可作为 `read_session` 只看新输出的初始 cursor。新时间字段：`createdAt`；`lastActivityAt` 最近任意 `out/in/sys` chunk 时间（读取/租约操作不更新）；`lastOutputAt` 最近 `out` 时间或 `null`。`writerPolicy` 为当前有效策略，`lease` 为当前租约快照或 `null`。
 - `list_ports` 返回 `{ports:[...]}`，`busy/sessionId` 只反映 cli server 自己的占用。
@@ -158,7 +158,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 - **连接即可见**：`initialize` 的 `instructions` 由 `MCP_INSTRUCTIONS` 提供，是简版参数使用说明——开头即提示「需要参数说明时调用 get_usage」，并给出通用规则（`id`/默认会话、`whoami`、错误处理）、常用工具的参数与默认值（`read_session` 的 `tailLines/cursor/silence/timeout/maxBytes`、`write_session` 的 `mode/waitPrompt/pattern/timeoutMs`、`create_session`、`lease_session` 的 `action/ttlMs/force`、`wait_events`、`read_log` 等）与主题清单。stdio 与 HTTP `/mcp` 返回逐字相同的文本；新增 `get_usage` 后不再要求智能体一次背诵全部细节，按需查询即可。
 - **纯本地工具**：`get_usage` 不调用任何 REST、不访问 broker 会话、不消耗配额、不产生 `mcp.tool_call` 或其他会话审计；经 stdio 桥调用时即使 broker 不可达也能返回说明。仍走 MCP 传输自身的认证（HTTP `/mcp` 本身依赖 broker 与已建立的 MCP 会话，且需要有效 Bearer），任何有效角色（含 viewer）可调用。
 - **调用形式**：`get_usage({})` 返回总览：当前调用环境（stdio 是否设置 `--session` 默认会话及其 id；HTTP 提示显式传 `id`）、通用约定、15 个工具速查（签名 + 一句话用途）与主动查询入口。
-- `get_usage({tool:"<工具名>"})`：返回该工具的完整参数表（必填/可选、类型、枚举、参数说明）、工具描述、调用形式、示例与注意事项；所有工具名（含 `get_usage` 本身）都可查询。参数说明/默认值示例：`read_session` 的 `tailLines` 1–5000 与 `cursor` 默认 0、`write_session` 的 `timeoutMs` 默认 10000、`lease_session` 的 `ttlMs` 5000–300000 默认 30000、`create_session` 的 `baudRate` 默认 115200 / `cwd` 默认 `tmp_cli` / `cols` 默认 120 / `rows` 默认 30。
+- `get_usage({tool:"<工具名>"})`：返回该工具的完整参数表（必填/可选、类型、枚举、参数说明）、工具描述、调用形式、示例与注意事项；所有工具名（含 `get_usage` 本身）都可查询。参数说明/默认值示例：`read_session` 的 `tailLines` 1–5000 与 `cursor` 默认 0、`write_session` 的 `timeoutMs` 默认 10000、`lease_session` 的 `ttlMs` 5000–300000 默认 30000、`create_session` 的 `baudRate` 默认 115200 / `cwd` 默认使用服务端默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，未设置时为 `tmp_cli`） / `cols` 默认 120 / `rows` 默认 30。
 - `get_usage({topic:"<主题名>"})`：返回主题说明文本。可用主题固定为：
 
 | 主题 | 内容 |

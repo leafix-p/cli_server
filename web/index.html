@@ -10,6 +10,12 @@
   <script>
     // 首屏前定好外观，浅色用户不会先闪一帧深色；手动选择存在 localStorage 里
     (() => {
+      // 桌面端预加载桥在解析正文前已注入：先标记外壳，后续 CSS 才能在首帧前隐藏桌面端不需要的 Web 登录界面。
+      try {
+        if (window.cliServerDesktop) document.documentElement.classList.add("desktop-shell");
+      } catch {
+        /* 浏览器或受限环境读不到桥时按普通 Web 页面处理 */
+      }
       let stored = null;
       try {
         stored = localStorage.getItem("ttyhub.theme");
@@ -48,29 +54,34 @@
         <path d="M20.4 14.8a8.6 8.6 0 0 1-11.2-11 8.6 8.6 0 1 0 11.2 11Z" />
       </svg>
     </button>
-    <a class="desktop-title-icon desktop-title-github" href="https://github.com/leafix-p/cli_server" target="_blank" rel="noopener noreferrer" title="在系统浏览器查看 cli server 仓库" aria-label="在 GitHub 查看 cli server 仓库">
-      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor" stroke="none" />
+    <button id="desktopAbout" class="desktop-title-icon desktop-title-about" type="button" title="关于 cli server" aria-label="关于 cli server" aria-haspopup="dialog" aria-controls="aboutDialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7" />
+        <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none" />
       </svg>
-    </a>
+    </button>
   </div>
   <header>
     <span class="brand">
       <span class="brand-mark" aria-hidden="true">›_</span>
       <strong>cli server</strong>
     </span>
-    <a
-      class="github-link"
-      href="https://github.com/leafix-p/cli_server"
-      target="_blank"
-      rel="noopener noreferrer"
-      title="在 GitHub 查看 cli server 仓库"
-      aria-label="在 GitHub 查看 cli server 仓库（新标签页打开）"
+    <button
+      id="aboutBtn"
+      class="about-link"
+      type="button"
+      title="关于 cli server"
+      aria-label="关于 cli server"
+      aria-haspopup="dialog"
+      aria-controls="aboutDialog"
     >
-      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7" />
+        <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none" />
       </svg>
-    </a>
+    </button>
     <span class="spacer"></span>
     <span id="status" class="status-chip">未登录</span>
     <button id="themeToggle" class="icon-btn" type="button" title="切换到浅色模式" aria-label="切换到浅色模式">
@@ -105,6 +116,19 @@
       <button id="loginBtn" class="primary wide">登录</button>
       <div id="loginErr" class="err" role="status" aria-live="polite"></div>
       <p class="login-hint">operator 可读写删 · agent 可读写 · viewer 只读</p>
+    </div>
+  </section>
+
+  <!-- 仅桌面端自动取得会话失败时显示；不含 token 输入框或登录按钮，浏览器 Web 控制台永远不会显示它 -->
+  <section id="desktopAuthError" class="desktop-auth-error" role="alert" hidden>
+    <div class="login-card">
+      <h1>暂时无法进入桌面端</h1>
+      <p class="login-sub" id="desktopAuthErrorText"></p>
+      <div class="desktop-auth-actions">
+        <button type="button" id="desktopRetryBtn" class="primary wide">重新连接</button>
+        <button type="button" id="desktopManageBtn" class="ghost">连接管理…</button>
+      </div>
+      <p class="login-hint">桌面端会自动使用本机会话凭据或已保存的远程连接，不需要手动输入 token。</p>
     </div>
   </section>
 
@@ -608,11 +632,57 @@
     </div>
   </dialog>
 
+  <!-- 关于：页头/桌面标题栏的 i 入口打开；GitHub 仓库入口合并在关于界面中 -->
+  <dialog id="aboutDialog" class="sheet about-sheet" aria-labelledby="aboutTitle">
+    <div class="sheet-form">
+      <div class="about-head">
+        <span class="about-mark" aria-hidden="true">›_</span>
+        <div class="about-heading">
+          <h2 id="aboutTitle">cli server</h2>
+          <p class="sheet-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
+        </div>
+      </div>
+      <dl class="about-facts">
+        <div class="about-fact">
+          <dt>版本</dt>
+          <dd id="aboutVersion">—</dd>
+        </div>
+        <div class="about-fact">
+          <dt>运行方式</dt>
+          <dd id="aboutRuntime">—</dd>
+        </div>
+      </dl>
+      <section class="about-repo" aria-labelledby="aboutRepoTitle">
+        <div class="about-repo-text">
+          <h3 id="aboutRepoTitle">GitHub 仓库</h3>
+          <p>查看源码、更新日志与问题反馈。</p>
+        </div>
+        <a
+          class="about-repo-link"
+          href="https://github.com/leafix-p/cli_server"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="在 GitHub 查看 cli server 仓库"
+          aria-label="在 GitHub 查看 cli server 仓库"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor" stroke="none" />
+          </svg>
+          <span>leafix-p/cli_server</span>
+        </a>
+      </section>
+      <div class="sheet-foot">
+        <button type="button" class="primary" data-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- 终端选区浮动菜单：挂在 body 顶层并 fixed 定位，不会被终端卡片的 overflow 裁切 -->
-  <div id="termSelectionMenu" class="term-menu" role="group" aria-label="终端选区操作" hidden>
+  <div id="termSelectionMenu" class="term-menu" role="group" aria-label="终端操作" hidden>
     <button type="button" id="termMenuCopy" class="term-menu-item" data-action="copy" title="复制选中的文本">复制</button>
     <button type="button" id="termMenuPaste" class="term-menu-item" data-action="paste" title="粘贴剪贴板内容到这个终端（等同 Ctrl+V）">粘贴</button>
     <button type="button" id="termMenuCut" class="term-menu-item" data-action="cut" title="复制并清除选区（不会删除终端里的内容）">剪切</button>
+    <button type="button" id="termMenuSelectAll" class="term-menu-item" data-action="select-all" title="全选终端缓冲区中的文本">全选</button>
   </div>
 
   <script type="module" src="/main.ts"></script>

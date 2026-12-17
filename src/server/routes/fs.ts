@@ -3,7 +3,8 @@ import type { Dirent } from "node:fs";
 import { access, constants, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { AppError } from "../../core/errors";
-import { ensureDefaultWorkdir } from "../../core/workspace";
+import { ensureDefaultWorkdirForAsync } from "../../core/workspace";
+import type { AppConfig } from "../../config";
 import type { Auth } from "../auth";
 
 export interface FsDirEntry {
@@ -27,6 +28,7 @@ export interface FsDirsView {
 
 export interface FsRouteCtx {
   auth: Auth;
+  config: AppConfig;
 }
 
 /** 探测盘符的时限：断开的网络盘/空光驱可能长时间不返回，超时按不可访问处理。 */
@@ -260,7 +262,7 @@ export async function browseDirectories(input?: string | null, cwd: string = pro
 }
 
 export function registerFsRoutes(app: FastifyInstance, ctx: FsRouteCtx): void {
-  const { auth } = ctx;
+  const { auth, config } = ctx;
 
   app.get("/fs/dirs", async (req: FastifyRequest) => {
     // 目录枚举只对能创建/修改会话的写角色开放：operator/agent 可读，viewer 403，匿名 401；GET 不需要 CSRF。
@@ -270,6 +272,6 @@ export function registerFsRoutes(app: FastifyInstance, ctx: FsRouteCtx): void {
     if (requested !== undefined && typeof requested !== "string") {
       throw new AppError("BAD_REQUEST", "path must be a single string");
     }
-    return browseDirectories(requested, ensureDefaultWorkdir());
+    return browseDirectories(requested, await ensureDefaultWorkdirForAsync(config.workspace?.defaultDir));
   });
 }

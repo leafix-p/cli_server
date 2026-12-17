@@ -128,7 +128,14 @@ export class Session {
     this.lastActivityAt = ts;
     if (dir === "out") this.lastOutputAt = ts;
     this.ring.push(chunk);
-    for (const fn of this.listeners) fn(chunk);
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(chunk);
+      } catch (err) {
+        // 订阅者异常不能打断数据写入，也不能沿 onData 冒泡成 uncaughtException 杀死进程。
+        console.error(`[session ${this.id}] subscriber error: ${(err as Error)?.stack ?? err}`);
+      }
+    }
     return chunk;
   }
 

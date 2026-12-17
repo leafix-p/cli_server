@@ -3,7 +3,7 @@
  */
 
 export const APP_NAME = "cli server";
-export const DESKTOP_VERSION = "0.2.0";
+export const DESKTOP_VERSION = "0.2.4";
 export const LOCAL_PROFILE_ID = "local";
 export const DEFAULT_ENGINE_PORT = 8848;
 export const ENGINE_PORT_SPAN = 20;
@@ -11,6 +11,29 @@ export const ENGINE_PORT_SPAN = 20;
 export const TITLEBAR_HEIGHT = 44;
 export const WINDOW_BG_DARK = "#131313";
 export const WINDOW_BG_LIGHT = "#f9f9f9";
+export const MIN_OPACITY = 20;
+export const MAX_OPACITY = 100;
+export const DEFAULT_OPACITY = 99;
+/** 安装/升级程序请求正在运行的桌面端优雅退出时传入的命令行开关。 */
+export const QUIT_REQUEST_FLAG = "--quit-request";
+
+/** 判断进程参数是否包含安装器的退出请求（支持 --quit-request 与 --quit-request=1）。 */
+export function isQuitRequestArg(argv: readonly string[]): boolean {
+  return argv.some((arg) => arg === QUIT_REQUEST_FLAG || arg.startsWith(`${QUIT_REQUEST_FLAG}=`));
+}
+
+/** 窗口不透明度（百分比整数）：允许 20–100；旧偏好缺失或损坏时回退默认 99。 */
+export function normalizeOpacity(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= MIN_OPACITY && value <= MAX_OPACITY ? value : DEFAULT_OPACITY;
+}
+
+/** 点击窗口关闭按钮时的行为：每次询问 / 最小化到托盘并保持后台服务 / 直接退出。 */
+export type CloseAction = "ask" | "tray" | "quit";
+
+/** 旧版本偏好文件没有 closeAction 字段或值损坏时一律回到安全的“每次询问”。 */
+export function normalizeCloseAction(value: unknown): CloseAction {
+  return value === "tray" || value === "quit" ? value : "ask";
+}
 
 export interface RemoteProfileInput {
   name?: unknown;
