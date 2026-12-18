@@ -219,3 +219,196 @@ html[data-theme="light"] .setting-select { color-scheme: light; }
   .pref-card { padding: 14px 16px; gap: 11px; }
   .pref-heading p { line-height: 18px; }
 }
+
+/* =========================================================================
+   设置窗口左侧导航侧栏：与主界面左侧导航栏同一套颜色令牌、品牌标与条目样式
+   ========================================================================= */
+body.settings-page {
+  --rail-bg: #131313;
+  --rail-border: #242424;
+  --rail-fg: #dcdcdc;
+  --rail-hover: #282828;
+  --rail-active: #303030;
+  --rail-active-fg: #f3f3f3;
+  --rail-icon: #b7b7b7;
+  --rail-muted: #9f9f9f;
+  --rail-brand-fg: #f3f3f3;
+  --rail-brand-bg: #f3f3f3;
+  --rail-brand-ink: #0d0d0d;
+}
+html[data-theme="light"] body.settings-page {
+  --rail-bg: #f9f9f9;
+  --rail-border: #e5e5e5;
+  --rail-fg: #282828;
+  --rail-hover: #f0f0f0;
+  --rail-active: #e7e7e7;
+  --rail-active-fg: #0d0d0d;
+  --rail-icon: #5d5d5d;
+  --rail-muted: #5d5d5d;
+  --rail-brand-fg: #0d0d0d;
+  --rail-brand-bg: #181818;
+  --rail-brand-ink: #ffffff;
+}
+
+.settings-shell {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.settings-sidebar {
+  flex: none;
+  width: 216px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 8px 10px;
+  background: var(--rail-bg);
+  border-right: 1px solid var(--rail-border);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.settings-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--rail-brand-fg);
+}
+.settings-brand-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--rail-brand-bg);
+  color: var(--rail-brand-ink);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0;
+}
+.settings-brand strong {
+  color: var(--rail-brand-fg);
+  font: 600 15px/24px var(--font);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rail-fg);
+  font: 500 14px/20px var(--font);
+  letter-spacing: 0;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.settings-nav-item:hover {
+  background: var(--rail-hover);
+  color: var(--rail-active-fg);
+}
+.settings-nav-item.active,
+.settings-nav-item.active:hover {
+  background: var(--rail-active);
+  color: var(--rail-active-fg);
+}
+.settings-nav-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.settings-nav-item[hidden] {
+  display: none;
+}
+.settings-nav-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--rail-icon);
+}
+.settings-nav-item:hover .settings-nav-icon,
+.settings-nav-item.active .settings-nav-icon {
+  color: var(--rail-active-fg);
+}
+.settings-nav-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.settings-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-rail-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px 2px;
+  color: var(--rail-muted);
+  font: 500 11px/16px var(--mono);
+}
+.settings-rail-foot .hero-version {
+  margin-left: 0;
+  opacity: 0.85;
+}
+.settings-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+body.settings-page .hero {
+  padding: 22px 28px 14px;
+}
+body.settings-page .hero h1 {
+  margin-top: 0;
+}
+.settings-engine-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.settings-engine-section[hidden] {
+  display: none;
+}
+[data-settings-section] {
+  scroll-margin-top: 8px;
+}
+@media (max-height: 620px) {
+  body.settings-page .hero {
+    padding-top: 14px;
+    padding-bottom: 10px;
+  }
+  .settings-rail-foot {
+    padding-top: 6px;
+  }
+}

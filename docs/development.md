@@ -25,8 +25,10 @@ npm install
 | `npm run desktop:assemble` | 组装 `desktop/build/broker`：引擎 dist、Web 产物、生产依赖与自带 Node 运行时 |
 | `npm run desktop:start` | 开发态打开 Electron 桌面窗口（会自动清除 `ELECTRON_RUN_AS_NODE`） |
 | `npm run desktop:test` | 先运行 `desktop/scripts/build.mjs` 重新编译 `desktop/dist`，再执行 `node --test "desktop/test/*.test.mjs"`（桌面端纯函数测试，当前 12 项） |
-| `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器，需先备齐 broker 暂存目录 |
-| `npm run desktop:installer` | 基于 `desktop:package` 的产物用 electron-builder/NSIS 生成 Windows x64 安装版；首次需下载 NSIS 工具（缓存在 `desktop/build/eb-cache`） |
+| `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器；打包前校验 Web/引擎/桌面端产物是否最新，且 broker 暂存目录与仓库 `public/`、`dist/` 一致 |
+| `npm run desktop:installer` | 基于 `desktop:package` 的产物用 electron-builder/NSIS 生成 Windows x64 安装版；首次需下载 NSIS 工具（缓存在 `desktop/build/eb-cache`）；会校验便携目录包含最新 Web/引擎且 `app.asar` 版本一致 |
+| `npm run desktop:release` | 一键同步发布：`build` → `desktop:build` → `desktop:assemble` → `desktop:package` → `desktop:installer`，再生成便携 zip、复制公钥证书与 `SHA256SUMS.txt`；默认拒绝覆盖已存在的同版本安装程序（覆盖需 `--force`），可加 `--with-tests` 先跑类型检查与测试 |
+| `npm run desktop:typecheck` | 等价于 `npm --prefix desktop run typecheck`（桌面端 tsconfig 类型检查） |
 
 当前基线：56 个测试文件、451 项测试全部通过；桌面端另有 12 项纯函数测试（真机验收、架构与打包说明见 [桌面端手册](desktop.md)）。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
 
@@ -41,7 +43,7 @@ npm install
 - `build:cli` 的 `--clean` 会清空 `dist/`；`build:web` 会清空 `public/`，再重新生成。
 - 仓库文本统一 LF；`.gitattributes` 规定 `*.cmd` 与 `*.ps1` 检出为 CRLF，编辑脚本时保留其换行风格。
 - 改前端后需要重新 `npm run build:web`（或整个 `npm run build`）并在浏览器刷新验证；仓库没有热更新开发服务器脚本。
-- 桌面端源码在 `desktop/`，有自己的 `package.json`/`package-lock.json` 与 `node_modules`（Electron 等 devDependencies 不进入根依赖）。改 `desktop/static` 或 `desktop/src` 后执行 `npm run desktop:build`；改 `web/` 或后端后需重新构建 Web 产物并重新 `npm run desktop:assemble`，否则暂存/发布的 broker 仍是旧界面或旧后端。桌面端开发态优先使用 `desktop/build/broker`。
+- 桌面端源码在 `desktop/`，有自己的 `package.json`/`package-lock.json` 与 `node_modules`（Electron 等 devDependencies 不进入根依赖）。改 `desktop/static` 或 `desktop/src` 后执行 `npm run desktop:build`；改 `web/` 或后端后需重新构建 Web 产物并重新 `npm run desktop:assemble`，否则暂存/发布的 broker 仍是旧界面或旧后端。桌面端开发态优先使用 `desktop/build/broker`，所以 `desktop:start` 会先看到新界面——但这不代表便携目录和安装包已更新。要生成发布产物时使用 `npm run desktop:release` 走完整链路；`desktop:package` / `desktop:installer` 会校验构建新鲜度与一致性并拒绝打包旧 Web / 旧引擎。
 
 ## 目录结构
 
@@ -100,7 +102,7 @@ src/
     http.ts           /mcp：有状态 StreamableHTTPServerTransport、Bearer 绑定、吊销监听、preClose/onClose
     local-api.ts      RestInvoker 类型与 LocalApiClient（内部复用 /api/v1）
     templates.ts      纯函数 renderClientTemplates、目标/transport/格式/位置常量
-web/                  index.html、main.ts、agents.ts（智能体接入面板）、settings.ts、style.css（xterm.js + FitAddon）
+web/                  index.html、main.ts、window-tabs.ts（应用内会话式窗口）、agents.ts（智能体接入面板）、settings.ts、session-errors.ts、env.d.ts、style.css（xterm.js + FitAddon）
 test/                 vitest 测试
 scripts/
   run.ps1             Windows 一键脚本；run.cmd 透传参数
@@ -154,7 +156,7 @@ docs/
 ```text
 feat(desktop): 新增独立桌面端与内嵌引擎托管
 
-- 主进程自动拉起或复用 cli server，并自动登录控制台
+- 主进程自动拉起或复用 CLI Server，并自动登录控制台
 - 新增连接管理、远程 token 加密存储与可重试错误页
 
 Refs: #123

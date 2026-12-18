@@ -527,7 +527,7 @@ describe("参数校验、session 规则与纯函数性质", () => {
     const http = renderOne("claude-code", "http");
     const notes = http.notes.join("\n");
     expect(notes).toContain(`${URL_BASE}/mcp`);
-    expect(notes).toContain("无需安装 cli_server 或 Node");
+    expect(notes).toContain("无需安装 CLI Server 或 Node");
     expect(notes).toContain("明文");
     expect(notes).toContain("Authorization: Bearer");
   });

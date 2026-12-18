@@ -656,7 +656,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 ### `GET /ports`（读）
 
-返回 `{ "ports": [...] }`，按自然序排列（`COM3` 在 `COM11` 前）。每项包含 `path`、`label`（展示名，如 `USB-SERIAL CH340 (COM3)`）、`busy`（是否已被 cli server 会话持有）、`sessionId`（占用会话 id 或 `null`），以及 serialport 能提供的 `manufacturer`、`serialNumber`、`vendorId`、`productId`、`friendlyName` 等字段。`busy` 只反映 cli server 自己的占用；被其他程序占用的端口会显示空闲，直到你打开时得到 `PORT_BUSY`。
+返回 `{ "ports": [...] }`，按自然序排列（`COM3` 在 `COM11` 前）。每项包含 `path`、`label`（展示名，如 `USB-SERIAL CH340 (COM3)`）、`busy`（是否已被 CLI Server 会话持有）、`sessionId`（占用会话 id 或 `null`），以及 serialport 能提供的 `manufacturer`、`serialNumber`、`vendorId`、`productId`、`friendlyName` 等字段。`busy` 只反映 CLI Server 自己的占用；被其他程序占用的端口会显示空闲，直到你打开时得到 `PORT_BUSY`。
 
 ### `GET /fs/dirs?path=`（operator / agent）
 

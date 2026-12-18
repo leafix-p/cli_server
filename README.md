@@ -1,18 +1,18 @@
-# cli server
+# CLI Server
 
 > 一个进程独占设备，人和多个 AI 智能体都只是订阅者。
 
-![cli server 桌面端：原生标题栏、内嵌引擎与本地终端实时输出](docs/images/desktop-main.png)
+![CLI Server 桌面端：原生标题栏、内嵌引擎与本地终端实时输出](docs/images/desktop-main.png)
 
-cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由服务进程独占设备并持有会话，人通过浏览器或本地终端、AI 通过 MCP 或 HTTP/WebSocket 作为订阅者同时接入。设备输出写入环形缓冲和磁盘 journal，每个客户端各自维护游标增量读取，互不抢设备、互不吞字节；AI 的一次写入调用就能同时等待结果并取回输出。
+CLI Server 是一个串口与本地终端（PTY）的会话共享 Broker：由服务进程独占设备并持有会话，人通过浏览器或本地终端、AI 通过 MCP 或 HTTP/WebSocket 作为订阅者同时接入。设备输出写入环形缓冲和磁盘 journal，每个客户端各自维护游标增量读取，互不抢设备、互不吞字节；AI 的一次写入调用就能同时等待结果并取回输出。
 
 从本版本起，broker 同时是面向多智能体客户端的标准 MCP 服务端：保留本地 stdio 入口，新增 Streamable HTTP `/mcp`；每个智能体可以获得独立、可限定范围、可吊销且重启后仍有效的连接身份，并通过事件长轮询、尾部读取与租约协作。
 
-**独立桌面端（当前 v0.2.4）**：Windows **安装版**按向导安装到当前用户目录，数据首选 `%APPDATA%\cli-server-desktop`（不可写时回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`），重装/升级不丢；也提供便携版。窗口内嵌并自动启动 cli server 引擎，自动登录，不需要浏览器访问 IP，也不需要手填地址或 token。标题栏提供本地/远程连接切换、深浅主题与原生窗口按钮；远程 token 由系统安全存储加密。桌面外壳为本项目独立实现，详见 **[桌面端手册](docs/desktop.md)**。v0.2.1 修复了 Windows PowerShell / pwsh 的历史文件访问报错、乱码前缀与终端右键菜单；v0.2.2 新增安装版，并在关闭窗口时可选择最小化到系统托盘，让内嵌引擎继续运行、保持 AI / MCP 连接。v0.2.3 新增统一的原生「设置」窗口（Ctrl+,）：把原 Web 系统设置的默认终端、默认行结束符、读取等待上限、单次读取上限，与默认临时工作目录、主窗口透明度（默认 99%）合并到桌面主题的同一个窗口。桌面界面不再显示 Web 登录页、token 输入框、退出登录按钮，左下角的身份/设置入口也已移除：启动后由主进程自动认证并直接进入工作区；浏览器 Web 控制台仍保留登录、退出及页面内系统设置。v0.2.4 是稳定性修复版：修复条件等待中的非法 pattern 导致内嵌引擎进程崩溃、所有会话丢失的问题，隔离订阅回调与日志落盘异常，并让已删除会话的关闭操作自动清理本地标签和刷新列表。
+**独立桌面端（当前 v0.1.2）**：Windows **安装版**按向导安装到当前用户目录，数据首选 `%APPDATA%\cli-server-desktop`（不可写时回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`），重装/升级不丢；也提供便携版。窗口内嵌并自动启动 CLI Server 引擎，自动登录，不需要浏览器访问 IP，也不需要手填地址或 token。标题栏提供本地/远程连接切换、深浅主题与原生窗口按钮；远程 token 由系统安全存储加密。桌面外壳为本项目独立实现，详见 **[桌面端手册](docs/desktop.md)**。v0.2.1 修复了 Windows PowerShell / pwsh 的历史文件访问报错、乱码前缀与终端右键菜单；v0.2.2 新增安装版，并在关闭窗口时可选择最小化到系统托盘，让内嵌引擎继续运行、保持 AI / MCP 连接。v0.2.3 新增统一的原生「设置」窗口（Ctrl+,）：把原 Web 系统设置的默认终端、默认行结束符、读取等待上限、单次读取上限，与默认临时工作目录、主窗口透明度（默认 99%）合并到桌面主题的同一个窗口。桌面界面不再显示 Web 登录页、token 输入框、退出登录按钮，左下角的身份/设置入口也已移除：启动后由主进程自动认证并直接进入工作区；浏览器 Web 控制台仍保留登录、退出及页面内系统设置。v0.2.4 是稳定性修复版：修复条件等待中的非法 pattern 导致内嵌引擎进程崩溃、所有会话丢失的问题，隔离订阅回调与日志落盘异常，并让已删除会话的关闭操作自动清理本地标签和刷新列表。v0.2.5 新增「应用内窗口」：Web 控制台与桌面端界面统一把会话设置、目录选择、MCP 连接、系统设置、智能体接入、确认、实时保存提示与关于放进工作区内的非模态会话式窗口（带标题栏与关闭按钮，可与终端标签互相切换）；侧栏提供可固定的工具入口，未固定的收在「更多」里。v0.1.2 把桌面端「连接管理」并入同一套应用内窗口（标题栏连接胶囊与侧栏默认固定的「连接管理」入口；远程页面/错误页仍回退独立窗口），「设置」窗口改为与主界面同风格的左侧导航侧栏（默认工作目录 / 窗口外观 / 终端与读写，采用主界面侧栏的配色、品牌标与条目样式，点击滚动定位并联动高亮）；默认窗口不透明度迁移旧版本的 80%/90% 为 99%；关闭应用时保存会话与打开的终端标签，下次启动自动恢复会话、最近历史与标签（终端进程本身无法保留，按原 shell/cwd 启动新终端，串口按原参数重新打开）；Windows 下 Claude Code 等终端工具可用原生 `Alt+V` 直接粘贴剪贴板图片（xterm 原样转发 `ESC v`，应用不拦截、不保存剪贴板图片到本地）；终端行高改为 1，修复 TUI 块字符跨行图案中间的黑线；在 Windows 资源管理器右键文件/文件夹可选择「使用 CLI Server 打开」，自动在对应目录新建本地终端会话（注册 HKCU 右键菜单，卸载时清理）；终端程序通过 OSC 0/2 设置的窗口标题实时追加显示在会话名称后面（终端卡片标题、侧栏会话行与原生窗口标题同步更新）。
 
 ## 解决什么问题
 
-| 场景 | 没有 cli server 时 | 有 cli server 时 |
+| 场景 | 没有 CLI Server 时 | 有 CLI Server 时 |
 | --- | --- | --- |
 | 人用串口工具盯着设备，AI 的 shell 工具也想读同一个口 | 串口是独占设备，第二个进程 open 直接失败 | 服务进程独占设备，人和 AI 作为多个订阅者接入 |
 | 人和 AI 都想看到输出 | 字节流是排他消费，一方读走的另一方永远看不到 | 各自维护游标增量读取，互不影响 |
@@ -23,7 +23,7 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 ## 主要能力
 
 - **会话共享**：串口和本地终端（真实 PTY）都作为会话由服务端持有；网页、CLI、MCP、curl 都是客户端。
-- **独立桌面端（v0.2.4，Windows x64 安装版 / 便携版）**：Electron 原生窗口直接显示控制台，主进程托管内嵌引擎；自动选择本机空闲端口、复用已有 broker 或拉起自带引擎，启动页/错误页/连接管理均为本机界面；支持切换远程 cli server、加密保存 token、局域网访问开关、窗口状态记忆与原生应用菜单；安装版把数据优先固定在用户目录的可写数据区（回退目录也在安装目录之外），可经安装向导安装/卸载且卸载保留数据；安装/升级前会检测正在运行的桌面端，请求其优雅退出并等待关闭后再安装；关闭窗口可每次询问、最小化到系统托盘保持 AI / MCP 连接，或直接退出，托盘菜单可恢复窗口、查看引擎状态、更改关闭行为与退出；终端支持左键拖选与右键操作菜单，默认工作目录放在应用可写数据目录，PowerShell 历史隔离到独立历史文件；桌面界面隐藏 Web 登录/退出并自动进入内存会话，底部不再保留身份或设置入口；原生「设置」窗口沿用桌面主题，一次「保存并应用」统一提交终端与读写默认值、默认临时工作目录（无需重启引擎，对之后新建的终端生效；系统设置 API 同时新增 `workspace.defaultDir`）与窗口透明度（20%–100%，默认 99%，拖动即时预览、保存后持久化），失败不改任何一项。不影响原有 Web 控制台与后端接口。
+- **独立桌面端（v0.1.2，Windows x64 安装版 / 便携版）**：Electron 原生窗口直接显示控制台，主进程托管内嵌引擎；自动选择本机空闲端口、复用已有 broker 或拉起自带引擎，启动页/错误页/连接管理均为本机界面；支持切换远程 CLI Server、加密保存 token、局域网访问开关、窗口状态记忆与原生应用菜单；安装版把数据优先固定在用户目录的可写数据区（回退目录也在安装目录之外），可经安装向导安装/卸载且卸载保留数据；安装/升级前会检测正在运行的桌面端，请求其优雅退出并等待关闭后再安装；关闭窗口可每次询问、最小化到系统托盘保持 AI / MCP 连接，或直接退出，托盘菜单可恢复窗口、查看引擎状态、更改关闭行为与退出；终端支持左键拖选与右键操作菜单，默认工作目录放在应用可写数据目录，PowerShell 历史隔离到独立历史文件；桌面界面隐藏 Web 登录/退出并自动进入内存会话，底部不再保留身份或设置入口；原生「设置」窗口沿用桌面主题，一次「保存并应用」统一提交终端与读写默认值、默认临时工作目录（无需重启引擎，对之后新建的终端生效；系统设置 API 同时新增 `workspace.defaultDir`）与窗口透明度（20%–100%，默认 99%，拖动即时预览、保存后持久化），失败不改任何一项。v0.2.5 起 Web 控制台与桌面端共用同一套「应用内窗口」交互；v0.1.2 起连接管理也在该窗口内打开，设置窗口带与主界面同风格的左侧导航侧栏，支持关闭应用保存并恢复会话与标签，完整保留终端原生 `Alt+V` 图片粘贴（不拦截按键、不落盘剪贴板图片），并修复 TUI 块字符跨行黑线；支持在资源管理器右键文件/文件夹选择「使用 CLI Server 打开」（HKCU 注册右键菜单，打开/唤醒桌面端并在对应目录新建终端会话）；终端实时窗口标题（OSC 0/2）跟在会话名称后面显示于终端卡片、侧栏与原生窗口标题；MCP 连接窗口不再常驻侧栏或「更多」，改为点击会话卡片「MCP」按钮按当前会话生成并在标题后附带会话名；会话有输出时侧栏状态点闪烁，停止输出后恢复常亮。不影响原有后端接口。
 - **游标增量读**：每条输出带单调递增 `seq`，从上次的 `cursor` 续读不重不漏；内存环形缓冲淘汰数据时返回 `dropped`，历史仍保留在磁盘 journal。
 - **条件等待与条件写**：支持 `silence` / `pattern` / `bytes` / `idle` / `prompt`；`write` 可在一次调用里完成写入、等待和读取输出，并带输入冲突保护。
 - **尾部读取 `tailLines`**：`read_session` 与读接口可直接取最近 N 行（跨 chunk、可去 ANSI、带 ring 淘汰标注与续读 cursor），适合让 AI 快速看懂“现在屏幕上是什么”。
@@ -39,7 +39,7 @@ cli server 是一个串口与本地终端（PTY）的会话共享 Broker：由�
 
 ### 方式 A：独立桌面端（推荐，无需浏览器或手输 IP）
 
-推荐安装 [Windows 安装版](release/desktop/v0.2.4/cli-server-desktop-setup-0.2.4-x64.exe)：按向导安装到当前用户（默认 `%LOCALAPPDATA%\Programs\cli-server-desktop`），桌面与开始菜单出现 `cli server` 快捷方式；数据首选 `%APPDATA%\cli-server-desktop`；不可写时依次回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级的 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`（均在安装目录之外，升级或卸载不会清除这些用户数据）。v0.2.2+ 的 Setup.exe 是自举安装器：自动选择可写临时目录；若受限会话不能写 `%LOCALAPPDATA%\Programs`，会默认装到安装包旁的 `installed\cli-server-desktop`，不再直接报 TEMP 写入失败。也可取 [便携版](release/desktop/v0.2.4/) 目录中的 `cli-server-desktop-v0.2.4-win-x64.zip`，解压后双击 `cli-server-desktop.exe`。当前发布物使用本机自签名发布者证书（可显示发行者 `cli server`，但没有公共 SmartScreen 声誉，Windows 仍可能提示无法识别的应用；确认来源与 SHA256 后选择“更多信息 → 仍要运行”，详见 [v0.2.4 发布说明](release/desktop/v0.2.4/RELEASE-NOTES.md)）。两者都自带 Electron/Node 运行时与 Web 控制台，无需另装 Node、无需打开浏览器；首次启动会自动拉起内嵌引擎并登录为 operator。使用说明与原理见 **[桌面端手册](docs/desktop.md)**，源码在 [`desktop/`](desktop/)：
+推荐安装 [Windows 安装版](release/desktop/v0.1.2/cli-server-desktop-setup-0.1.2-x64.exe)：按向导安装到当前用户（默认 `%LOCALAPPDATA%\Programs\cli-server-desktop`），桌面与开始菜单出现 `CLI Server` 快捷方式；数据首选 `%APPDATA%\cli-server-desktop`；不可写时依次回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级的 `cli-server-desktop-data` 或 `%TEMP%\cli-server-desktop`（均在安装目录之外，升级或卸载不会清除这些用户数据）。v0.2.2+ 的 Setup.exe 是自举安装器：自动选择可写临时目录；若受限会话不能写 `%LOCALAPPDATA%\Programs`，会默认装到安装包旁的 `installed\cli-server-desktop`，不再直接报 TEMP 写入失败。也可取 [便携版](release/desktop/v0.1.2/) 目录中的 `cli-server-desktop-v0.1.2-win-x64.zip`，解压后双击 `cli-server-desktop.exe`。当前发布物使用本机自签名发布者证书（可显示发行者 `cli server`，但没有公共 SmartScreen 声誉，Windows 仍可能提示无法识别的应用；确认来源与 SHA256 后选择“更多信息 → 仍要运行”，详见 [v0.1.2 发布说明](release/desktop/v0.1.2/RELEASE-NOTES.md)）。两者都自带 Electron/Node 运行时与 Web 控制台，无需另装 Node、无需打开浏览器；首次启动会自动拉起内嵌引擎并登录为 operator。使用说明与原理见 **[桌面端手册](docs/desktop.md)**，源码在 [`desktop/`](desktop/)：
 
 ```bash
 npm run desktop:build      # 编译 desktop/src
@@ -48,6 +48,7 @@ npm run desktop:start      # 开发态打开桌面窗口
 npm run desktop:test       # 桌面端纯函数测试
 npm run desktop:package    # 重新打 Windows 桌面目录（便携版）
 npm run desktop:installer  # 基于上面的产物生成 Windows 安装版 Setup.exe
+npm run desktop:release    # 一键同步构建并发布：build → assemble → package → installer + zip/SHA256SUMS
 ```
 
 ### 方式 B：运行 broker，用浏览器 / CLI / MCP 接入
@@ -217,7 +218,7 @@ src/
   server/     app / auth / agents / audit / events / policy / settings / service / ws / mcp-connections 与路由
   cli/        attach、HTTP 客户端
   mcp/        tools（15 工具统一实现）、usage（get_usage 参数说明/主题）、server（stdio）、http（/mcp）、local-api、templates
-web/          xterm.js 前端源码（vite 构建到 public/），agents.ts 为智能体接入面板
+web/          xterm.js 前端源码（vite 构建到 public/），agents.ts 为智能体接入面板，window-tabs.ts 为应用内会话式窗口
 desktop/      独立桌面端（Electron 主进程/预加载/连接窗口/启动器/打包脚本与测试）
 test/         vitest 测试
 scripts/      run.ps1 一键脚本、冒烟脚本

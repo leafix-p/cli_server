@@ -2,7 +2,7 @@ import { SerialPort } from "serialport";
 import { Readable } from "node:stream";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { Journal } from "../core/journal";
+import { Journal, SessionMetaStore, type SessionMeta } from "../core/journal";
 import { SerialAdapter } from "../adapters/serial";
 import { ShellAdapter } from "../adapters/shell";
 import { powershellFamily, resolveShell } from "../core/shells";
@@ -12,7 +12,7 @@ import { ensureDefaultWorkdirFor, ensureDefaultWorkdirForAsync } from "../core/w
 import type { AppConfig } from "../config";
 import type { Session } from "../core/session";
 import type { SessionRegistry } from "../core/registry";
-import type { Source } from "../core/types";
+import type { Chunk, Source } from "../core/types";
 import type { EventHub } from "./events";
 
 export interface CreateRequest {
@@ -44,6 +44,12 @@ export interface SessionService {
   reconfigure?(session: Session, patch: ReconfigureRequest, actor?: string | null): Promise<void>;
   /** 导出完整日志（服务端 journal 的 out 数据流），没有 journal 时返回 null */
   exportStream?(session: Session): Readable | null;
+  /** 仅改元数据（如 writerPolicy）后刷新持久化会话元数据。 */
+  touch?(session: Session): void;
+  /** 从 dataDir 的会话元数据与 journal 恢复上次退出时的活跃会话（仅 --restore 启动时调用）。 */
+  restore?(): Promise<void>;
+  /** 优雅退出：等待元数据落盘并 flush 所有 journal。 */
+  shutdown?(): Promise<void>;
   close(session: Session, actor?: string | null): Promise<void>;
   /**
    * 为 true 表示该实现已把会话生命周期事件（created/state/closed自然退出）写入 events；
@@ -65,13 +71,76 @@ export class DefaultSessionService implements SessionService {
   private readonly deletingActors = new Map<Session, string | null>();
   /** 正在被主动关闭/替换的 shell：其 onExit 是预期内的，不得把会话提前标成 closed/process_exit。 */
   private readonly intentionalShellClose = new WeakSet<Session>();
+  private readonly metaStore: SessionMetaStore;
+  /** 元数据写盘串行队列：会话状态变化可能密集触发，保证最后一次写入包含最新会话列表。 */
+  private metaChain: Promise<void> = Promise.resolve();
+  /** 自上次写盘以来会话列表是否发生变化；为空且无变化时退出不覆盖磁盘上已保存的会话。 */
+  private metaDirty = false;
   readonly emitsSessionEvents = true;
 
   constructor(
     private readonly registry: SessionRegistry,
     private readonly config: AppConfig,
     private readonly events?: EventHub,
-  ) {}
+  ) {
+    this.metaStore = new SessionMetaStore(config.dataDir);
+  }
+
+  /** 把当前内存会话列表写入 <dataDir>/sessions.json，供下次 --restore 恢复。 */
+  private persistMeta(): Promise<void> {
+    this.metaDirty = true;
+    this.metaChain = this.metaChain
+      .then(async () => {
+        this.metaDirty = false;
+        const meta: Record<string, SessionMeta> = {};
+        for (const session of this.registry.list()) {
+          meta[session.id] = {
+            id: session.id,
+            kind: session.kind,
+            name: session.name,
+            params: session.params,
+            createdBy: session.createdBy,
+            lastSeq: session.lastSeq,
+            state: session.state,
+            createdAt: session.createdAt,
+            createdByActor: session.createdByActor,
+            createdByConnectionId: session.createdByConnectionId,
+          };
+        }
+        await this.metaStore.save(meta);
+      })
+      .catch((err) => {
+        // 元数据写盘失败不能影响正在进行的会话操作；仅记录日志。
+        console.error(`[sessions] 保存会话元数据失败：${(err as Error)?.message ?? err}`);
+      });
+    return this.metaChain;
+  }
+
+  touch(_session: Session): void {
+    void this.persistMeta();
+  }
+
+  /** 把一次状态变化广播到事件中心（created 阶段由 create 单独抑制）。 */
+  private emitStateChange(session: Session, next: Session["state"], prev: Session["state"], actor: string | null): void {
+    if (!this.events) return;
+    const deleted = this.deletingActors.has(session);
+    const effectiveActor = deleted ? (actor ?? this.deletingActors.get(session) ?? null) : (actor ?? null);
+    this.events.emit({
+      type: "session_state",
+      sessionId: session.id,
+      actor: effectiveActor,
+      data: { from: prev, to: next },
+    });
+    if (next === "closed" && !this.closedEmitted.has(session)) {
+      this.closedEmitted.add(session);
+      this.events.emit({
+        type: "session_closed",
+        sessionId: session.id,
+        actor: deleted ? effectiveActor : null,
+        data: { reason: deleted ? "deleted" : "process_exit" },
+      });
+    }
+  }
 
   async create(input: CreateRequest): Promise<Session> {
     const params = input.kind === "shell" ? await this.withDefaultCwd(input.params) : input.params;
@@ -87,26 +156,9 @@ export class DefaultSessionService implements SessionService {
     });
     let creating = true;
     session.onStateChange((next, prev, actor) => {
-      if (!this.events || creating) return;
-      const deleted = this.deletingActors.has(session);
-      const effectiveActor = deleted
-        ? (actor ?? this.deletingActors.get(session) ?? null)
-        : (actor ?? null);
-      this.events.emit({
-        type: "session_state",
-        sessionId: session.id,
-        actor: effectiveActor,
-        data: { from: prev, to: next },
-      });
-      if (next === "closed" && !this.closedEmitted.has(session)) {
-        this.closedEmitted.add(session);
-        this.events.emit({
-          type: "session_closed",
-          sessionId: session.id,
-          actor: deleted ? effectiveActor : null,
-          data: { reason: deleted ? "deleted" : "process_exit" },
-        });
-      }
+      void this.persistMeta();
+      if (creating) return;
+      this.emitStateChange(session, next, prev, actor);
     });
     const journal = new Journal(this.config.dataDir, session.id);
     this.journals.set(session.id, journal);
@@ -142,6 +194,7 @@ export class DefaultSessionService implements SessionService {
         createdByConnectionId: session.createdByConnectionId,
       },
     });
+    await this.persistMeta();
     return session;
   }
 
@@ -261,8 +314,10 @@ export class DefaultSessionService implements SessionService {
           } catch {
             session.setState("failed", actor);
           }
+          void this.persistMeta();
           throw err;
         }
+        await this.persistMeta();
         return;
       }
     } else {
@@ -285,13 +340,16 @@ export class DefaultSessionService implements SessionService {
           session.setState("running", actor);
         } catch (err) {
           session.setState("failed", actor);
+          void this.persistMeta();
           throw err;
         }
+        await this.persistMeta();
         return;
       }
     }
 
     if (Object.keys(detail).length > 0) session.appendSys("reconfigure", detail);
+    await this.persistMeta();
   }
 
   async write(session: Session, bytes: Uint8Array, source: Source): Promise<void> {
@@ -338,6 +396,115 @@ export class DefaultSessionService implements SessionService {
     }
   }
 
+  /**
+   * 启动时恢复上次退出前仍活跃的会话：
+   * - 同 id 重建会话对象，从 journal 尾部回放历史并续接 seq；
+   * - 串口按保存的参数重新打开，本地终端按原 shell/cwd 启动新的 PTY；
+   * - 原终端进程/串口连接无法跨进程保留，恢复的是会话定义与最近输出历史；
+   * - 已主动删除（元数据已移除）或已自然关闭（state=closed）的会话不会恢复。
+   */
+  async restore(): Promise<void> {
+    let meta: Record<string, SessionMeta>;
+    try {
+      meta = await this.metaStore.load();
+    } catch (err) {
+      console.error(`[sessions] 读取会话元数据失败：${(err as Error)?.message ?? err}`);
+      return;
+    }
+    const entries = Object.values(meta)
+      .filter(
+        (item): item is SessionMeta =>
+          !!item &&
+          typeof item.id === "string" &&
+          item.id !== "" &&
+          (item.kind === "serial" || item.kind === "shell") &&
+          !!item.params &&
+          typeof item.params === "object",
+      )
+      .filter((item) => item.state !== "closed")
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+    for (const item of entries) {
+      if (this.registry.get(item.id)) continue;
+      try {
+        await this.restoreOne(item);
+      } catch (err) {
+        console.error(`[sessions] 恢复会话 ${item.id} 失败：${(err as Error)?.message ?? err}`);
+      }
+    }
+    await this.persistMeta();
+  }
+
+  private async restoreOne(meta: SessionMeta): Promise<void> {
+    const journal = new Journal(this.config.dataDir, meta.id);
+    // 读最近 ringBytes 的历史用于终端回放；同时取 journal 中最大 seq，避免 meta 落后导致 seq 重号。
+    let tail: { chunks: Chunk[]; lastSeq: number };
+    try {
+      tail = await journal.readTail(this.config.defaults.ringBytes);
+    } catch {
+      tail = { chunks: [], lastSeq: 0 };
+    }
+    const startSeq = Math.max(
+      typeof meta.lastSeq === "number" && Number.isFinite(meta.lastSeq) ? meta.lastSeq : 0,
+      tail.lastSeq,
+    );
+    const params = { ...meta.params };
+    const path = typeof params.path === "string" ? params.path : "";
+    const deviceKey = meta.kind === "serial" && path ? deviceKeyOfPort(path) : undefined;
+    const session = this.registry.create({
+      id: meta.id,
+      kind: meta.kind,
+      name: typeof meta.name === "string" ? meta.name : undefined,
+      params,
+      createdBy: meta.createdBy === "agent" ? "agent" : "operator",
+      deviceKey,
+      createdAt: typeof meta.createdAt === "number" ? meta.createdAt : undefined,
+      createdByActor: typeof meta.createdByActor === "string" ? meta.createdByActor : undefined,
+      createdByConnectionId: typeof meta.createdByConnectionId === "string" ? meta.createdByConnectionId : null,
+      startSeq,
+    });
+    let restoring = true;
+    session.onStateChange((next, prev, actor) => {
+      void this.persistMeta();
+      if (restoring) return;
+      this.emitStateChange(session, next, prev, actor);
+    });
+    session.restoreHistory(tail.chunks);
+    this.journals.set(session.id, journal);
+    session.subscribe((chunk) => journal.append(chunk));
+    this.attached.set(session.id, { adapter: null, shell: null });
+    try {
+      if (session.kind === "serial") {
+        if (!path) throw new AppError("BAD_REQUEST", "serial session needs a path");
+        const adapter = this.buildSerial(session, params);
+        this.attached.set(session.id, { adapter, shell: null });
+        await adapter.open();
+      } else {
+        const shell = this.buildShell(session, params);
+        this.attached.set(session.id, { adapter: null, shell });
+        await shell.start();
+      }
+      session.setState("running");
+      session.appendSys("restored", { from: meta.state ?? null, lastSeq: startSeq, historyChunks: tail.chunks.length });
+    } catch (err) {
+      // 串口重开失败时释放设备占用，让用户能改参数重试或新建同端口会话。
+      if (session.kind === "serial") this.registry.rebindDevice(session.id, undefined);
+      session.appendSys("restore_failed", { message: (err as Error)?.message ?? String(err) });
+      session.setState("failed");
+    } finally {
+      restoring = false;
+    }
+  }
+
+  /** 优雅退出：等待元数据落盘、把每个 journal 缓冲写盘（不删除 journal，供下次恢复）。 */
+  async shutdown(): Promise<void> {
+    await this.metaChain.catch(() => {});
+    // 没有任何会话变化时不写 sessions.json：避免未启用 --restore 的空实例退出时清空上次保存的会话。
+    if (this.metaDirty) await this.persistMeta();
+    const journals = [...this.journals.values()];
+    this.journals.clear();
+    await Promise.allSettled(journals.map((journal) => journal.close()));
+  }
+
   async close(session: Session, actor: string | null = null): Promise<void> {
     this.deletingActors.set(session, actor);
     this.intentionalShellClose.add(session);
@@ -356,6 +523,7 @@ export class DefaultSessionService implements SessionService {
       if (rec?.shell) await rec.shell.close();
       session.close(actor);
       this.registry.remove(session.id);
+      await this.persistMeta();
     } finally {
       this.intentionalShellClose.delete(session);
       this.deletingActors.delete(session);

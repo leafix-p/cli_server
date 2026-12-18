@@ -2,8 +2,8 @@
  * 桌面端与渲染层共用的纯函数（不依赖 Electron，可用 node:test 直接验证）。
  */
 
-export const APP_NAME = "cli server";
-export const DESKTOP_VERSION = "0.2.4";
+export const APP_NAME = "CLI Server";
+export const DESKTOP_VERSION = "0.1.2";
 export const LOCAL_PROFILE_ID = "local";
 export const DEFAULT_ENGINE_PORT = 8848;
 export const ENGINE_PORT_SPAN = 20;
@@ -14,8 +14,67 @@ export const WINDOW_BG_LIGHT = "#f9f9f9";
 export const MIN_OPACITY = 20;
 export const MAX_OPACITY = 100;
 export const DEFAULT_OPACITY = 99;
+/** 偏好文件结构版本：v2 起会把旧版本默认不透明度（80/90）一次性迁移到 99。 */
+export const PREFS_SCHEMA_VERSION = 2;
+/** v0.2.3 及更早版本的默认不透明度（旧版没有区分默认值与用户显式设置，都会随窗口状态一起落盘）。 */
+export const LEGACY_DEFAULT_OPACITIES = [80, 90] as const;
 /** 安装/升级程序请求正在运行的桌面端优雅退出时传入的命令行开关。 */
 export const QUIT_REQUEST_FLAG = "--quit-request";
+/** 资源管理器右键“使用 CLI Server 打开”传入的路径开关。 */
+export const OPEN_PATH_FLAG = "--open-path";
+/** 资源管理器右键菜单动词名（注册键最后一段）。 */
+export const CONTEXT_MENU_VERB = "CLIServer";
+/** 资源管理器右键菜单显示文本。 */
+export const CONTEXT_MENU_LABEL = "使用 CLI Server 打开";
+
+/**
+ * 解析 --open-path <path> / --open-path=<path>（可重复），用于首次启动参数与 second-instance 转发。
+ * 只接受显式开关后的路径，忽略 Electron / Chromium 自身参数。
+ */
+export function parseOpenPathArgs(argv: readonly string[]): string[] {
+  const paths: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === OPEN_PATH_FLAG) {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) {
+        paths.push(next);
+        i += 1;
+      }
+    } else if (arg.startsWith(`${OPEN_PATH_FLAG}=`)) {
+      const value = arg.slice(OPEN_PATH_FLAG.length + 1);
+      if (value) paths.push(value);
+    }
+  }
+  return paths;
+}
+
+export interface ExplorerContextMenuEntry {
+  /** HKCU\Software\Classes 下的相对键路径。 */
+  key: string;
+  label: string;
+  icon: string;
+  command: string;
+}
+
+/**
+ * 生成 Windows 资源管理器右键菜单（文件夹、文件夹空白处、盘符、任意文件）的注册项。
+ * 目录类占位符后追加两个反斜杠：即使路径以单个反斜杠结尾（如 C:\），引号内的反斜杠也不会被
+ * CommandLineToArgvW 当成转义引号；普通目录多出的末尾反斜杠会被 path.resolve 归一化。
+ */
+export function buildExplorerContextMenuEntries(launcherExe: string): ExplorerContextMenuEntry[] {
+  const quotedExe = `"${launcherExe}"`;
+  const icon = `"${launcherExe}",0`;
+  const label = CONTEXT_MENU_LABEL;
+  const verb = CONTEXT_MENU_VERB;
+  return [
+    { key: `Directory\\shell\\${verb}`, label, icon, command: `${quotedExe} ${OPEN_PATH_FLAG} "%1\\\\"` },
+    { key: `Directory\\Background\\shell\\${verb}`, label, icon, command: `${quotedExe} ${OPEN_PATH_FLAG} "%V\\\\"` },
+    { key: `Drive\\shell\\${verb}`, label, icon, command: `${quotedExe} ${OPEN_PATH_FLAG} "%1\\\\"` },
+    { key: `*\\shell\\${verb}`, label, icon, command: `${quotedExe} ${OPEN_PATH_FLAG} "%1"` },
+  ];
+}
 
 /** 判断进程参数是否包含安装器的退出请求（支持 --quit-request 与 --quit-request=1）。 */
 export function isQuitRequestArg(argv: readonly string[]): boolean {
@@ -25,6 +84,18 @@ export function isQuitRequestArg(argv: readonly string[]): boolean {
 /** 窗口不透明度（百分比整数）：允许 20–100；旧偏好缺失或损坏时回退默认 99。 */
 export function normalizeOpacity(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= MIN_OPACITY && value <= MAX_OPACITY ? value : DEFAULT_OPACITY;
+}
+
+/**
+ * 旧版偏好文件（version 缺失或为 1）里遗留的默认不透明度 80/90 迁移为 99：
+ * 旧版本在窗口移动/关闭时会把当时的默认值写进 desktop-prefs.json，用户从未调过滑块也会留下旧值。
+ * 新版（version >= 2）保存的 80/90 视为用户显式设置，不再迁移。
+ */
+export function migrateLegacyOpacity(value: unknown, version: unknown): number {
+  const current = normalizeOpacity(value);
+  const legacy = version === undefined || version === null || version === 1;
+  if (legacy && (LEGACY_DEFAULT_OPACITIES as readonly number[]).includes(current)) return DEFAULT_OPACITY;
+  return current;
 }
 
 /** 点击窗口关闭按钮时的行为：每次询问 / 最小化到托盘并保持后台服务 / 直接退出。 */

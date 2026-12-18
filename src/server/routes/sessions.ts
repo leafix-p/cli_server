@@ -373,7 +373,10 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     if (sessions.reconfigure) await sessions.reconfigure(session, patch, identity.actor);
     else if (patch.name !== undefined) session.name = patch.name;
 
-    if (newWriterPolicy !== undefined) session.params.writerPolicy = newWriterPolicy;
+    if (newWriterPolicy !== undefined) {
+      session.params.writerPolicy = newWriterPolicy;
+      sessions.touch?.(session);
+    }
 
     const newName = session.name ?? null;
     if (patch.name !== undefined && oldName !== newName) {

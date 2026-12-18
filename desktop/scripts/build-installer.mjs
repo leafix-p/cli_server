@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // 在 scripts/package.mjs 产出的完整桌面目录之上生成 Windows 安装版（NSIS Setup.exe）。
 // 不改动便携目录：另建带 install-mode.json 的暂存副本，让安装后的应用优先使用固定的用户数据目录。
-import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { signFiles } from "./code-sign.mjs";
+import { assertInstallerInputs, readDesktopVersionInfo } from "./sync-check.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.dirname(desktopDir);
-const pkg = JSON.parse(readFileSync(path.join(desktopDir, "package.json"), "utf8"));
-const version = pkg.version;
+// 对外发布版本 = 三段基础版本（如 0.1.2），发布时去除内部小版本号；electron-builder 读取 app.asar 的版本 0.1.2，
+// 不注入构建号，安装器/Windows 文件版本即发布版本 0.1.2，产物按发布版本命名。
+const { base: version } = readDesktopVersionInfo(desktopDir);
 const releaseDir = process.env.CLI_SERVER_DESKTOP_RELEASE_DIR
   ? path.resolve(process.env.CLI_SERVER_DESKTOP_RELEASE_DIR)
   : path.join(repoRoot, "release", "desktop", `v${version}`);
@@ -38,6 +40,26 @@ for (const forbidden of ["portable-data", path.join("resources", "broker", "tmp_
   if (existsSync(path.join(prepackagedDir, forbidden))) fail(`打包目录含有不应发布的内容：${forbidden}；请重新执行 desktop:package`);
 }
 
+// 安装版必须基于最新 Web / 引擎产物；便携目录落后时拒绝生成安装包，避免把旧界面装给用户。
+try {
+  assertInstallerInputs({ repoRoot, desktopDir, prepackagedDir });
+} catch (err) {
+  fail(err instanceof Error ? err.message : String(err));
+}
+
+// 清理历史中断遗留的暂存目录（只匹配本脚本的 installer-stage* 前缀，保留 broker 暂存与缓存）。
+const buildRoot = path.join(desktopDir, "build");
+mkdirSync(buildRoot, { recursive: true });
+for (const entry of readdirSync(buildRoot, { withFileTypes: true })) {
+  if (entry.isDirectory() && /^installer-stage(?:-\d+)?$/.test(entry.name) && entry.name !== path.basename(stageDir)) {
+    try {
+      rmSync(path.join(buildRoot, entry.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      console.warn(`清理旧安装暂存目录失败（忽略）：${entry.name}：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
 console.log(`→ 准备安装版暂存目录（v${version}，附安装标记与安装版使用说明）…`);
 mkdirSync(releaseDir, { recursive: true });
 rmSync(finalInstaller, { force: true });
@@ -55,6 +77,8 @@ try {
   for (const dir of [builderCache, electronCache, nsisTemp]) mkdirSync(dir, { recursive: true });
   // NSIS 的 !tempfile 跟随 TEMP；受限环境里系统 TEMP 可能不可写，这里指向项目内的临时目录。
   const childEnv = { ...process.env, ELECTRON_BUILDER_CACHE: builderCache, electron_config_cache: electronCache, TEMP: nsisTemp, TMP: nsisTemp };
+  // 发布时去除内部小版本号：清除构建号环境变量，避免 electron-builder 把 0.1.2.x 写入 NSIS/文件版本。
+  for (const key of ["BUILD_NUMBER", "TRAVIS_BUILD_NUMBER", "APPVEYOR_BUILD_NUMBER", "CIRCLE_BUILD_NUM", "BUILD_BUILDNUMBER", "CI_PIPELINE_IID"]) delete childEnv[key];
   delete childEnv.ELECTRON_RUN_AS_NODE;
   // 签名只由 code-sign.mjs 控制；移除 electron-builder 标准签名环境，避免对 NSIS/卸载器二次签名。
   for (const key of ["CSC_LINK", "CSC_KEY_PASSWORD", "WIN_CSC_LINK", "WIN_CSC_KEY_PASSWORD"]) delete childEnv[key];
@@ -68,7 +92,7 @@ try {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`electron-builder 退出码 ${result.status}`);
 
-  const builtInstaller = path.join(outDir, artifactName);
+  const builtInstaller = path.join(outDir, `cli-server-desktop-setup-${version}-x64.exe`);
   if (!existsSync(builtInstaller)) throw new Error(`未找到生成的安装程序 ${builtInstaller}`);
   // 先签名内嵌的 NSIS 安装程序，再把它作为托管资源嵌入自举启动器。
   // 启动器负责在 TEMP/TMP 或默认 LocalAppData 不可写的受限会话里选择可写目录，避免直接运行 NSIS 时报临时文件错误。

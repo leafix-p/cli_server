@@ -77,15 +77,16 @@ node dist/index.js token rotate [角色]      # 轮换，角色省略为 operato
 | 智能体连接 | 与当前配置文件同目录的 `agents.json`（默认 `~/.ttyhub/agents.json`） | `{"version":1,"agents":[...]}`；每条含 `id/name/client/role/scope/sessionIds/limits/tokenHash/createdAt/updatedAt/lastUsedAt/revokedAt`，**只存 token 的 sha256**，无明文。先写同目录临时文件再 rename 原子替换；首次变更时才创建；缺失视为空；损坏/版本不符时启动失败而不覆盖。`AppDeps.agentsFile` 可注入，`null` 纯内存；`buildApp` 未传 `configFile`/`agentsFile` 时纯内存 |
 | 审计日志 | 与当前配置文件同目录的 `audit.jsonl`（默认 `~/.ttyhub/audit.jsonl`） | 追加式 JSONL，每行一条 `AuditRecord`（连接管理、会话操作、租约、MCP 工具调用）；token 脱敏、写入内容截断前 200 码点；无轮转；损坏行读取时跳过、追加时自动补换行；追加失败不影响业务。`AppDeps.auditFile` 可注入，`null` 纯内存；无配置文件时纯内存 |
 | 每个会话的 journal | `<dataDir>/sessions/<sessionId>/journal.jsonl` | 每行一个 JSON：`seq`、`ts`、`dir`、`source`、`data`（原始字节的 base64）。`out` / `in` / `sys` 全部方向都会记录 |
+| 会话元数据 | `<dataDir>/sessions.json` | `Record<sessionId, {id,kind,name,params,createdBy,state,lastSeq,createdAt,createdByActor,createdByConnectionId}>`；会话创建/改名/重配/状态变化/删除时写临时文件再 rename 原子替换，供 `serve --restore` 恢复活跃会话并续接 seq |
 | 一键脚本状态 | `<项目目录>/.ttyhub/run-state.json` | 仅 `run.cmd` 后台启动时写：pid、port、bind、startedAt、log、errLog |
 | 一键脚本日志 | `<项目目录>/.ttyhub/logs/serve-<port>-<时间戳>.log` 与 `.err.log` | 仅 `run.cmd` 后台启动时写 |
 | 默认终端工作目录 | `<项目根>/tmp_cli` | 未选择工作目录时自动创建并作为本地终端（及目录选择器缺省入口）的运行临时路径，已在 `.gitignore` 忽略；可被 `workspace.defaultDir` 或 `TTYHUB_WORKDIR` 覆盖，失效时自动回退到可用目录 |
 
 - **journal 写入方式**：会话每产生一个 chunk 就追加到内存缓冲；缓冲达到 64 KB 立即落盘，否则最多等 50 ms 定时落盘。查询历史、导出和删除会话前都会先 flush。
 - **保留策略**：journal 只增不减，没有自动轮转、大小上限或过期清理；会话被 `DELETE` / `rm` 后文件仍留在磁盘（`GET /log` 仍可查这段历史）。长期运行请关注 `dataDir` 所在磁盘的占用，必要时停服后手工归档或删除旧会话目录。
-- **跨重启**：journal 在磁盘上，`GET /sessions/:id/log` 直接读文件，重启后仍可查询历史输出；原始字节在 base64 `data` 里，可离线按需要的编码解码。会话本身（内存对象、ring、串口/PTY 连接）不持久化，重启后需要重新创建会话，`seq` 从 1 重新开始。
-- **会话元数据**：会话列表只存在内存中；`serve --restore` 目前接受参数但不恢复任何内容，也不会自动写入 `sessions.json`。
-- 页面的主题、记住的 token、上次会话类型/串口/波特率/终端预设存在浏览器 localStorage，不在服务端；系统设置则保存在服务端配置文件中。
+- **跨重启**：journal 在磁盘上，`GET /sessions/:id/log` 直接读文件，重启后仍可查询历史输出；原始字节在 base64 `data` 里，可离线按需要的编码解码。不带 `--restore` 重启时，会话本身（内存对象、ring、串口/PTY 连接）不持久化，会话列表为空、`seq` 从 1 重新开始；带 `--restore` 时按下条恢复。
+- **会话元数据与 `--restore`**：会话创建、改名、改连接参数、`writerPolicy`/状态变化与删除时持续写入 `<dataDir>/sessions.json`（临时文件 + rename 原子写，字段 `id/kind/name/params/createdBy/state/lastSeq/createdAt/createdByActor/createdByConnectionId`）。`serve --restore`（桌面端内嵌引擎默认启用）在开始接收请求前读取元数据，跳过 `state:"closed"` 与已删除会话，对其余会话用原 id 重建：从 journal 尾部回放最近 `ringBytes` 历史到 ring，`seq` 取 `max(meta.lastSeq, journal 最大 seq)` 续接；本地终端按原 shell/args/cwd 启动新的 PTY 进程，串口按原参数重新打开；重开失败置 `failed` 并保留历史，不阻塞其他会话。终端进程内部状态、租约、事件缓冲与 HTTP MCP 会话不恢复。
+- 页面的主题、记住的 token、上次会话类型/串口/波特率/终端预设、侧栏固定入口、打开/活动的终端标签（`ttyhub.openTabs` / `ttyhub.activeTab`）存在浏览器 localStorage，不在服务端；系统设置则保存在服务端配置文件中。
 
 ## 安全提示
 
@@ -102,7 +103,7 @@ node dist/index.js token rotate [角色]      # 轮换，角色省略为 operato
 
 ## 已知限制
 
-cli server 目前是一个本地/可信局域网工具，下面这些地方设计稿与实现有差距或本身是边界，使用前请知悉：
+CLI Server 目前是一个本地/可信局域网工具，下面这些地方设计稿与实现有差距或本身是边界，使用前请知悉：
 
 | 项 | 现状 |
 | --- | --- |
@@ -113,7 +114,7 @@ cli server 目前是一个本地/可信局域网工具，下面这些地方设�
 | 接入模板 | 只生成文本，不安装或改写客户端配置、不验证客户端能否连接。`dsh` 与 `claude-desktop` 只提供 stdio 配置（未确认其 HTTP 配置能力，不臆造）；远程场景用它们时 stdio 桥所在机器仍需 Node + cli_server，并自行改绝对路径。`claude-code`、`codex`、`cursor`、`generic` 提供 HTTP 变体。Codex HTTP 通过 `bearer_token_env_var` 从环境变量读 bearer，不在 TOML 主串写 token；其余模板把凭据写在 args/headers/env 展示区。模板请求/响应不写审计/日志；真实 token 仅实时 operator 可生成，关闭/刷新页面后服务端无法恢复明文，只能轮换或用占位符。模板不带 `--ensure-server`，假定 broker 已运行 |
 | 审计 | 只追加不轮转/不设容量上限，文件持续增长；查询每次读取整个文件，适合本地规模。追加失败静默忽略可能缺条；损坏行被跳过不修复。被排除的读请求（`/events` 普通轮询、`whoami`、模板、`/audit` 自身、日志/导出、旧 MCP 弹窗等）无普通审计，只有经由 MCP 工具且触达 REST 的调用有 `mcp.tool_call`；本地校验失败（缺 id、未知工具）未触达 REST 时不记。`mcp.tool_call.ok` 取底层 REST HTTP 状态；`session.write.dataPreview` 保留前 200 码点，仍可能含敏感业务内容。脱敏为键名/前缀兜底，不是内容审计系统 |
 | `stripEcho` | 请求字段/类型预留，未实现；存在回显时 AI 仍会看到自己写入内容的回显 |
-| `serve --restore` | 参数被接受但未实现；重启后会话不恢复、`seq` 从 1 重新计数 |
+| `serve --restore` | **已实现**：启动时恢复上次仍活跃（非 `closed`、未删除）的会话，复用原 id、回放 journal 尾部历史并续接 seq；本地终端重启新 PTY、串口重新打开，失败会话置 `failed` 保留历史。不带 `--restore` 时行为不变（重启后会话列表为空、`seq` 从 1 重新计数）。不恢复 PTY 内部运行状态、租约、事件缓冲与 HTTP MCP 会话 |
 | `idleTimeoutMs` | 配置存在但未实现自动回收，会话需要手动 `rm` / `DELETE` |
 | 输出编码（UTF-8 / GBK / binary） | 解码器本身支持流式 UTF-8、GBK、binary 与二进制启发式标记，但**未接到会话**：`Session` 创建时固定使用 UTF-8，`defaults.encoding`、创建请求里的 `encoding` 都不会改变解码结果。GBK 等非 UTF-8 设备的中文输出会显示乱码；原始字节仍完整保存在 journal 的 base64 `data` 里，可离线按实际编码解码 |
 | `defaults.silenceMs` | 该配置项不参与运行时判定；HTTP 的 `read` / `write` 需要自己传 `until.silence` / `waitFor.silence` |

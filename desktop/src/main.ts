@@ -12,17 +12,20 @@ import {
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from "electron";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EmbeddedEngine, EngineError, type EngineEndpoint } from "./engine";
 import { DesktopStore } from "./prefs";
 import {
   APP_NAME,
+  buildExplorerContextMenuEntries,
   DEFAULT_OPACITY,
   DESKTOP_VERSION,
   ensureVisibleBounds,
   isSafeExternalUrl,
   LOCAL_PROFILE_ID,
+  parseOpenPathArgs,
   MAX_OPACITY,
   MIN_OPACITY,
   normalizeCloseAction,
@@ -111,6 +114,8 @@ if (quitRequested) {
   app.quit();
 } else {
 const userDataDir = pickWritableDataDir(candidates);
+// 首次启动的 --open-path 先解析为绝对路径；second-instance 会把同一组路径放进 additionalData 转发给主实例。
+const initialOpenPaths = parseOpenPathArgs(process.argv).map((item) => path.resolve(item));
 const usingFallbackDataDir = userDataDir !== (userDataOverride ? path.resolve(userDataOverride) : defaultUserDataDir);
 app.setPath("userData", userDataDir);
 
@@ -137,12 +142,25 @@ interface ActivationResult {
   error?: string;
 }
 
+/** 资源管理器右键“使用 CLI Server 打开”解析后的目标：目录直接作 cwd，文件取其所在目录。 */
+interface OpenPathTarget {
+  cwd: string;
+  name: string;
+  path: string;
+}
+
 let store: DesktopStore;
 let engine: EmbeddedEngine;
 let mainWindow: BrowserWindow | null = null;
 let connectionsWindow: BrowserWindow | null = null;
 let preferencesWindow: BrowserWindow | null = null;
 let activeTarget: ActiveTarget | null = null;
+/** 页面主界面已登录并完成初始化（收到 desktop:app-ready 后置 true，导航时重置）。 */
+let webAppReady = false;
+/** 渲染层同步的活动会话名称 + 终端实时窗口标题（追加到原生窗口标题）。 */
+let pageSessionTitle = "";
+/** 等待页面就绪后转发的打开路径请求（启动参数或 second-instance 传入）。 */
+const pendingOpenPaths: OpenPathTarget[] = [];
 let pageTheme: "dark" | "light" = "dark";
 let splashShownAt = 0;
 let windowSaveTimer: NodeJS.Timeout | null = null;
@@ -221,7 +239,7 @@ function buildTrayMenu(): Menu {
     { type: "separator" },
     { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
     { type: "separator" },
-    { label: "退出 cli server（结束内嵌引擎）", click: () => app.quit() },
+    { label: "退出 CLI Server（结束内嵌引擎）", click: () => app.quit() },
   ]);
 }
 
@@ -282,8 +300,8 @@ function hideToTray(): void {
     try {
       tray.displayBalloon({
         iconType: "info",
-        title: "cli server 正在后台运行",
-        content: "窗口已最小化到托盘，AI / MCP 连接保持不断。双击托盘图标恢复窗口；右键托盘图标并选择「退出 cli server」才会停止服务。",
+        title: "CLI Server 正在后台运行",
+        content: "窗口已最小化到托盘，AI / MCP 连接保持不断。双击托盘图标恢复窗口；右键托盘图标并选择「退出 CLI Server」才会停止服务。",
       });
     } catch {
       /* 通知被系统专注助手/策略屏蔽时忽略 */
@@ -296,14 +314,14 @@ async function promptCloseAction(win: BrowserWindow): Promise<void> {
   try {
     result = await dialog.showMessageBox(win, {
       type: "question",
-      title: "关闭 cli server 窗口",
+      title: "关闭 CLI Server 窗口",
       message: "关闭窗口后要如何处理？",
       detail: [
         "最小化到托盘：只隐藏窗口，桌面端与内嵌引擎继续运行；已连接的 AI / MCP 客户端和终端会话不会中断。",
-        "退出 cli server：结束桌面端和由它启动的内嵌引擎，当前终端会话会断开。若桌面端复用的是本机已有 broker，该外部实例不受影响。",
+        "退出 CLI Server：结束桌面端和由它启动的内嵌引擎，当前终端会话会断开。若桌面端复用的是本机已有 broker，该外部实例不受影响。",
         "之后可随时在托盘图标（或应用菜单）的「关闭窗口时」里更改。",
       ].join("\n\n"),
-      buttons: ["最小化到托盘", "退出 cli server", "取消"],
+      buttons: ["最小化到托盘", "退出 CLI Server", "取消"],
       defaultId: 0,
       cancelId: 2,
       noLink: true,
@@ -353,8 +371,9 @@ function applyWindowOpacity(opacity: number = store.prefs.opacity): void {
 
 function updateWindowTitle(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const suffix = activeTarget ? (activeTarget.kind === "local" ? "本地引擎" : activeTarget.name) : "";
-  mainWindow.setTitle(suffix ? `${APP_NAME} — ${suffix}` : APP_NAME);
+  const targetLabel = activeTarget ? (activeTarget.kind === "local" ? "本地引擎" : activeTarget.name) : "";
+  const parts = [APP_NAME, targetLabel, pageSessionTitle].filter((part) => !!part);
+  mainWindow.setTitle(parts.join(" — "));
   refreshTrayPresentation();
 }
 
@@ -410,6 +429,13 @@ async function createMainWindow(): Promise<BrowserWindow> {
   mainWindow = win;
   win.setMenuBarVisibility(false);
   applyWindowOpacity(store.prefs.opacity);
+  // 页面开始导航（切换连接、显示启动页/错误页、刷新）时，先视为未就绪；页面重新登录完成后再发 app-ready。
+  win.webContents.on("did-start-navigation", (_event, _url, _isInPlace, isMainFrame) => {
+    if (isMainFrame) {
+      webAppReady = false;
+      pageSessionTitle = "";
+    }
+  });
 
   win.once("ready-to-show", () => {
     if (!win.isDestroyed() && !win.isVisible()) win.show();
@@ -515,6 +541,7 @@ async function showSplashPage(label: string): Promise<void> {
 function showErrorPage(info: { title: string; message: string; detail?: string }): void {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
+  pageSessionTitle = "";
   const label = activeTarget?.kind === "remote" ? activeTarget.name : activeTarget?.kind === "local" ? "本地引擎" : "";
   updateWindowTitle();
   void win
@@ -542,7 +569,8 @@ function closeConnectionsWindow(): void {
   if (connectionsWindow && !connectionsWindow.isDestroyed()) connectionsWindow.close();
 }
 
-function openConnectionsWindow(): void {
+/** 在独立窗口中显示连接管理（错误页、启动页、远程服务页面或旧版控制台的兜底）。 */
+function openStandaloneConnectionsWindow(): void {
   if (connectionsWindow && !connectionsWindow.isDestroyed()) {
     if (connectionsWindow.isMinimized()) connectionsWindow.restore();
     connectionsWindow.show();
@@ -558,7 +586,7 @@ function openConnectionsWindow(): void {
     modal: isWin && !!mainWindow,
     show: false,
     backgroundColor: pageTheme === "light" ? "#f6f6f4" : "#121416",
-    title: "连接 · cli server",
+    title: "连接 · CLI Server",
     icon: existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     minimizable: false,
@@ -583,6 +611,32 @@ function openConnectionsWindow(): void {
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   void win.loadFile(connectionsHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION } });
   updateConnectionsTheme();
+}
+
+/**
+ * 打开连接管理：
+ * - 主窗口显示本机引擎控制台且页面支持内嵌连接窗口时，在会话卡片中以应用内窗口打开；
+ * - 错误页/启动页、远程服务页面或旧版控制台回退到独立窗口，避免远程页面访问本机连接凭据。
+ */
+async function openConnectionsWindow(): Promise<void> {
+  const win = mainWindow;
+  if (win && !win.isDestroyed() && activeTarget?.kind === "local") {
+    try {
+      const handled = await win.webContents.executeJavaScript(
+        "(() => { if (document.documentElement.dataset.connectionsInline !== '1') return false; window.dispatchEvent(new CustomEvent('cli-server:open-connections')); return true; })()",
+        true,
+      );
+      if (handled) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        return;
+      }
+    } catch {
+      /* 页面尚未就绪或为旧版控制台：退回独立窗口 */
+    }
+  }
+  openStandaloneConnectionsWindow();
 }
 
 // ---------------------------------------------------------------- 设置窗口（系统设置 + 桌面外观）
@@ -774,15 +828,15 @@ function openPreferencesWindow(): void {
   }
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const win = new BrowserWindow({
-    width: 760,
+    width: 920,
     height: 820,
-    minWidth: 640,
+    minWidth: 800,
     minHeight: 600,
     parent: mainWindow,
     modal: isWin,
     show: false,
     backgroundColor: pageTheme === "light" ? "#f6f6f4" : "#121416",
-    title: "设置 · cli server",
+    title: "设置 · CLI Server",
     icon: existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     minimizable: false,
@@ -840,11 +894,11 @@ async function probeRemoteService(url: string, token: string): Promise<ProbeResu
     if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(String(cause))) {
       return { ok: false, error: "HTTPS 证书未通过系统校验；请使用受信任证书，或局域网内改用 http:// 地址" };
     }
-    return { ok: false, error: "无法连接：请确认地址可达、cli server 已启动，且防火墙允许该端口" };
+    return { ok: false, error: "无法连接：请确认地址可达、CLI Server 已启动，且防火墙允许该端口" };
   }
-  if (!healthRes.ok) return { ok: false, error: `服务返回 HTTP ${healthRes.status}，不像是可用的 cli server` };
+  if (!healthRes.ok) return { ok: false, error: `服务返回 HTTP ${healthRes.status}，不像是可用的 CLI Server` };
   const health = (await healthRes.json().catch(() => null)) as { app?: string } | null;
-  if (health?.app !== "ttyhub") return { ok: false, error: "该地址有响应，但不是 cli server 服务" };
+  if (health?.app !== "ttyhub") return { ok: false, error: "该地址有响应，但不是 CLI Server 服务" };
   let whoRes: Response;
   try {
     whoRes = await fetch(`${url}/api/v1/whoami`, {
@@ -868,6 +922,7 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
   const win = mainWindow;
   if (!win || win.isDestroyed()) return { ok: false, error: "主窗口不可用" };
   const previousTargetKey = activeTargetKey();
+  pageSessionTitle = "";
   let desiredId = id;
   if (desiredId !== LOCAL_PROFILE_ID && !store.getRemote(desiredId)) desiredId = LOCAL_PROFILE_ID;
   if (store.prefs.activeProfileId !== desiredId) {
@@ -939,6 +994,98 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
   }
 }
 
+// ---------------------------------------------------------------- 资源管理器“使用 CLI Server 打开”
+
+function resolveOpenPathTarget(input: string): OpenPathTarget | null {
+  const cleaned = input.trim().replace(/^"(.*)"$/, "$1").trim();
+  if (!cleaned) return null;
+  try {
+    const resolved = path.resolve(cleaned);
+    const info = statSync(resolved);
+    if (info.isDirectory()) {
+      const base = path.basename(resolved);
+      return { cwd: resolved, name: (base || resolved).slice(0, 80), path: resolved };
+    }
+    if (info.isFile()) {
+      // 文件没有可用的终端工作目录：在它所在目录打开终端，会话名使用文件名。
+      return { cwd: path.dirname(resolved), name: path.basename(resolved).slice(0, 80), path: resolved };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 主界面已登录就绪且当前为本地引擎时，把排队中的打开路径请求转发给渲染层。 */
+function flushPendingOpenPaths(): void {
+  if (!webAppReady) return;
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || activeTarget?.kind !== "local") return;
+  while (pendingOpenPaths.length > 0) {
+    const target = pendingOpenPaths.shift()!;
+    try {
+      win.webContents.send("desktop:open-path", target);
+    } catch {
+      pendingOpenPaths.unshift(target);
+      break;
+    }
+  }
+}
+
+/** 处理资源管理器 / second-instance / 启动参数传入的本地路径打开请求。 */
+async function handleOpenPathRequest(rawPaths: string[]): Promise<void> {
+  const targets = rawPaths
+    .map(resolveOpenPathTarget)
+    .filter((item): item is OpenPathTarget => item !== null);
+  if (targets.length === 0) return;
+  pendingOpenPaths.push(...targets);
+  // 资源管理器传入的是本机路径：当前若在远程服务页面，先切回本地引擎再打开终端。
+  if (activeTarget && activeTarget.kind !== "local") {
+    await activateProfile(LOCAL_PROFILE_ID, { showSplash: false });
+  }
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  flushPendingOpenPaths();
+}
+
+function runReg(args: string[]): boolean {
+  try {
+    const regExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+    const result = spawnSync(regExe, args, { windowsHide: true, stdio: "ignore" });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 在 HKCU 注册资源管理器右键菜单（当前用户，无需管理员）：
+ * 文件夹、文件夹空白处、盘符与任意文件 →「使用 CLI Server 打开」→ `--open-path <路径>`。
+ * 每次启动按当前启动器路径刷新（便携版移动目录后也能指向新位置）；NSIS 卸载脚本会清理这些键。
+ */
+function registerExplorerContextMenu(): void {
+  if (process.platform !== "win32" || !app.isPackaged) return;
+  if (process.env.CLI_SERVER_DESKTOP_SKIP_CONTEXT_MENU === "1") return;
+  const launcher = path.join(exeDir, "cli-server-desktop.exe");
+  const launcherExe = existsSync(launcher) ? launcher : process.execPath;
+  try {
+    for (const entry of buildExplorerContextMenuEntries(launcherExe)) {
+      const base = `HKCU\\Software\\Classes\\${entry.key}`;
+      runReg(["add", base, "/ve", "/d", entry.label, "/f"]);
+      runReg(["add", base, "/v", "MUIVerb", "/d", entry.label, "/f"]);
+      runReg(["add", base, "/v", "Icon", "/d", entry.icon, "/f"]);
+      runReg(["add", `${base}\\command`, "/ve", "/d", entry.command, "/f"]);
+    }
+  } catch (err) {
+    // 注册表不可写不应影响桌面端启动。
+    console.error(`注册资源管理器右键菜单失败：${(err as Error).message}`);
+  }
+}
+
 async function bootstrapPayload(): Promise<{
   token: string;
   profile: { id: string; name: string; kind: "local" | "remote"; subtitle: string };
@@ -981,6 +1128,20 @@ function isConnectionsSender(event: IpcMainInvokeEvent): boolean {
   return !!connectionsWindow && !connectionsWindow.isDestroyed() && event.sender === connectionsWindow.webContents;
 }
 
+/**
+ * 连接管理 IPC 允许来源：独立连接窗口（本地文件页），或主窗口内嵌的本机引擎控制台页面。
+ * 远程服务页面（不可信内容）与其他页面一律拒绝，防止读取连接资料或借用已保存 token。
+ */
+function isConnectionsRequestAllowed(event: IpcMainInvokeEvent): boolean {
+  if (isConnectionsSender(event)) return true;
+  if (!isMainSender(event)) return false;
+  if (activeTarget?.kind !== "local") return false;
+  const endpoint = engine?.getEndpoint();
+  const url = mainWindow?.webContents.getURL() ?? "";
+  if (!endpoint || !url) return false;
+  return url === endpoint.url || url.startsWith(`${endpoint.url}/`);
+}
+
 function isPreferencesSender(event: IpcMainInvokeEvent): boolean {
   return !!preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents;
 }
@@ -1016,7 +1177,7 @@ async function showAbout(): Promise<void> {
     `关闭窗口时：${closeActionLabel(store.prefs.closeAction)}`,
     `窗口透明度：${store.prefs.opacity}%`,
   ].join("\n");
-  const options = { type: "info" as const, title: "关于 cli server", message: "cli server 桌面端", detail, buttons: ["好"], noLink: true };
+  const options = { type: "info" as const, title: "关于 CLI Server", message: "CLI Server 桌面端", detail, buttons: ["好"], noLink: true };
   if (mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, options);
   else await dialog.showMessageBox(options);
 }
@@ -1027,7 +1188,7 @@ function buildApplicationMenu(): Menu {
   if (isMac) {
     template.push({
       label: APP_NAME,
-      submenu: [{ role: "about", label: "关于 cli server" }, { type: "separator" }, { role: "hide", label: "隐藏" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, { type: "separator" }, { role: "quit", label: "退出 cli server" }],
+      submenu: [{ role: "about", label: "关于 CLI Server" }, { type: "separator" }, { role: "hide", label: "隐藏" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, { type: "separator" }, { role: "quit", label: "退出 CLI Server" }],
     });
   }
   template.push(
@@ -1040,7 +1201,7 @@ function buildApplicationMenu(): Menu {
         { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
         { type: "separator" },
         { label: "打开日志文件夹", click: () => void openLogsFolder() },
-        ...(isMac ? [] : [{ type: "separator" as const }, { label: "退出 cli server", role: "quit" as const }]),
+        ...(isMac ? [] : [{ type: "separator" as const }, { label: "退出 CLI Server", role: "quit" as const }]),
       ],
     },
     {
@@ -1080,7 +1241,7 @@ function buildApplicationMenu(): Menu {
     {
       label: "帮助",
       submenu: [
-        { label: "关于 cli server", click: () => void showAbout() },
+        { label: "关于 CLI Server", click: () => void showAbout() },
         { label: "打开日志文件夹", click: () => void openLogsFolder() },
       ],
     },
@@ -1099,11 +1260,11 @@ function popupAppMenu(): void {
     { label: "切换全屏", role: "togglefullscreen" },
     { type: "separator" },
     { label: "打开日志文件夹", click: () => void openLogsFolder() },
-    { label: "关于 cli server", click: () => void showAbout() },
+    { label: "关于 CLI Server", click: () => void showAbout() },
     { type: "separator" },
     { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
     { type: "separator" },
-    { label: "退出 cli server", role: "quit" },
+    { label: "退出 CLI Server", role: "quit" },
   ]);
   menu.popup({ window: mainWindow });
 }
@@ -1117,7 +1278,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:open-connections", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
-    openConnectionsWindow();
+    await openConnectionsWindow();
   });
   ipcMain.handle("desktop:open-menu", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
@@ -1132,6 +1293,24 @@ function registerIpc(): void {
   ipcMain.handle("desktop:open-logs", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
     await openLogsFolder();
+  });
+  // 主界面登录并完成初始化后调用：转发启动参数/second-instance 中排队的本地路径打开请求。
+  ipcMain.handle("desktop:app-ready", async (event) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    webAppReady = true;
+    flushPendingOpenPaths();
+  });
+  ipcMain.on("desktop:set-title", (event, title: unknown) => {
+    if (!isMainSender(event)) return;
+    pageSessionTitle =
+      typeof title === "string"
+        ? title
+            .replace(/[\u0000-\u001f\u007f]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 200)
+        : "";
+    updateWindowTitle();
   });
   ipcMain.on("desktop:page-theme", (event, theme: unknown) => {
     if (!isMainSender(event)) return;
@@ -1151,7 +1330,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:state", async (event) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     const endpoint = engine.getEndpoint();
     return {
       theme: pageTheme,
@@ -1171,7 +1350,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:save", async (event, input: unknown) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     try {
       const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
       const result = store.saveRemote(raw);
@@ -1182,7 +1361,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:remove", async (event, id: unknown) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     if (typeof id !== "string" || !id || id === LOCAL_PROFILE_ID) return { ok: false, error: "无效的连接" };
     if (!store.getRemote(id)) return { ok: false, error: "连接不存在或已被删除" };
     const wasActive = store.prefs.activeProfileId === id;
@@ -1192,7 +1371,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:test", async (event, input: unknown) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     try {
       const raw = (input && typeof input === "object" ? input : {}) as { id?: unknown; url?: unknown; token?: unknown };
       const normalized = normalizeBrokerUrl(typeof raw.url === "string" ? raw.url : "");
@@ -1210,7 +1389,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:activate", async (event, id: unknown) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     if (typeof id !== "string" || !id) return { ok: false, error: "无效的连接" };
     if (id !== LOCAL_PROFILE_ID && !store.getRemote(id)) return { ok: false, error: "连接不存在或已被删除" };
     const result = await activateProfile(id, { showSplash: true });
@@ -1219,7 +1398,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:set-lan", async (event, enabled: unknown) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     if (typeof enabled !== "boolean") return { ok: false, error: "参数无效" };
     if (store.prefs.allowLan === enabled) return { ok: true, restarted: false, note: "" };
     const endpoint = engine.getEndpoint();
@@ -1248,7 +1427,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("connections:close", async (event) => {
-    if (!isConnectionsSender(event)) throw new Error("unauthorized");
+    if (!isConnectionsRequestAllowed(event)) throw new Error("unauthorized");
     closeConnectionsWindow();
   });
 
@@ -1366,6 +1545,7 @@ function registerIpc(): void {
 
 async function boot(): Promise<void> {
   store = new DesktopStore(userDataDir);
+  registerExplorerContextMenu();
   pageTheme = store.prefs.theme ?? "dark";
   nativeTheme.themeSource = pageTheme;
   let brokerConfig = process.env.CLI_SERVER_DESKTOP_BROKER_CONFIG || undefined;
@@ -1391,22 +1571,38 @@ async function boot(): Promise<void> {
       });
     }
   });
+  const launchTargets = initialOpenPaths
+    .map(resolveOpenPathTarget)
+    .filter((item): item is OpenPathTarget => item !== null);
+  if (launchTargets.length > 0) pendingOpenPaths.push(...launchTargets);
   await createMainWindow();
-  await activateProfile(store.prefs.activeProfileId, { showSplash: false });
+  // 通过“使用 CLI Server 打开”启动时优先进入本地引擎；否则沿用上次活动连接。
+  await activateProfile(launchTargets.length > 0 ? LOCAL_PROFILE_ID : store.prefs.activeProfileId, { showSplash: false });
+  if (pendingOpenPaths.length > 0 && activeTarget?.kind !== "local") {
+    await activateProfile(LOCAL_PROFILE_ID, { showSplash: false });
+  }
+  flushPendingOpenPaths();
 }
 
 // 正常启动路径：--quit-request 已在前面单独处理，这里只处理真正的应用实例。
-const gotLock = app.requestSingleInstanceLock();
+// Electron 在 Windows 的 second-instance 中会重排 argv，因此把打开路径放进 additionalData 精确转发。
+const gotLock = app.requestSingleInstanceLock({ openPaths: initialOpenPaths });
 if (!gotLock) {
   app.quit();
 } else {
-  app.on("second-instance", (_event, argv) => {
+  app.on("second-instance", (_event, argv, _workingDirectory, additionalData) => {
     if (isQuitRequestArg(argv)) {
       // 走正常 app.quit()/before-quit：停止内嵌引擎、保存窗口状态、销毁托盘后再退出，供安装器等待完成。
       app.quit();
       return;
     }
     showMainWindow();
+    // second-instance：资源管理器右键“使用 CLI Server 打开”会把 --open-path 转发到这里。
+    const extra = additionalData && typeof additionalData === "object" ? (additionalData as { openPaths?: unknown }).openPaths : undefined;
+    const openPaths = Array.isArray(extra)
+      ? extra.filter((item): item is string => typeof item === "string")
+      : parseOpenPathArgs(argv);
+    if (openPaths.length > 0) void handleOpenPathRequest(openPaths);
   });
 
   app.on("window-all-closed", () => {
@@ -1449,7 +1645,7 @@ if (!gotLock) {
 
   void app.whenReady().then(boot).catch((err) => {
     quitting = true;
-    void dialog.showMessageBoxSync({ type: "error", title: "cli server 启动失败", message: "桌面端启动失败", detail: String((err as Error)?.stack ?? err), buttons: ["退出"], noLink: true });
+    void dialog.showMessageBoxSync({ type: "error", title: "CLI Server 启动失败", message: "桌面端启动失败", detail: String((err as Error)?.stack ?? err), buttons: ["退出"], noLink: true });
     cleanupFinished = true;
     app.quit();
   });

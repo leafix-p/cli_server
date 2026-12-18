@@ -35,7 +35,7 @@
 | `-p, --port <port>` | 监听端口 |
 | `-b, --bind <addr>` | 监听地址 |
 | `-c, --config <path>` | 配置文件路径（默认 `~/.ttyhub/config.json`） |
-| `--restore` | 设计为启动时恢复会话，**当前仅接受参数、尚未实现**，重启后会话不会恢复、`seq` 从 1 重新开始 |
+| `--restore` | 启动时恢复上次仍活跃（非 `closed`、未删除）的会话：复用原 id 与参数，从 journal 尾部回放最近历史并续接 `seq`；本地终端按原 shell/cwd 启动新 PTY，串口按原参数重新打开，失败会话置 `failed` 保留历史。不带该参数时重启后会话不恢复、`seq` 从 1 重新开始（桌面端内嵌引擎默认带 `--restore`） |
 
 ## create
 
@@ -78,7 +78,7 @@ node dist/index.js ports
 node dist/index.js ports --json
 ```
 
-列出 broker 主机上检测到的串口：`●` 表示已被某个会话占用，并显示占用会话的 id；`○` 表示未被 cli server 占用。`--json` 输出 `PortView` 数组（`path`、`label`、`busy`、`sessionId` 以及厂商/产品 id 等）。可能被其他程序（SecureCRT、PuTTY 等）占用的端口这里显示为空闲，但打开时仍会失败。
+列出 broker 主机上检测到的串口：`●` 表示已被某个会话占用，并显示占用会话的 id；`○` 表示未被 CLI Server 占用。`--json` 输出 `PortView` 数组（`path`、`label`、`busy`、`sessionId` 以及厂商/产品 id 等）。可能被其他程序（SecureCRT、PuTTY 等）占用的端口这里显示为空闲，但打开时仍会失败。
 
 ## open
 

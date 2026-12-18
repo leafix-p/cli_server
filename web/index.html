@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
   <meta name="theme-color" id="themeColor" content="#131313" />
-  <title>cli server</title>
+  <title>CLI Server</title>
   <link rel="stylesheet" href="/style.css" />
   <script>
     // 首屏前定好外观，浅色用户不会先闪一帧深色；手动选择存在 localStorage 里
@@ -34,7 +34,7 @@
   <div id="desktopTitlebar" class="desktop-only desktop-titlebar">
     <span class="desktop-title-brand">
       <span class="desktop-title-mark" aria-hidden="true">›_</span>
-      <strong>cli server</strong>
+      <strong>CLI Server</strong>
     </span>
     <button id="desktopProfile" class="desktop-profile" type="button" title="切换本地引擎或远程服务" aria-haspopup="dialog">
       <span class="desktop-profile-dot" aria-hidden="true"></span>
@@ -54,7 +54,7 @@
         <path d="M20.4 14.8a8.6 8.6 0 0 1-11.2-11 8.6 8.6 0 1 0 11.2 11Z" />
       </svg>
     </button>
-    <button id="desktopAbout" class="desktop-title-icon desktop-title-about" type="button" title="关于 cli server" aria-label="关于 cli server" aria-haspopup="dialog" aria-controls="aboutDialog">
+    <button id="desktopAbout" class="desktop-title-icon desktop-title-about" type="button" title="关于 CLI Server" aria-label="关于 CLI Server" aria-haspopup="dialog" aria-controls="aboutDialog">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7" />
         <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
@@ -65,14 +65,14 @@
   <header>
     <span class="brand">
       <span class="brand-mark" aria-hidden="true">›_</span>
-      <strong>cli server</strong>
+      <strong>CLI Server</strong>
     </span>
     <button
       id="aboutBtn"
       class="about-link"
       type="button"
-      title="关于 cli server"
-      aria-label="关于 cli server"
+      title="关于 CLI Server"
+      aria-label="关于 CLI Server"
       aria-haspopup="dialog"
       aria-controls="aboutDialog"
     >
@@ -99,7 +99,7 @@
   <section id="loginBox">
     <div class="login-card">
       <div class="app-mark" aria-hidden="true"><span>›_</span></div>
-      <h1>cli server</h1>
+      <h1>CLI Server</h1>
       <p class="login-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
       <label class="field">
         <span class="field-label">Access token</span>
@@ -135,7 +135,7 @@
   <section id="appBox" hidden>
     <aside>
       <div class="sessions">
-        <button id="addSession" class="add-session" type="button">
+        <button id="addSession" class="add-session" type="button" aria-haspopup="dialog" aria-controls="sessionDialog">
           <span aria-hidden="true">＋</span> 添加会话
         </button>
         <button id="openAgents" class="agents-entry" type="button" aria-haspopup="dialog" aria-controls="agentsDialog">
@@ -144,6 +144,7 @@
           </span>
           <span class="agents-entry-label">智能体接入</span>
         </button>
+        <div id="toolNav" class="tool-nav" role="navigation" aria-label="工具入口"></div>
         <div class="list-head">
           <span class="panel-title">会话</span>
           <button id="refresh" class="ghost small" title="刷新会话列表">刷新</button>
@@ -632,13 +633,78 @@
     </div>
   </dialog>
 
+  <!-- 连接管理（桌面端）：本机引擎与远程服务，应用内会话式窗口；浏览器访问时入口不可见 -->
+  <dialog id="connectionsDialog" class="sheet connections-sheet" aria-labelledby="connectionsTitle" data-window-title="连接管理">
+    <div class="sheet-form connections-shell">
+      <div class="sheet-head">
+        <h2 id="connectionsTitle">连接管理</h2>
+        <p class="sheet-sub">选择桌面端要显示的服务。本地引擎随应用自动就绪，不需要浏览器，也不用填写 IP 或 token。</p>
+      </div>
+      <div id="connectionsNotice" class="conn-notice" role="status" aria-live="polite" hidden></div>
+
+      <section class="conn-section" aria-labelledby="connectionsLocalTitle">
+        <div class="conn-section-head">
+          <h3 id="connectionsLocalTitle" class="conn-section-label">本机引擎</h3>
+        </div>
+        <div id="connectionsLocalCard"></div>
+      </section>
+
+      <section class="conn-section" aria-labelledby="connectionsRemoteTitle">
+        <div class="conn-section-head">
+          <h3 id="connectionsRemoteTitle" class="conn-section-label">远程服务</h3>
+          <button type="button" class="ghost small" id="connectionsAddBtn">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+            添加远程服务
+          </button>
+        </div>
+
+        <form id="connectionsProfileForm" class="conn-form-card" novalidate hidden>
+          <div class="conn-form-head">
+            <h4 id="connectionsFormTitle">添加远程服务</h4>
+            <p id="connectionsFormSub" class="hint">连接另一台机器上运行的 CLI Server</p>
+          </div>
+          <label class="field">
+            <span class="field-label">连接名称</span>
+            <input id="connectionsProfileName" name="name" type="text" maxlength="40" placeholder="例如：实验室主机" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span class="field-label">服务地址</span>
+            <input id="connectionsProfileUrl" name="url" type="text" inputmode="url" placeholder="http://192.168.1.10:8848" autocomplete="off" spellcheck="false" />
+            <span class="hint">只填写根地址；同一局域网内通常是 <code>http://&lt;主机 IP&gt;:8848</code>。</span>
+          </label>
+          <div class="field">
+            <label class="field-label" for="connectionsProfileToken">访问 token</label>
+            <div class="conn-token-row">
+              <input id="connectionsProfileToken" name="token" type="password" placeholder="粘贴远程服务的 token" autocomplete="new-password" spellcheck="false" />
+              <button type="button" class="ghost small" id="connectionsTokenToggle" aria-pressed="false" title="显示或隐藏 token">显示</button>
+            </div>
+            <span class="hint" id="connectionsTokenHint">token 只保存在本机，使用系统安全存储加密；界面不会回显已保存的 token。</span>
+          </div>
+          <div id="connectionsFormMsg" class="conn-form-msg" role="status" aria-live="polite" hidden></div>
+          <div class="conn-form-actions">
+            <button type="submit" class="primary" id="connectionsSaveConnectBtn">保存并连接</button>
+            <button type="button" class="ghost" id="connectionsSaveOnlyBtn">仅保存</button>
+            <button type="button" class="ghost" id="connectionsTestBtn">测试连接</button>
+            <button type="button" class="ghost conn-cancel" id="connectionsCancelFormBtn">取消</button>
+          </div>
+        </form>
+
+        <div id="connectionsProfiles" class="conn-profiles"></div>
+      </section>
+
+      <div class="sheet-foot">
+        <button type="button" class="ghost" data-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- 关于：页头/桌面标题栏的 i 入口打开；GitHub 仓库入口合并在关于界面中 -->
-  <dialog id="aboutDialog" class="sheet about-sheet" aria-labelledby="aboutTitle">
+  <dialog id="aboutDialog" class="sheet about-sheet" aria-labelledby="aboutTitle" data-window-title="关于 CLI Server">
     <div class="sheet-form">
       <div class="about-head">
         <span class="about-mark" aria-hidden="true">›_</span>
         <div class="about-heading">
-          <h2 id="aboutTitle">cli server</h2>
+          <h2 id="aboutTitle">CLI Server</h2>
           <p class="sheet-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
         </div>
       </div>
@@ -662,8 +728,8 @@
           href="https://github.com/leafix-p/cli_server"
           target="_blank"
           rel="noopener noreferrer"
-          title="在 GitHub 查看 cli server 仓库"
-          aria-label="在 GitHub 查看 cli server 仓库"
+          title="在 GitHub 查看 CLI Server 仓库"
+          aria-label="在 GitHub 查看 CLI Server 仓库"
         >
           <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
             <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor" stroke="none" />

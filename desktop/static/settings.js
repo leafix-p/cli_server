@@ -246,6 +246,7 @@
       engineGroups.append(section);
       groupIndex += 1;
     }
+    syncEngineNav();
   }
 
   function renderModel() {
@@ -388,7 +389,7 @@
   async function init() {
     if (!api) {
       model = null;
-      showError("设置桥接不可用：请从 cli server 桌面端打开此窗口");
+      showError("设置桥接不可用：请从 CLI Server 桌面端打开此窗口");
       setSaveState("读取失败", "err");
       syncControls();
       return;
@@ -407,5 +408,99 @@
       syncControls();
     }
   }
+  /* ---------------------------------------------------------------- 左侧导航侧栏 */
+
+  const NAV_OFFSET = 8;
+  const navButtons = Array.from(document.querySelectorAll("[data-settings-target]"));
+  const contentPane = document.querySelector(".content");
+  let navClickLock = 0;
+
+  function setActiveNav(targetId) {
+    for (const button of navButtons) {
+      const active = button.dataset.settingsTarget === targetId;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+  }
+
+  function syncNavToScroll() {
+    if (!contentPane || Date.now() < navClickLock) return;
+    const paneTop = contentPane.getBoundingClientRect().top;
+    const visible = navButtons.filter((button) => !button.hidden);
+    if (
+      visible.length > 0 &&
+      contentPane.scrollHeight > contentPane.clientHeight + 4 &&
+      contentPane.scrollTop + contentPane.clientHeight >= contentPane.scrollHeight - 4
+    ) {
+      const last = visible[visible.length - 1];
+      if (last?.dataset.settingsTarget) setActiveNav(last.dataset.settingsTarget);
+      return;
+    }
+    let current = "";
+    for (const button of visible) {
+      const target = document.getElementById(button.dataset.settingsTarget || "");
+      if (!target || target.hidden) continue;
+      if (target.getBoundingClientRect().top - paneTop <= 56) current = button.dataset.settingsTarget || "";
+      else if (!current) {
+        current = button.dataset.settingsTarget || "";
+        break;
+      }
+    }
+    if (current) setActiveNav(current);
+  }
+
+  function scrollToSettingsSection(targetId) {
+    if (!contentPane) return;
+    const target = document.getElementById(targetId);
+    if (!target || target.hidden) return;
+    setActiveNav(targetId);
+    navClickLock = Date.now() + 620;
+    const delta = target.getBoundingClientRect().top - contentPane.getBoundingClientRect().top;
+    const top = Math.max(0, contentPane.scrollTop + delta - NAV_OFFSET);
+    if (typeof contentPane.scrollTo === "function") contentPane.scrollTo({ top, behavior: "smooth" });
+    else contentPane.scrollTop = top;
+    window.setTimeout(() => {
+      navClickLock = 0;
+    }, 640);
+  }
+
+  function syncEngineNav() {
+    const hasEngine = engineGroups.childElementCount > 0;
+    const section = document.getElementById("section-engine");
+    const button = navButtons.find((item) => item.dataset.settingsTarget === "section-engine");
+    if (section) section.hidden = !hasEngine;
+    if (button) button.hidden = !hasEngine;
+    if (!hasEngine) syncNavToScroll();
+  }
+
+  function initSettingsNav() {
+    for (const button of navButtons) {
+      button.addEventListener("click", () => {
+        const targetId = button.dataset.settingsTarget;
+        if (targetId) scrollToSettingsSection(targetId);
+      });
+    }
+    if (contentPane) {
+      let ticking = false;
+      contentPane.addEventListener(
+        "scroll",
+        () => {
+          if (ticking) return;
+          ticking = true;
+          window.requestAnimationFrame(() => {
+            ticking = false;
+            syncNavToScroll();
+          });
+        },
+        { passive: true },
+      );
+    }
+    setActiveNav(navButtons.find((button) => !button.hidden)?.dataset.settingsTarget || "section-workdir");
+    syncEngineNav();
+    syncNavToScroll();
+  }
+
+  initSettingsNav();
   void init();
 })();

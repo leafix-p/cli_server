@@ -2386,7 +2386,7 @@ async function groupH(ctx) {
             const expectedKeys = t.target === "cursor" ? ["headers", "url"] : ["headers", "type", "url"];
             assertEq(jsonHeaderNames(entry), expectedKeys, `${t.target}/http entry keys`);
             if (t.target !== "cursor") assertEq(entry.type, "http", `${t.target}/http type`);
-            assert(tpl.notes.some((n) => n.includes("/mcp") && n.includes("无需安装 cli_server 或 Node")), "http notes mention /mcp + no local install");
+            assert(tpl.notes.some((n) => n.includes("/mcp") && n.includes("无需安装 CLI Server 或 Node")), "http notes mention /mcp + no local install");
             assert(tpl.notes.some((n) => n.includes("明文")), "http notes mention plaintext");
           }
           assertEq(tpl.env, undefined, "JSON variants no env");
@@ -2423,7 +2423,7 @@ async function groupH(ctx) {
             assert(!tpl.content.includes(PLACEHOLDER) && !tpl.content.includes("Bearer") && !tpl.content.includes("Authorization"), "codex http token not in TOML content");
             assert(tpl.notes.some((n) => n.includes("TTYHUB_TOKEN") && n.includes("PowerShell") && n.includes("bash")), "codex http notes env instructions");
             assert(tpl.notes.some((n) => n.includes("环境变量") && n.includes("不写入 TOML 主串")), "codex notes explain env not TOML");
-            assert(tpl.notes.some((n) => n.includes("无需安装 cli_server 或 Node")), "codex http notes remote no Node");
+            assert(tpl.notes.some((n) => n.includes("无需安装 CLI Server 或 Node")), "codex http notes remote no Node");
           }
         }
         out[`${t.target}/${tpl.transport}`] = tpl.content;

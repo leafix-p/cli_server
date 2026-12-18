@@ -2,8 +2,8 @@
 # 输入是 scripts/package.mjs 生成的已打包目录（带自定义启动器/自带 broker），这里只负责生成安装向导与卸载器。
 # appId 同时决定 NSIS 的安装标识与升级/卸载注册信息，发布后不要更改，否则新版本不会覆盖旧版。
 appId: com.cliserver.desktop
-productName: cli server
-copyright: Copyright © 2026 cli server
+productName: CLI Server
+copyright: Copyright © 2026 CLI Server
 directories:
   output: build/installer-out
   buildResources: assets
@@ -25,8 +25,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: cli server
-  uninstallDisplayName: cli server
+  shortcutName: CLI Server
+  uninstallDisplayName: CLI Server
   # 卸载时只移除程序，保留用户数据（%APPDATA%\cli-server-desktop / LocalAppData 回退目录），重装可继续使用。
   deleteAppDataOnUninstall: false
   runAfterFinish: true

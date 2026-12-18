@@ -65,7 +65,7 @@ const TOOL_NOTES: Record<string, string[]> = {
     "serial：path 必填（先 list_ports）；baudRate 未传默认 115200；reuse:true 仅对同一 path 的已有串口会话生效，命中返回已有会话；终端每次新建。",
     "串口细参数 dataBits/stopBits/parity/rtscts、encoding 与创建时的 writerPolicy 未通过 MCP 暴露：可先创建再 reconfigure_session 设 writerPolicy，或改用 HTTP POST /api/v1/sessions。",
   ],
-  list_ports: ["只列出 broker 主机检测到的串口及 cli server 自身占用；打开串口前先调用。"],
+  list_ports: ["只列出 broker 主机检测到的串口及 CLI Server 自身占用；打开串口前先调用。"],
   list_sessions: [
     "只返回当前凭据 scope 可见的会话；next 可直接作为 read_session 只看新输出的初始 cursor。",
     "writerPolicy 是生效策略，lease 是当前租约实时快照；写入前先看这两项。",
@@ -174,7 +174,7 @@ const TOPIC_TEXT: Record<UsageTopic, string> = {
 
 - 会话是 broker 进程持有的串口或本地终端（PTY）；会话存在于当前 broker 进程内存，重启后清空。\`id\` 随机生成，不要复用已关闭会话。
 - \`list_sessions({})\` 只返回当前凭据 scope 可见的会话：\`id/kind/name/state/head/next/createdAt/lastActivityAt/lastOutputAt/createdBy/createdByActor/createdByConnectionId/params/writerPolicy/lease\` 等。\`next\` 可作为只看新输出的初始 cursor。
-- \`list_ports({})\` 列出 broker 主机串口及占用（\`busy/sessionId\`）；只反映 cli server 自身占用。
+- \`list_ports({})\` 列出 broker 主机串口及占用（\`busy/sessionId\`）；只反映 CLI Server 自身占用。
 - \`create_session({kind:"serial"|"shell", ...})\`：
   - shell：\`shell\` 可填 powershell/pwsh/cmd/bash/wsl 或可执行路径，省略用服务端默认；\`args\` 为字符串数组；\`cwd\` 省略为空时使用服务端默认工作目录（\`workspace.defaultDir\` / \`TTYHUB_WORKDIR\`，未设置时为 broker 项目根下 \`tmp_cli\`）；\`cols\` 默认 120、\`rows\` 默认 30；\`name\` 可选。
   - serial：\`path\` 必填（先 list_ports）；\`baudRate\` 默认 115200；\`reuse:true\` 仅对同 path 的已有串口会话生效，命中返回已有会话；同一端口同一时刻只能一个会话；终端每次新建。

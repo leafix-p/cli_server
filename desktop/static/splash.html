@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>cli server</title>
+  <title>CLI Server</title>
   <style>
     :root {
       --bg: #0b1014;
@@ -180,7 +180,7 @@
   <div class="grid" aria-hidden="true"></div>
   <main>
     <img class="logo" src="../assets/icon.png" alt="" draggable="false" />
-    <h1>cli server</h1>
+    <h1>CLI Server</h1>
     <div class="tagline">独立桌面控制台</div>
     <div class="progress-block" role="status" aria-live="polite">
       <div class="status"><span class="spinner" aria-hidden="true"></span><span id="statusText">正在启动本地引擎…</span></div>
@@ -200,7 +200,7 @@
       const label = q.get("label");
       if (label) document.getElementById("statusText").textContent = label;
       const version = q.get("version");
-      document.getElementById("versionText").textContent = version ? `cli server v${version} · 桌面端` : "cli server 桌面端";
+      document.getElementById("versionText").textContent = version ? `CLI Server v${version} · 桌面端` : "CLI Server 桌面端";
     })();
   </script>
 </body>

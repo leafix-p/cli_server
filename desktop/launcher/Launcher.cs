@@ -1,4 +1,4 @@
-// cli server 桌面端启动器（.NET Framework 4.x，C# 5 语法）。
+// CLI Server 桌面端启动器（.NET Framework 4.x，C# 5 语法）。
 //
 // 为什么需要它：在部分 Windows 远程桌面 / 虚拟显示 / 受限终端环境里，Electron 的 GPU 软件光栅化或
 // 沙箱初始化会在进入应用代码前让进程直接退出（0x80000003）。正常桌面环境不受影响。
@@ -12,12 +12,12 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("cli server 桌面端")]
-[assembly: AssemblyDescription("cli server 独立桌面控制台")]
-[assembly: AssemblyProduct("cli server")]
-[assembly: AssemblyCompany("cli server")]
-[assembly: AssemblyVersion("0.2.4.0")]
-[assembly: AssemblyFileVersion("0.2.4.0")]
+[assembly: AssemblyTitle("CLI Server 桌面端")]
+[assembly: AssemblyDescription("CLI Server 独立桌面控制台")]
+[assembly: AssemblyProduct("CLI Server")]
+[assembly: AssemblyCompany("CLI Server")]
+[assembly: AssemblyVersion("0.1.2")]
+[assembly: AssemblyFileVersion("0.1.2")]
 
 namespace CliServerDesktop
 {
@@ -37,7 +37,7 @@ namespace CliServerDesktop
             {
                 MessageBox.Show(
                     "找不到桌面运行组件 cli-server-runtime.exe。\n请将整个程序文件夹一起解压或复制，不要只移动 exe 文件。",
-                    "cli server 桌面端",
+                    "CLI Server 桌面端",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
                 return 2;
@@ -52,10 +52,10 @@ namespace CliServerDesktop
             if (code == StillRunning || code == 0) return 0;
 
             MessageBox.Show(
-                "cli server 桌面端未能启动（退出码 " + code + "）。\n\n" +
+                "CLI Server 桌面端未能启动（退出码 " + code + "）。\n\n" +
                 "可以尝试从命令行运行同目录的 cli-server-runtime.exe --no-sandbox --disable-gpu --disable-software-rasterizer 查看错误，\n" +
                 "或检查显卡驱动 / Windows 安全软件是否阻止了 Electron。",
-                "cli server 桌面端",
+                "CLI Server 桌面端",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return code;

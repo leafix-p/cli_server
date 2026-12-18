@@ -6,12 +6,13 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signFiles } from "./code-sign.mjs";
+import { assertPackageInputs, htmlAssetSummary, readDesktopVersionInfo } from "./sync-check.mjs";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptsDir, "..");
 const repoRoot = path.resolve(desktopDir, "..");
-const pkg = JSON.parse(readFileSync(path.join(desktopDir, "package.json"), "utf8"));
-const version = pkg.version;
+// 对外发布版本 = 三段基础版本（如 0.1.2），发布时去除内部小版本号；app.asar 内 package.json 写发布版本 0.1.2。
+const { base: version } = readDesktopVersionInfo(desktopDir);
 const productExe = "cli-server-desktop";
 const stage = path.join(desktopDir, "build", "broker");
 
@@ -32,6 +33,29 @@ requirePath(path.join(stage, "node_modules", "fastify", "package.json"), "broker
 if (process.platform === "win32") requirePath(path.join(stage, "runtime", "node.exe"), "broker 暂存目录缺少自带 Node 运行时 runtime/node.exe，请重新组装");
 // broker 运行时可能在暂存目录留下空的临时工作区，不随发行物分发
 rmSync(path.join(stage, "tmp_cli"), { recursive: true, force: true });
+
+// 打包前确认 Web、引擎与桌面端产物都来自最新源码，且 broker 暂存目录已同步到最新构建，
+// 避免静默把旧界面打进便携目录 / 安装版（见 docs/desktop.md「重新打包」）。
+try {
+  assertPackageInputs({ repoRoot, desktopDir, stage });
+} catch (err) {
+  console.error(`构建同步校验失败：${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
+console.log(`→ 打包使用的 Web 资源：${htmlAssetSummary(path.join(stage, "public", "index.html"))}`);
+
+// 清理历史中断遗留的临时打包目录（仅匹配本脚本前缀，保留 broker 暂存与缓存）。
+const buildRoot = path.join(desktopDir, "build");
+mkdirSync(buildRoot, { recursive: true });
+for (const entry of readdirSync(buildRoot, { withFileTypes: true })) {
+  if (entry.isDirectory() && /^packager-out(?:-\d+)?$/.test(entry.name)) {
+    try {
+      rmSync(path.join(buildRoot, entry.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      console.warn(`清理旧打包临时目录失败（忽略）：${entry.name}：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
 
 const releaseRoot = process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR
   ? path.dirname(path.resolve(process.env.CLI_SERVER_DESKTOP_PACKAGE_DIR))
@@ -54,6 +78,14 @@ process.on("exit", (code) => {
 const scratchOut = path.join(desktopDir, "build", `packager-out-${process.pid}`);
 rmSync(scratchOut, { recursive: true, force: true });
 mkdirSync(scratchOut, { recursive: true });
+// 无论成功、失败还是中途被中断，都尽力清理本次的临时打包目录，避免在 build/ 下累积大目录。
+process.on("exit", () => {
+  try {
+    rmSync(scratchOut, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    /* 临时目录清理失败不影响已经生成的产物 */
+  }
+});
 
 function findElectronZipDir() {
   if (process.env.CLI_SERVER_ELECTRON_ZIP_DIR && existsSync(process.env.CLI_SERVER_ELECTRON_ZIP_DIR)) return process.env.CLI_SERVER_ELECTRON_ZIP_DIR;
@@ -87,7 +119,7 @@ function findElectronZipDir() {
 const electronZipDir = findElectronZipDir();
 if (electronZipDir) console.log(`→ 使用本机 Electron 缓存：${electronZipDir}`);
 
-console.log(`打包 cli server 桌面端 v${version} …`);
+console.log(`打包 CLI Server 桌面端 v${version} …`);
 const started = Date.now();
 const appPaths = await packager({
   dir: desktopDir,
@@ -118,9 +150,9 @@ const appPaths = await packager({
   ],
   extraResource: [stage],
   win32metadata: {
-    CompanyName: "cli server",
-    FileDescription: "cli server 桌面端 — 独立会话控制台",
-    ProductName: "cli server",
+    CompanyName: "CLI Server",
+    FileDescription: "CLI Server 桌面端 — 独立会话控制台",
+    ProductName: "CLI Server",
     OriginalFilename: `${productExe}.exe`,
     InternalName: productExe,
   },

@@ -95,9 +95,9 @@ function canListen(port: number): Promise<boolean> {
 }
 
 /**
- * 内嵌 cli_server 引擎的生命周期管理。
+ * 内嵌 CLI Server 引擎的生命周期管理。
  *
- * 渲染层只负责显示，引擎由主进程拉起、探测、记录日志并在桌面端退出时关闭。引擎本身是独立的 cli_server
+ * 渲染层只负责显示，引擎由主进程拉起、探测、记录日志并在桌面端退出时关闭。引擎本身是独立的 CLI Server
  * broker 进程，因此 CLI、MCP、其他浏览器页面仍然能像连接普通 serve 一样接入它。
  */
 export class EmbeddedEngine extends EventEmitter {
@@ -224,7 +224,7 @@ export class EmbeddedEngine extends EventEmitter {
         this.assertStartActive(token);
         if (tokenOk) {
           this.endpoint = { url: `http://127.0.0.1:${port}`, port, mode: "reused", pid: null, bind: "（由已有实例决定）", logPath: this.logPath };
-          this.appendLog("sys", `复用本机已在运行的 cli_server：127.0.0.1:${port}`);
+          this.appendLog("sys", `复用本机已在运行的 CLI Server：127.0.0.1:${port}`);
           return this.endpoint;
         }
         continue;
@@ -257,7 +257,8 @@ export class EmbeddedEngine extends EventEmitter {
     }
     let child: ChildProcess;
     try {
-      child = spawn(node, [entry, "serve", "-c", this.configPath, "--port", String(port), "--bind", bind], {
+      // 桌面端退出会结束内嵌引擎；启动时用 --restore 恢复上次仍活跃的会话（同 id 重建、续接历史）。
+      child = spawn(node, [entry, "serve", "-c", this.configPath, "--port", String(port), "--bind", bind, "--restore"], {
         cwd: this.rootDir,
         env,
         windowsHide: true,

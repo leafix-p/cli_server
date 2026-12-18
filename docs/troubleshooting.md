@@ -16,7 +16,7 @@ node dist/index.js ls         # 当前会话列表（含状态）
 
 含义是串口被占用、无权限或其它打开失败。按顺序排查：
 
-1. 确认不是 cli server 自己占着：`node dist/index.js ls` / `ports`，看有没有同一 `path` 的会话。已有会话可以直接复用：`open <port>`、创建时 `?reuse=true`（网页添加串口会自动复用），或先删掉旧会话（网页 `×`、`rm <id>`、`DELETE`）。
+1. 确认不是 CLI Server 自己占着：`node dist/index.js ls` / `ports`，看有没有同一 `path` 的会话。已有会话可以直接复用：`open <port>`、创建时 `?reuse=true`（网页添加串口会自动复用），或先删掉旧会话（网页 `×`、`rm <id>`、`DELETE`）。
 2. 关掉 SecureCRT / PuTTY / QSerial 等其它占用该口的程序。Windows 无法可靠查出具体占用进程，只能逐个关闭候选程序。
 3. Linux 下检查当前用户是否有串口读写权限（如是否在 `dialout` 组）；无权限的 `EACCES` 也会被归为 `PORT_BUSY`，细节看错误的 `detail.cause`。
 4. 如果是串口会话自动重连失败或重配失败，确认设备已经重新插好、参数正确后，用网页「会话设置」再次保存、HTTP `PATCH` 或手动 `POST /reconnect` 重试。
@@ -51,13 +51,13 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ## 服务与启动
 
-### 启动提示「已有 cli server 实例监听 <port>」
+### 启动提示「已有 CLI Server 实例监听 <port>」
 
-`serve` 启动时探测 `http://127.0.0.1:<port>/api/v1/health`，发现已有 cli server 就退出，避免误启动第二份。换端口：`node dist/index.js serve --port 8849`；或停掉旧实例。Windows 一键脚本 `run.cmd` 遇到已有实例会询问停止/保留，`-Status` 只查看，`-Stop` 停止。
+`serve` 启动时探测 `http://127.0.0.1:<port>/api/v1/health`，发现已有 CLI Server 就退出，避免误启动第二份。换端口：`node dist/index.js serve --port 8849`；或停掉旧实例。Windows 一键脚本 `run.cmd` 遇到已有实例会询问停止/保留，`-Status` 只查看，`-Stop` 停止。
 
 ### 端口被其他程序占用
 
-`serve` 只识别 cli server 实例；若端口被别的程序占用，Fastify 监听会失败（`EADDRINUSE` 一类错误）。换一个空闲端口即可。`run.cmd` 在未指定 `-Port` 时会从配置端口起自动向后找空闲端口并把新端口写回 `config.json`；手工指定 `-Port` 时不顺延。
+`serve` 只识别 CLI Server 实例；若端口被别的程序占用，Fastify 监听会失败（`EADDRINUSE` 一类错误）。换一个空闲端口即可。`run.cmd` 在未指定 `-Port` 时会从配置端口起自动向后找空闲端口并把新端口写回 `config.json`；手工指定 `-Port` 时不顺延。
 
 ### 打开 `http://<IP>:8848` 没有网页 / 404
 
@@ -67,7 +67,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### 重启后会话不见了
 
-符合当前设计：会话只在内存中，`serve --restore` 尚未实现，重启后会话不恢复、`seq` 从 1 重新计数。需要重新创建串口/终端会话。磁盘 journal 仍在，`GET /sessions/:id/log` 可按原会话 id 查历史（`/export` 只对当前进程里仍存在的会话有效）。`run.cmd -Restart` 也会重启服务并断开全部会话，操作前会提示会断开几个会话。
+符合未启用恢复时的设计：不带 `--restore` 的 `serve` 重启后会话不恢复、`seq` 从 1 重新计数，需要重新创建串口/终端会话。需要跨重启保留会话时使用 `serve --restore`：仍活跃的会话会复用原 id 与参数恢复（本地终端启动新的 PTY、串口重新打开，最近历史回放并续接 `seq`），已自然退出或删除的会话不会恢复；桌面端内嵌引擎默认启用该参数，关闭应用后重开会自动恢复会话，并重新打开上次的终端标签。无论是否恢复，磁盘 journal 仍在，`GET /sessions/:id/log` 可按原会话 id 查历史（`/export` 只对当前进程里仍存在的会话有效）。`run.cmd -Restart` 默认不带 `--restore`，会提示将断开全部会话。
 
 ### 停止与强制退出
 
@@ -180,6 +180,8 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 ### 选区菜单的粘贴/复制异常
 
 - 点「粘贴」提示读取剪贴板被拒绝、剪贴板为空或不可用：浏览器剪贴板权限或页面来源限制，改用键盘 `Ctrl+V`（只读角色不能粘贴）。终端连接断开时不会粘贴并会提示。
+- 终端里粘贴图片：本应用不读取剪贴板图片、不保存图片到本地，也不会拦截 `Alt+V`。Windows 下 Claude Code 直接按原生快捷键 `Alt+V` 即可粘贴剪贴板图片（xterm 会把 `Alt+V` 映射为 `ESC v` 发给终端程序，由 Claude Code 自己读取系统剪贴板）；其他终端工具请按其提示使用各自的图片粘贴快捷键。
+- `Ctrl+V` 与右键「粘贴」是文本粘贴入口，保持换行归一化与 bracketed paste；图片请使用终端程序自身快捷键（如 Claude Code 的 `Alt+V`），应用不读取也不保存剪贴板图片。
 - 复制失败提示无法写入剪贴板：手动选中终端里的文本用系统复制；`Ctrl+C` 在终端里是发给远端的输入，不是复制。
 - 「剪切」不会删除终端里的输出，只清除选区；这是有意的设计。
 
@@ -207,7 +209,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### `--ensure-server` 拉不起服务
 
-确保已执行 `npm run build` 生成 `dist/index.js`；保证 `node dist/index.js serve` 能手工启动成功。`--ensure-server` 先探测 `<url>/api/v1/health`，不是 cli server 才在后台 spawn `serve` 并最多等约 5 秒；它使用配置里的端口与 token。自定义端口或跨机场景请先手动启动 broker 并让 `--url` 指向它。端口被占、构建缺失或配置损坏时都会失败，错误为 `无法启动 ttyhub serve，请手动运行`。可以用 `node scripts/mcp-probe.mjs` 做基础探测（需已构建且 broker 在运行）。
+确保已执行 `npm run build` 生成 `dist/index.js`；保证 `node dist/index.js serve` 能手工启动成功。`--ensure-server` 先探测 `<url>/api/v1/health`，不是 CLI Server 才在后台 spawn `serve` 并最多等约 5 秒；它使用配置里的端口与 token。自定义端口或跨机场景请先手动启动 broker 并让 `--url` 指向它。端口被占、构建缺失或配置损坏时都会失败，错误为 `无法启动 ttyhub serve，请手动运行`。可以用 `node scripts/mcp-probe.mjs` 做基础探测（需已构建且 broker 在运行）。
 
 ### 工具返回 `missing id`
 

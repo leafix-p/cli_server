@@ -49,6 +49,8 @@ export interface AppDeps {
   agentsFile?: string | null;
   /** 审计 JSONL 路径；显式 null 纯内存；否则 configFile 同目录 audit.jsonl；再否则纯内存 */
   auditFile?: string | null;
+  /** 启动时从 dataDir/sessions.json 与 journal 恢复上次退出前仍活跃的会话（serve --restore / 桌面内嵌引擎）。 */
+  restore?: boolean;
 }
 
 export function resolveAgentsFile(deps: Pick<AppDeps, "agentsFile" | "configFile">): string | null {
@@ -136,7 +138,16 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
 
   registerWs(app, { auth, registry, sessions, leases, config });
 
+  if (deps.restore && sessions instanceof DefaultSessionService) {
+    // 在开始接收请求前完成恢复：首个 /sessions 请求就能看到恢复后的会话与历史。
+    app.addHook("onReady", async () => {
+      await sessions.restore();
+    });
+  }
+
   app.addHook("onClose", async () => {
+    // 退出前把会话元数据与 journal 缓冲落盘；下次 --restore 可恢复会话并续接 seq。
+    await sessions.shutdown?.();
     events.close();
   });
 

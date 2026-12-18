@@ -90,6 +90,27 @@ export class Session {
     return this.ring.snapshot();
   }
 
+  /**
+   * 启动恢复时把 journal 中保留的历史 chunk 载入 ring：保留原 seq/ts/dir/source，
+   * 同时让解码器接续状态，后续新输出不会因跨 chunk 多字节字符而乱码。
+   */
+  restoreHistory(chunks: Iterable<Chunk>): void {
+    for (const chunk of chunks) {
+      const data = chunk.data instanceof Uint8Array ? chunk.data : new Uint8Array(chunk.data);
+      let text = chunk.text;
+      if (chunk.dir === "out") {
+        const decoded = this.decoder.feed(data);
+        if (text === undefined) text = decoded.text;
+      } else if (text === undefined) {
+        text = new TextDecoder("utf-8").decode(data);
+      }
+      this.ring.push({ ...chunk, data, text });
+      const ts = typeof chunk.ts === "number" ? chunk.ts : this.lastActivityAt;
+      if (ts > this.lastActivityAt) this.lastActivityAt = ts;
+      if (chunk.dir === "out" && (this.lastOutputAt === null || ts > this.lastOutputAt)) this.lastOutputAt = ts;
+    }
+  }
+
   appendOut(bytes: Uint8Array, source: Source): Chunk {
     return this.append("out", bytes, source);
   }

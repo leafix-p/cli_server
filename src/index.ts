@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import rootPkg from "../package.json";
 import { buildApp } from "./server/app";
 import { defaultConfigPath, loadConfig, saveConfig, newToken, type AppConfig } from "./config";
 import { ApiClient, ApiError } from "./cli/client";
 import { attach } from "./cli/attach";
 
+/** 对外发布版本 = 三段基础版本；小版本号 versionSuffix 仅用于内部构建递增，发布时去除。 */
+const PRODUCT_VERSION = rootPkg.version;
+
 const program = new Command();
-program.name("ttyhub").description("终端与串口会话共享 Broker").version("0.1.0");
+program.name("ttyhub").description("终端与串口会话共享 Broker").version(PRODUCT_VERSION);
 
 function makeClient(cfg: AppConfig, opts: { url?: string; token?: string; role?: "operator" | "agent" } = {}): ApiClient {
   const role = opts.role ?? "operator";
@@ -32,15 +36,15 @@ program
       const res = await fetch(`http://127.0.0.1:${cfg.port}/api/v1/health`);
       const json = (await res.json()) as { app?: string };
       if (json?.app === "ttyhub") {
-        console.error(`已有 cli server 实例监听 ${cfg.port}，请先停止它或换端口`);
+        console.error(`已有 CLI Server 实例监听 ${cfg.port}，请先停止它或换端口`);
         process.exit(1);
       }
     } catch {
       /* 无实例，正常启动 */
     }
-    const app = buildApp({ config: cfg, configFile });
+    const app = buildApp({ config: cfg, configFile, restore: Boolean(opts.restore) });
     await app.listen({ port: cfg.port, host: cfg.bind });
-    console.log(`cli server 已启动: http://${cfg.bind}:${cfg.port}`);
+    console.log(`CLI Server 已启动: http://${cfg.bind}:${cfg.port}`);
     console.log(`  operator token: ${cfg.tokens.operator}`);
     console.log(`  agent    token: ${cfg.tokens.agent}`);
     console.log(`  viewer   token: ${cfg.tokens.viewer}`);

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 
 /**
  * 主窗口（以及加载中的错误页）的预加载脚本。
@@ -13,9 +13,31 @@ const api = {
   openMenu: (): Promise<void> => ipcRenderer.invoke("desktop:open-menu"),
   /** 把 Web 控制台实际使用的深浅主题告诉主进程，用来同步标题栏控制按钮与窗口底色 */
   setTheme: (theme: "dark" | "light"): void => ipcRenderer.send("desktop:page-theme", theme),
+  /** 同步当前活动会话的实时窗口标题（会话名称 + 终端 OSC 0/2 窗口标题），用于原生窗口标题 */
+  setWindowTitle: (title: string): void => ipcRenderer.send("desktop:set-title", title),
+  /**
+   * 连接管理（本地引擎 / 远程服务）：供主窗口内的「连接管理」会话式窗口调用。
+   * 仅本机引擎页面会启用内嵌窗口；远程服务页面与错误页由主进程回退到独立连接窗口。
+   */
+  connections: {
+    getState: (): Promise<unknown> => ipcRenderer.invoke("connections:state"),
+    save: (input: { id?: string; name: string; url: string; token: string }): Promise<unknown> => ipcRenderer.invoke("connections:save", input),
+    remove: (id: string): Promise<unknown> => ipcRenderer.invoke("connections:remove", id),
+    test: (input: { id?: string; url: string; token: string }): Promise<unknown> => ipcRenderer.invoke("connections:test", input),
+    activate: (id: string): Promise<unknown> => ipcRenderer.invoke("connections:activate", id),
+    setLan: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke("connections:set-lan", enabled),
+  },
   // 以下给本地错误页使用
   retry: (): Promise<void> => ipcRenderer.invoke("desktop:retry"),
   openLogs: (): Promise<void> => ipcRenderer.invoke("desktop:open-logs"),
+  /** Web 控制台登录并初始化完成：随后主进程可派发排队的 --open-path 请求 */
+  appReady: (): Promise<void> => ipcRenderer.invoke("desktop:app-ready"),
+  /** 监听资源管理器右键“使用 CLI Server 打开”传入的目标（目录，或文件所在目录 + 文件名） */
+  onOpenPath: (callback: (target: { cwd: string; name: string; path: string }) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, target: { cwd: string; name: string; path: string }) => callback(target);
+    ipcRenderer.on("desktop:open-path", listener);
+    return () => ipcRenderer.removeListener("desktop:open-path", listener);
+  },
 };
 
 contextBridge.exposeInMainWorld("cliServerDesktop", api);

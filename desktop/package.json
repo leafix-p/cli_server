@@ -1,9 +1,10 @@
 {
   "name": "cli-server-desktop",
-  "productName": "cli server",
-  "version": "0.2.4",
+  "productName": "CLI Server",
+  "version": "0.1.2",
+  "versionSuffix": 2,
   "private": true,
-  "description": "cli server 独立桌面端：内嵌会话引擎，无需浏览器即可使用串口与终端会话",
+  "description": "CLI Server 独立桌面端：内嵌会话引擎，无需浏览器即可使用串口与终端会话",
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
@@ -21,5 +22,5 @@
     "electron-builder": "^26.18.0",
     "typescript": "^5.8.0"
   },
-  "author": "cli server"
+  "author": "CLI Server"
 }

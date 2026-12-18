@@ -157,7 +157,7 @@ function renderOne(
   const stdioPathNote =
     "运行 MCP 客户端的机器必须能执行 command 且 entry 路径存在（需要 Node）；command/entry/cwd 默认取自渲染时的 broker 进程，复制到其它机器时须改成该机实际路径。";
   const httpBaseNotes = [
-    `HTTP 变体直接访问 ${httpUrl}（Streamable HTTP，broker 根路径 /mcp），凭据通过 Authorization: Bearer 传递；远程客户端无需安装 cli_server 或 Node。`,
+    `HTTP 变体直接访问 ${httpUrl}（Streamable HTTP，broker 根路径 /mcp），凭据通过 Authorization: Bearer 传递；远程客户端无需安装 CLI Server 或 Node。`,
     "HTTP 为明文且无 OAuth，仅适合本机或可信局域网。",
   ];
   const notes: string[] = [];
@@ -202,7 +202,7 @@ function renderOne(
     content = `${lines.join("\n")}\n`;
     notes.push(
       "追加/合并到 ~/.dsh/profiles/<profile>/cordis.patch.yml（Windows：C:\\Users\\<user>\\.dsh\\profiles\\<profile>\\cordis.patch.yml）的 insert 列表。",
-      "DSH 仅确认 stdio 配置，不提供 HTTP 变体；远程 DSH 若不在 broker 机器运行，stdio 桥仍需本机有 Node 与 cli_server 源码/发布包，或改用已支持 HTTP 的客户端。",
+      "DSH 仅确认 stdio 配置，不提供 HTTP 变体；远程 DSH 若不在 broker 机器运行，stdio 桥仍需本机有 Node 与 CLI Server 源码/发布包，或改用已支持 HTTP 的客户端。",
       stdioPathNote,
     );
     if (sessionNote) notes.push(sessionNote);

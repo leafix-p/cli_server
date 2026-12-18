@@ -1,5 +1,5 @@
 /* =========================================================================
-   cli server — 界面样式
+   CLI Server — 界面样式
    设计取向：开发者平台风格 —— 中性黑白灰、平面实色、1px 细线框、
    单色墨色反相主操作、统一的圆角矩形控件与浮层阶梯，不使用胶囊。
    颜色全部走令牌，跟随系统浅色/深色；并为降低动效/透明度/对比度降级。
@@ -1060,6 +1060,21 @@ aside li[data-state="failed"]::before {
   box-shadow: none;
 }
 
+/* 会话有内容输出时状态点闪烁；输出静默后由脚本移除 data-output 恢复常亮 */
+aside li[data-output="1"]::before {
+  animation: session-output-blink 800ms ease-in-out infinite;
+}
+
+@keyframes session-output-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
 aside li .session-label {
   flex: 1;
   min-width: 0;
@@ -1293,7 +1308,7 @@ button.term-btn[aria-pressed="true"]:active {
   cursor: not-allowed;
 }
 
-#tabs:empty::after {
+#tabs.is-empty::after {
   content: "从左侧选择会话，或打开一个端口";
   position: absolute;
   inset: 0;
@@ -1302,11 +1317,6 @@ button.term-btn[aria-pressed="true"]:active {
   color: var(--color-text-tertiary);
   font: 400 14px/20px var(--font-ui);
   pointer-events: none;
-}
-
-/* 模态弹窗打开时，被遮罩的底层空态提示不露出弹窗边缘 */
-body:has(dialog[open]) #tabs:empty::after {
-  display: none;
 }
 
 /* ---------------------------------------------------------------- 弹窗家族 */
@@ -3223,7 +3233,7 @@ body.authed .xterm {
   padding: 16px 20px 14px;
 }
 
-body.authed #tabs:empty::after {
+body.authed #tabs.is-empty::after {
   color: var(--auth-empty-fg);
   font: 500 14px/20px var(--font-ui);
 }
@@ -5484,4 +5494,867 @@ html.desktop-shell #loginBox,
 html.desktop-shell #logout,
 html.desktop-shell #status {
   display: none !important;
+}
+
+/* =========================================================================
+   会话式窗口：原先的模态弹窗（会话设置 / 目录选择 / MCP / 系统设置 /
+   智能体接入 / 确认 / 实时保存提示 / 关于）统一为工作区内的标签窗口，
+   外观复用会话标签外框，与终端会话可在左侧列表与「窗口」列表之间切换。
+   ========================================================================= */
+
+#tabs > dialog.window-tab {
+  position: absolute;
+  inset: 16px;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-term-bg);
+  background-image: none;
+  color: var(--color-text);
+  box-shadow: none;
+}
+
+/* 关闭后立即隐藏，不等待异步 close 事件移除 .active；避免关闭瞬间露出旧窗口 */
+#tabs > dialog.window-tab:not([open]) {
+  display: none;
+}
+
+body.authed #tabs > dialog.window-tab {
+  inset: 20px;
+  border: 1px solid var(--auth-panel-border);
+  border-radius: var(--radius-xl);
+  background-color: var(--auth-panel-bg);
+}
+
+/* 统一窗口顶栏：标题 + 关闭按钮；样式沿用会话工具栏 */
+#tabs > dialog.window-tab > .window-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 8px 0 16px;
+  background-color: var(--color-term-bar-bg);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+body.authed #tabs > dialog.window-tab > .window-bar {
+  height: 52px;
+  padding: 0 14px 0 22px;
+  gap: 12px;
+  background-color: var(--auth-panel-bg);
+  border-bottom-color: var(--auth-panel-divider);
+}
+
+.window-bar .window-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+  font: 500 13px/20px var(--font-ui);
+  letter-spacing: 0;
+}
+
+body.authed .window-bar .window-title {
+  color: var(--auth-panel-title);
+}
+
+.window-bar .window-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 正文区域撑满窗口并独立滚动；标题已在顶栏，正文内重复的 h2 与旧关闭图标隐藏 */
+#tabs > dialog.window-tab > .sheet-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  padding: 20px 24px 18px;
+}
+
+#tabs > dialog.window-tab .sheet-head h2,
+#tabs > dialog.window-tab .agents-head h2,
+#tabs > dialog.window-tab .about-heading h2 {
+  display: none;
+}
+
+#tabs > dialog.window-tab .agents-close-x {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  #tabs > dialog.window-tab {
+    inset: 12px;
+  }
+
+  body.authed #tabs > dialog.window-tab {
+    inset: 12px;
+  }
+
+  #tabs > dialog.window-tab > .window-bar,
+  body.authed #tabs > dialog.window-tab > .window-bar {
+    height: 44px;
+    padding: 0 10px 0 14px;
+  }
+
+  #tabs > dialog.window-tab > .sheet-form {
+    padding: 16px 16px 14px;
+  }
+}
+
+/* 侧栏入口菜单：强制固定的「添加会话」「智能体接入」下方挂可折叠 / 可固定的工具入口 */
+body.authed .tool-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+body.authed .tool-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 36px;
+  border-radius: var(--radius-md);
+  color: var(--auth-nav-fg);
+}
+
+body.authed .tool-row:hover {
+  background-color: var(--auth-nav-hover);
+}
+
+body.authed .tool-row:hover .tool-entry,
+body.authed .tool-row:hover .tool-icon {
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-row.active,
+body.authed .tool-row.active:hover {
+  background-color: var(--auth-nav-active);
+}
+
+body.authed .tool-row.active .tool-entry,
+body.authed .tool-row.active .tool-icon {
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-entry {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 100%;
+  padding: 0 4px 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  color: inherit;
+  font: 500 14px/20px var(--font-ui);
+  letter-spacing: 0;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+body.authed .tool-entry:hover {
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-entry:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+body.authed .tool-entry:disabled {
+  color: var(--auth-button-disabled-fg);
+  cursor: not-allowed;
+}
+
+body.authed .tool-entry:disabled .tool-icon,
+body.authed .tool-row:hover .tool-entry:disabled,
+body.authed .tool-row:hover .tool-entry:disabled .tool-icon {
+  color: var(--auth-button-disabled-fg);
+}
+
+body.authed .tool-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--auth-nav-icon);
+}
+
+body.authed .tool-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+body.authed .tool-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 行尾操作（图钉 / 关闭）：默认隐藏，悬停或键盘聚焦时出现；已固定项的图钉常显 */
+body.authed .tool-action {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  color: var(--auth-nav-muted);
+  box-shadow: none;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.authed .tool-row:hover .tool-action,
+body.authed .tool-row:focus-within .tool-action,
+body.authed .tool-row.more-item .tool-action,
+body.authed .tool-pin[aria-pressed="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+body.authed .tool-action:hover {
+  background-color: var(--auth-nav-hover);
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-action:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+body.authed .tool-action svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+body.authed .tool-pin[aria-pressed="true"] {
+  color: var(--auth-nav-icon);
+}
+
+body.authed .tool-pin[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+/* 「更多」折叠行与其展开的可固定入口列表 */
+body.authed .tool-more {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  color: var(--auth-nav-fg);
+  font: 500 14px/20px var(--font-ui);
+  letter-spacing: 0;
+  text-align: left;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+body.authed .tool-more:hover {
+  background-color: var(--auth-nav-hover);
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-more:hover .tool-icon {
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed .tool-more:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+
+body.authed .tool-more .tool-caret {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--auth-nav-muted);
+  transition: transform var(--duration-fast) var(--ease);
+}
+
+body.authed .tool-more[aria-expanded="true"] .tool-caret {
+  transform: rotate(180deg);
+}
+
+body.authed .tool-caret svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+body.authed .tool-more-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 强制固定的两个入口打开对应窗口时同样显示选中态 */
+body.authed #addSession.add-session.active,
+body.authed #addSession.add-session.active:hover,
+body.authed #openAgents.agents-entry.active,
+body.authed #openAgents.agents-entry.active:hover {
+  background-color: var(--auth-nav-active);
+  color: var(--auth-nav-active-fg);
+}
+
+body.authed #addSession.add-session.active > span,
+body.authed #openAgents.agents-entry.active .agents-entry-icon {
+  color: var(--auth-nav-icon-active);
+}
+
+/* 未登录（登录页）打开关于等窗口：临时隐藏登录区，用主区域承载窗口 */
+body.window-only:not(.authed) > #loginBox,
+body.window-only:not(.authed) > #desktopAuthError,
+body.window-only:not(.authed) aside {
+  display: none !important;
+}
+
+/* =========================================================================
+   桌面端「连接管理」会话式窗口（#connectionsDialog）
+   由原独立连接窗口迁移而来，全部使用 Web 控制台令牌，随深浅主题切换。
+   ========================================================================= */
+
+#connectionsDialog.connections-sheet {
+  width: min(720px, calc(100vw - 32px));
+}
+
+.connections-shell {
+  gap: 18px;
+}
+
+.conn-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text);
+  font: 400 13px/20px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.conn-notice[hidden] {
+  display: none;
+}
+
+.conn-notice::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background-color: var(--color-success);
+}
+
+.conn-notice.error {
+  border-color: var(--color-danger-border);
+  background-color: var(--color-danger-soft);
+}
+
+.conn-notice.error::before {
+  background-color: var(--color-danger);
+}
+
+.conn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.conn-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+}
+
+.conn-section-label {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font: 600 11.5px/18px var(--font-ui);
+  letter-spacing: 0.1em;
+}
+
+.conn-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface-muted);
+}
+
+.conn-card.active {
+  border-color: var(--color-border-focus);
+  background-color: var(--color-surface-hover);
+}
+
+.conn-card-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.conn-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.conn-icon svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+
+.conn-local-mark {
+  border-color: transparent;
+  background-color: var(--color-primary-bg);
+  color: var(--color-primary-text);
+  font: 600 12px/1 var(--font-mono);
+}
+
+.conn-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.conn-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-height: 24px;
+}
+
+.conn-title-row h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 15px/24px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  font: 600 11px/1 var(--font-ui);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.conn-pill.accent {
+  border-color: var(--color-primary-border);
+  background-color: var(--color-primary-bg);
+  color: var(--color-primary-text);
+}
+
+.conn-pill.neutral {
+  border-color: var(--color-border-subtle);
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.conn-pill.muted {
+  border-color: var(--color-border-subtle);
+  background-color: transparent;
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+}
+
+.conn-pill.ok {
+  border-color: var(--color-success-border);
+  background-color: var(--color-success-soft);
+  color: var(--color-success);
+  font-weight: 500;
+}
+
+.conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--color-success);
+}
+
+.conn-desc {
+  margin: 5px 0 0;
+  color: var(--color-text-secondary);
+  font: 400 13px/21px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.conn-desc code {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background-color: var(--color-surface-hover);
+  color: var(--color-text);
+  font: 500 12px/20px var(--font-mono);
+  user-select: text;
+}
+
+.conn-url {
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+  font: 400 12px/19px var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.conn-local-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.conn-lan-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.conn-lan-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.conn-lan-title {
+  display: block;
+  color: var(--color-text);
+  font: 500 13px/20px var(--font-ui);
+  cursor: pointer;
+}
+
+.conn-lan-desc {
+  margin: 3px 0 0;
+  color: var(--color-text-tertiary);
+  font: 400 12px/19px var(--font-ui);
+}
+
+.conn-lan-desc strong {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+/* 开关：保留原生 checkbox 的可访问性，自绘为圆角拨动开关 */
+.conn-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: var(--color-border-strong);
+  cursor: pointer;
+  transition: background-color var(--duration) var(--ease);
+}
+
+.conn-switch::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--color-text-strong);
+  transform: translateY(-50%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: left var(--duration) var(--ease);
+}
+
+.conn-switch:checked {
+  background-color: var(--color-text-strong);
+}
+
+.conn-switch:checked::after {
+  left: 17px;
+  background-color: var(--color-bg);
+}
+
+.conn-switch:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 3px;
+}
+
+.conn-switch:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.conn-profiles {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.conn-profile-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.conn-confirm-text {
+  margin-right: 4px;
+  color: var(--color-danger);
+  font: 500 12.5px/20px var(--font-ui);
+}
+
+#connectionsDialog .conn-compact {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font: 500 13px/1 var(--font-ui);
+}
+
+#connectionsDialog .conn-compact.primary {
+  border-color: var(--color-primary-border);
+  background-color: var(--color-primary-bg);
+  color: var(--color-primary-text);
+}
+
+#connectionsDialog .conn-compact.primary:hover:not(:disabled) {
+  background-color: var(--color-primary-bg-hover);
+}
+
+#connectionsDialog .conn-compact.primary:disabled {
+  border-color: var(--color-border-subtle);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-disabled);
+}
+
+#connectionsDialog .conn-danger {
+  color: var(--color-danger);
+}
+
+#connectionsDialog .conn-danger:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+#connectionsDialog .conn-danger-fill {
+  border-color: var(--color-danger);
+  background-color: var(--color-danger);
+  color: #ffffff;
+}
+
+#connectionsDialog .conn-danger-fill:hover:not(:disabled) {
+  background-color: var(--color-danger);
+  filter: brightness(1.05);
+}
+
+.conn-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 24px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.conn-empty-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-tertiary);
+}
+
+.conn-empty-icon svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+
+.conn-empty strong {
+  color: var(--color-text-strong);
+  font: 600 13.5px/22px var(--font-ui);
+}
+
+.conn-empty p {
+  margin: 0;
+  max-width: 390px;
+  color: var(--color-text-tertiary);
+  font: 400 12.5px/20px var(--font-ui);
+}
+
+.conn-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface-muted);
+}
+
+.conn-form-card[hidden] {
+  display: none;
+}
+
+.conn-form-head h4 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 14.5px/22px var(--font-ui);
+}
+
+.conn-form-head p {
+  margin: 2px 0 0;
+}
+
+.conn-form-card .field {
+  margin-bottom: 0;
+  gap: 6px;
+}
+
+.conn-form-card .field-label {
+  font-size: 13px;
+}
+
+.conn-form-card input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.conn-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conn-token-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.conn-token-row button {
+  flex: none;
+}
+
+.conn-form-msg {
+  margin: 0;
+  font: 500 12.5px/20px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.conn-form-msg[hidden] {
+  display: none;
+}
+
+.conn-form-msg.ok {
+  color: var(--color-success);
+}
+
+.conn-form-msg.err {
+  color: var(--color-danger);
+}
+
+.conn-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.conn-form-actions .conn-cancel {
+  margin-left: auto;
+}
+
+#connectionsDialog .connections-shell > .sheet-foot {
+  padding-top: 2px;
+}
+
+@media (max-width: 720px) {
+  .conn-form-actions .conn-cancel {
+    margin-left: 0;
+  }
+
+  .conn-card-main {
+    flex-wrap: wrap;
+  }
+
+  .conn-local-action {
+    width: 100%;
+    padding-left: 52px;
+  }
 }

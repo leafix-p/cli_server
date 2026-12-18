@@ -3,7 +3,16 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { mountSettingsDialog, type SettingValue, type SettingsView } from "./settings";
 import { mountAgentsPanel } from "./agents";
+import { mountConnectionsDialog } from "./connections";
 import { isSessionNotFoundError } from "./session-errors";
+import {
+  forgetTerminal,
+  hasActiveWindow,
+  initWindowTabs,
+  noteTerminalActivated,
+  openWindowTab,
+  refreshWindowSidebar,
+} from "./window-tabs";
 
 interface PortInfo {
   path: string;
@@ -58,8 +67,11 @@ const STORAGE_KIND = "ttyhub.lastKind";
 const STORAGE_THEME = "ttyhub.theme";
 /** 「记住 token」存在这里；只有用户主动勾选并登录成功才写入 */
 const STORAGE_TOKEN = "ttyhub.token";
+/** 上次打开的终端标签与活动标签：桌面端退出/页面刷新后恢复现场 */
+const STORAGE_OPEN_TABS = "ttyhub.openTabs";
+const STORAGE_ACTIVE_TAB = "ttyhub.activeTab";
 
-/** 仅在 cli server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
+/** 仅在 CLI Server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
 const desktopBridge = window.cliServerDesktop;
 /** 桌面端主进程 bootstrap 返回的应用版本；浏览器访问时为空，关于界面回退为构建注入的版本。 */
 let desktopAppVersion = "";
@@ -246,6 +258,7 @@ async function login(token: string, remember: boolean): Promise<void> {
   applyRole();
   await refreshSessions();
   updateAsideFades();
+  restoreOpenTabs();
 }
 
 function rememberToken(token: string, remember: boolean): void {
@@ -272,6 +285,7 @@ function applyRole(): void {
   for (const button of document.querySelectorAll<HTMLButtonElement>(".term-btn[data-act='reconnect'], aside li .gear")) {
     button.disabled = readOnly;
   }
+  refreshWindowSidebar();
 }
 
 /** 串口设备：自动枚举当前连接着的设备；弹窗开着时每 2 秒再刷一次 */
@@ -533,9 +547,77 @@ const SESSION_ICON_TERMINAL =
 const SESSION_ICON_SERIAL =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3.5v4M16 3.5v4M6.5 7.5h11v3.5a5.5 5.5 0 0 1-11 0V7.5ZM12 16.5v4"/></svg>';
 
+/** 终端程序通过 OSC 0/2 设置的实时窗口标题（按会话 id 保存）。 */
+const terminalTitles = new Map<string, string>();
+
 /** 导航行以图标区分串口/终端类型，有自定义名称时只展示名称，完整标识保留在 title 与无障碍名称中。 */
 function sessionRowLabel(s: SessionInfo): string {
   return s.name ? s.name : sessionLabel(s);
+}
+
+/** 清理终端程序通过 OSC 0/2 设置的窗口标题：去掉控制字符、压缩空白并限制长度。 */
+function cleanTerminalTitle(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
+
+/** 终端卡片标题：会话标签后追加终端实时窗口标题。 */
+function tabTitleFor(s: SessionInfo): string {
+  const winTitle = terminalTitles.get(s.id);
+  const base = sessionLabel(s);
+  return winTitle ? `${base} · ${winTitle}` : base;
+}
+
+/** 侧栏会话行标题：会话名称后追加终端实时窗口标题。 */
+function sessionRowTitleFor(s: SessionInfo): string {
+  const winTitle = terminalTitles.get(s.id);
+  const base = sessionRowLabel(s);
+  return winTitle ? `${base} · ${winTitle}` : base;
+}
+
+/** 当前活动会话的名称 + 实时窗口标题，用于浏览器标签与桌面原生窗口标题。 */
+function activeWindowTitleSuffix(): string {
+  if (!activeId) return "";
+  const session = lastSessions.find((item) => item.id === activeId);
+  if (session) return sessionRowTitleFor(session);
+  return terminalTitles.get(activeId) ?? "";
+}
+
+function syncWindowTitle(): void {
+  const suffix = activeWindowTitleSuffix();
+  if (desktopBridge?.setWindowTitle) {
+    desktopBridge.setWindowTitle(suffix);
+    return;
+  }
+  document.title = suffix ? `CLI Server · ${suffix}` : "CLI Server";
+}
+
+/** 更新一个会话的实时窗口标题，并同步终端卡片标题、侧栏行标题与窗口标题。 */
+function applyTerminalTitle(rec: TabRecord, rawTitle: string): void {
+  const title = cleanTerminalTitle(rawTitle);
+  const previous = terminalTitles.get(rec.id) ?? "";
+  if (title === previous) return;
+  if (title) terminalTitles.set(rec.id, title);
+  else terminalTitles.delete(rec.id);
+  const session =
+    lastSessions.find((item) => item.id === rec.id) ??
+    ({ id: rec.id, kind: rec.kind, name: null, state: "running", head: 0, next: 0 } as SessionInfo);
+  const titleEl = rec.tab.querySelector<HTMLElement>(".term-title");
+  if (titleEl) {
+    const text = tabTitleFor(session);
+    titleEl.textContent = text;
+    titleEl.title = text;
+  }
+  const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === rec.id);
+  if (row) {
+    const label = row.querySelector<HTMLElement>(".session-label");
+    if (label) label.textContent = sessionRowTitleFor(session);
+    row.title = `${tabTitleFor(session)} · ${session.state}`;
+  }
+  if (activeId === rec.id) syncWindowTitle();
 }
 
 async function refreshSessions(): Promise<void> {
@@ -546,9 +628,10 @@ async function refreshSessions(): Promise<void> {
   for (const s of sessions) {
     const li = document.createElement("li");
     li.dataset.id = s.id;
-    // 行内会被拉长省略，悬停给完整信息
-    li.title = `${sessionLabel(s)} · ${s.state}`;
-    if (s.id === activeId) li.classList.add("active");
+    if (outputBlinkTimers.has(s.id)) li.dataset.output = "1";
+    // 行内会被拉长省略，悬停给完整信息（含终端实时窗口标题）
+    li.title = `${tabTitleFor(s)} · ${s.state}`;
+    if (s.id === activeId && !hasActiveWindow()) li.classList.add("active");
 
     const icon = document.createElement("span");
     icon.className = "session-icon";
@@ -557,7 +640,7 @@ async function refreshSessions(): Promise<void> {
 
     const label = document.createElement("span");
     label.className = "session-label";
-    label.textContent = sessionRowLabel(s);
+    label.textContent = sessionRowTitleFor(s);
 
     const state = document.createElement("span");
     state.className = "state";
@@ -606,7 +689,10 @@ async function refreshSessions(): Promise<void> {
     };
     ul.appendChild(li);
   }
+  if (mcpSessionId) setMcpDialogTitle(mcpSessionId);
+  refreshWindowSidebar();
   updateAsideFades();
+  syncWindowTitle();
 }
 
 /**
@@ -654,6 +740,8 @@ interface TabRecord {
   statusTimer: number | null;
   /** 释放这个终端选区菜单的 DOM/xterm 监听；销毁标签时必须调用 */
   disposeSelectionUi: () => void;
+  /** 释放终端窗口标题（OSC 0/2）监听；销毁标签时必须调用 */
+  disposeTitleUi: () => void;
   /** 剪贴板兜底临时移走焦点时，屏蔽 xterm 的焦点上报（ESC[O / ESC[I），复制不向 PTY 发数据 */
   suppressFocusReports: boolean;
   /** 不可见时先把输出攒在这里，切回来再一次性写进终端（按需渲染） */
@@ -665,6 +753,58 @@ const terminals = new Map<string, TabRecord>();
 const utf8 = new TextEncoder();
 /** 单标签缓冲上限：攒满先刷给终端（终端自己按 5000 行滚动窗口裁剪），内存有界 */
 const PENDING_FLUSH_BYTES = 512 * 1024;
+
+/** 记住当前打开的终端标签与活动标签，桌面端/浏览器刷新或重启后自动恢复。 */
+function saveOpenTabs(): void {
+  try {
+    const ids = Array.from(terminals.keys());
+    if (ids.length === 0) {
+      localStorage.removeItem(STORAGE_OPEN_TABS);
+      localStorage.removeItem(STORAGE_ACTIVE_TAB);
+      return;
+    }
+    localStorage.setItem(STORAGE_OPEN_TABS, JSON.stringify(ids));
+    if (activeId && terminals.has(activeId)) localStorage.setItem(STORAGE_ACTIVE_TAB, activeId);
+    else localStorage.removeItem(STORAGE_ACTIVE_TAB);
+  } catch {
+    /* 存不住时仅在本次页面会话内生效 */
+  }
+}
+
+let openTabsRestored = false;
+
+/** 登录并拿到会话列表后恢复上次打开的终端标签；已不存在/已关闭的会话自动忽略。 */
+function restoreOpenTabs(): void {
+  if (openTabsRestored) return;
+  openTabsRestored = true;
+  let ids: string[] = [];
+  let active: string | null = null;
+  try {
+    const raw = localStorage.getItem(STORAGE_OPEN_TABS);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) ids = parsed.filter((value): value is string => typeof value === "string");
+    }
+    active = localStorage.getItem(STORAGE_ACTIVE_TAB);
+  } catch {
+    ids = [];
+    active = null;
+  }
+  if (ids.length === 0) return;
+  const existing = ids.filter((id) => lastSessions.some((session) => session.id === id));
+  if (existing.length === 0) {
+    saveOpenTabs();
+    return;
+  }
+  const wanted = active && existing.includes(active) ? active : existing[0];
+  for (const id of existing) {
+    const session = lastSessions.find((item) => item.id === id);
+    if (session) openTab(session);
+  }
+  const focusSession = lastSessions.find((item) => item.id === wanted);
+  if (focusSession) openTab(focusSession);
+  saveOpenTabs();
+}
 
 // 没手动选过外观时继续跟随系统；选过就以用户为准
 lightScheme.addEventListener("change", () => {
@@ -904,7 +1044,6 @@ async function pasteClipboardInto(rec: TabRecord): Promise<void> {
   feedback("已粘贴剪贴板内容", "ok", 2200);
   refocusTerminal(rec);
 }
-
 async function runSelectionMenuAction(action: TerminalMenuAction, owner: TabRecord): Promise<void> {
   if (!terminalAlive(owner)) return;
   if (action === "copy") return copySelectionFor(owner, false);
@@ -1101,6 +1240,37 @@ function flushPending(rec: TabRecord): void {
   rec.term.write(merged);
 }
 
+/** 会话输出时状态点闪烁：每会话独立计时，静默后移除标记恢复常亮 */
+const OUTPUT_BLINK_MS = 600;
+const outputBlinkTimers = new Map<string, number>();
+
+function setRowOutputBlink(id: string, active: boolean): void {
+  const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === id);
+  if (!row) return;
+  if (active) row.dataset.output = "1";
+  else delete row.dataset.output;
+}
+
+function pulseSessionOutput(id: string): void {
+  const existing = outputBlinkTimers.get(id);
+  if (existing !== undefined) window.clearTimeout(existing);
+  setRowOutputBlink(id, true);
+  const timer = window.setTimeout(() => {
+    outputBlinkTimers.delete(id);
+    setRowOutputBlink(id, false);
+  }, OUTPUT_BLINK_MS);
+  outputBlinkTimers.set(id, timer);
+}
+
+function stopSessionOutputBlink(id: string): void {
+  const existing = outputBlinkTimers.get(id);
+  if (existing !== undefined) {
+    window.clearTimeout(existing);
+    outputBlinkTimers.delete(id);
+  }
+  setRowOutputBlink(id, false);
+}
+
 /** 建立（或重建）数据订阅；重建时服务端会回放一段快照 */
 function attachSocket(rec: TabRecord): void {
   try {
@@ -1123,6 +1293,7 @@ function attachSocket(rec: TabRecord): void {
     } else if (msg.type === "chunk" && msg.dir === "out" && msg.data) {
       const bytes = b64ToBytes(msg.data);
       writeOutput(rec, bytes);
+      pulseSessionOutput(rec.id);
       if (rec.saving) queueLiveSave(rec, msg.seq ?? 0, rec.saving.decoder.decode(bytes, { stream: true }));
     } else if (msg.type === "error" && msg.message) {
       rec.term.write(`\r\n[warn] ${msg.message}\r\n`);
@@ -1258,7 +1429,7 @@ function showSaveUnsupported(rec: TabRecord): void {
     dialog.close();
     exportLog(rec);
   };
-  if (!dialog.open) dialog.showModal();
+  openWindowTab(dialog);
 }
 
 /** 实时保存：先补齐历史，再把新输出按 250ms 一批追加到同一个文件 */
@@ -1340,7 +1511,8 @@ function createTab(s: SessionInfo): TabRecord {
 
   const title = document.createElement("span");
   title.className = "term-title";
-  title.textContent = sessionLabel(s);
+  title.textContent = tabTitleFor(s);
+  title.title = title.textContent;
 
   const status = document.createElement("span");
   status.className = "term-status";
@@ -1388,7 +1560,9 @@ function createTab(s: SessionInfo): TabRecord {
     fontSize: 13,
     fontFamily:
       '"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace',
-    lineHeight: 1.35,
+    // 必须保持 1：行高大于 1 时每个字符单元格底部会留出背景缝隙，
+    // TUI 用 ▀▄█ 等块字符跨行拼出的图形中间会出现一条“黑线”。
+    lineHeight: 1,
     theme: termTheme(),
     scrollback: 5000,
   });
@@ -1410,6 +1584,7 @@ function createTab(s: SessionInfo): TabRecord {
     saving: null,
     statusTimer: null,
     disposeSelectionUi: () => {},
+    disposeTitleUi: () => {},
     suppressFocusReports: false,
     pending: [],
     pendingBytes: 0,
@@ -1419,6 +1594,8 @@ function createTab(s: SessionInfo): TabRecord {
     sendWs(rec, { type: "input", data: bytesToB64(utf8.encode(data)) });
   });
   term.onResize(({ cols, rows }) => sendWs(rec, { type: "resize", cols, rows }));
+  const titleSub = term.onTitleChange((value) => applyTerminalTitle(rec, value));
+  rec.disposeTitleUi = () => titleSub.dispose();
   rec.disposeSelectionUi = bindTerminalSelectionUi(rec);
   reconnect.onclick = () => void reconnectSession(rec);
   exportButton.onclick = () => void exportLog(rec);
@@ -1451,10 +1628,13 @@ function openTab(s: SessionInfo): void {
   const rec = terminals.get(s.id) ?? createTab(s);
   for (const el of document.querySelectorAll(".tab")) el.classList.remove("active");
   rec.tab.classList.add("active");
+  noteTerminalActivated(s.id);
   // 不可见期间攒下的输出在这里一次性补渲染，内容不丢
   flushPending(rec);
   rec.fit.fit();
   rec.term.focus();
+  syncWindowTitle();
+  saveOpenTabs();
 }
 
 function disposeTab(id: string): void {
@@ -1466,6 +1646,10 @@ function disposeTab(id: string): void {
   if (selectionMenuOwner === rec) hideSelectionMenu();
   rec.disposeSelectionUi();
   rec.disposeSelectionUi = () => {};
+  rec.disposeTitleUi();
+  rec.disposeTitleUi = () => {};
+  terminalTitles.delete(id);
+  stopSessionOutputBlink(id);
   if (rec.statusTimer !== null) {
     clearTimeout(rec.statusTimer);
     rec.statusTimer = null;
@@ -1480,7 +1664,11 @@ function disposeTab(id: string): void {
   }
   rec.term.dispose();
   rec.tab.remove();
+  forgetTerminal(id);
   if (activeId === id) activeId = null;
+  refreshWindowSidebar();
+  syncWindowTitle();
+  saveOpenTabs();
 }
 
 const closingSessions = new Set<string>();
@@ -1584,6 +1772,7 @@ function syncBaudPreset(): void {
 /** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填 */
 async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise<void> {
   sheet = { mode, session: target ?? null };
+  dialogEl().dataset.windowMode = mode;
   const editing = mode === "edit" && target ? target : null;
 
   $("sheetTitle").textContent = editing ? "会话设置" : "添加会话";
@@ -1632,7 +1821,7 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   if (wanted) shellSelect.value = wanted;
   syncEnhancedSelect(shellSelect);
 
-  if (!dialogEl().open) dialogEl().showModal();
+  openWindowTab(dialogEl());
   startPortPolling();
   const portSelect = $("sheetPortSelect") as HTMLSelectElement;
   const focusTarget =
@@ -1736,7 +1925,14 @@ function afterReconfigure(id: string, note: string): void {
   if (updated) {
     rec.kind = updated.kind;
     const title = rec.tab.querySelector(".term-title");
-    if (title) title.textContent = sessionLabel(updated);
+    if (title) title.textContent = tabTitleFor(updated);
+    const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === id);
+    if (row) {
+      const label = row.querySelector<HTMLElement>(".session-label");
+      if (label) label.textContent = sessionRowTitleFor(updated);
+      row.title = `${tabTitleFor(updated)} · ${updated.state}`;
+    }
+    syncWindowTitle();
   }
   setBarStatus(rec, note, "ok", 5000);
 }
@@ -1939,14 +2135,17 @@ function openCwdPicker(): void {
   // viewer 不会进入可编辑弹窗；这里再守一道，避免任何程序化调用绕过只读限制
   if (role !== "operator" && role !== "agent") return;
   const dialog = $("cwdPickerDialog") as HTMLDialogElement;
-  if (dialog.open) return;
+  if (dialog.open) {
+    openWindowTab(dialog);
+    return;
+  }
   cwdPickerFocusOnClose = "trigger";
   cwdPickerView = null;
   cwdPickerError = "";
   cwdPickerLastRequested = undefined;
   cwdPickerLoading = true;
   renderCwdPicker();
-  dialog.showModal();
+  openWindowTab(dialog);
   const initial = ($("sheetCwd") as HTMLInputElement).value;
   void loadCwdDir(initial === "" ? undefined : initial);
 }
@@ -1960,8 +2159,9 @@ function finishCwdPickerClose(): void {
   renderCwdPicker();
   const wantInput = cwdPickerFocusOnClose === "input";
   cwdPickerFocusOnClose = "trigger";
-  // 外层会话弹窗仍开着才恢复焦点；确认后落在工作目录输入框，其余情况回到文件夹按钮
+  // 外层会话窗口仍开着才恢复焦点；确认后落在工作目录输入框，其余情况回到文件夹按钮
   if (!dialogEl().open) return;
+  if (!dialogEl().classList.contains("active")) openWindowTab(dialogEl());
   if (wantInput) {
     const input = $("sheetCwd") as HTMLInputElement;
     if (!input.isConnected) return;
@@ -2582,9 +2782,21 @@ const MCP_ROLE_TEXT: Record<McpRole, string> = {
   operator: "完全控制 · operator",
 };
 let lastMcp: McpInfo | null = null;
+/** 当前 MCP 窗口对应的会话 id；标题后缀跟随该会话名，会话改名后同步刷新 */
+let mcpSessionId: string | null = null;
 let mcpShowToken = false;
 let mcpScope: McpScope = "local";
 let mcpOpenSeq = 0;
+
+/** MCP 窗口标题：`MCP 连接 · <会话名>`；每个会话的 MCP 连接各不相同，不常驻侧栏入口。 */
+function setMcpDialogTitle(sessionId: string | null): void {
+  const dialog = $("mcpDialog") as HTMLDialogElement;
+  const session = sessionId ? lastSessions.find((item) => item.id === sessionId) : undefined;
+  const title = session ? `MCP 连接 · ${sessionRowLabel(session)}` : "MCP 连接";
+  dialog.dataset.windowTitle = title;
+  const heading = document.getElementById("mcpTitle");
+  if (heading) heading.textContent = title;
+}
 
 function mcpVariantFor(info: McpInfo, scope: McpScope): McpVariant {
   return scope === "lan" ? info.lan : info.local;
@@ -2689,6 +2901,8 @@ async function openMcp(rec: TabRecord): Promise<void> {
   const dialog = $("mcpDialog") as HTMLDialogElement;
   const err = $("mcpErr");
   const seq = ++mcpOpenSeq;
+  mcpSessionId = rec.id;
+  setMcpDialogTitle(rec.id);
   lastMcp = null;
   mcpShowToken = false;
   mcpScope = "local";
@@ -2703,7 +2917,7 @@ async function openMcp(rec: TabRecord): Promise<void> {
   ($("mcpCopyLocal") as HTMLButtonElement).disabled = true;
   ($("mcpCopyLan") as HTMLButtonElement).disabled = true;
   syncMcpPermissionControl();
-  if (!dialog.open) dialog.showModal();
+  openWindowTab(dialog);
   try {
     const info = normalizeMcpInfo(await api(`/api/v1/sessions/${rec.id}/mcp`), rec.id);
     if (seq !== mcpOpenSeq) return;
@@ -2796,12 +3010,11 @@ async function copyText(text: string, hooks?: CopyFallbackHooks): Promise<boolea
     area.style.position = "fixed";
     area.style.left = "-9999px";
     area.style.top = "-1000px";
-    // 模态 <dialog> 打开时，弹窗外的节点是 inert 的：挂到 body 的 textarea 无法获得选区，
-    // execCommand("copy") 会失败或保留旧剪贴板（局域网 HTTP 没有 Clipboard API 时必走这里）。
-    // 因此把临时 textarea 放进当前模态弹窗（优先包含原焦点的那个），保证能聚焦、全选、复制。
-    const openDialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
-    const modal = previous?.closest("dialog[open]") ?? (openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null);
-    (modal ?? document.body).appendChild(area);
+    // 窗口改为非模态后不再有 inert 遮罩；仍优先把临时 textarea 放进当前窗口（优先包含原焦点的那个），
+    // 避免挂在窗口外触发滚动或焦点被顶栏/其他已打开但隐藏的窗口干扰。
+    const activeWindow = document.querySelector<HTMLDialogElement>("#tabs > dialog.window-tab.active[open]");
+    const owner = previous?.closest("dialog[open]") ?? activeWindow ?? document.body;
+    owner.appendChild(area);
     area.tabIndex = -1;
     area.setAttribute("aria-hidden", "true");
     area.focus({ preventScroll: true });
@@ -2838,6 +3051,12 @@ $("addSession").onclick = () => void openSheet("create");
 $("logout").onclick = () => {
   // 主动退出 = 不再记住
   rememberToken("", false);
+  try {
+    localStorage.removeItem(STORAGE_OPEN_TABS);
+    localStorage.removeItem(STORAGE_ACTIVE_TAB);
+  } catch {
+    /* 忽略存储不可用 */
+  }
   location.reload();
 };
 
@@ -2845,13 +3064,85 @@ $("tokenInput").addEventListener("keydown", (ev) => {
   if ((ev as KeyboardEvent).key === "Enter") $("loginBtn").click();
 });
 
+/* ---------------------------------------------------------------- 桌面端连接管理（应用内窗口） */
+
+let desktopProfileKind: "local" | "remote" | null = null;
+let connectionsUi: ReturnType<typeof mountConnectionsDialog> | null = null;
+let connectionsInlineReady = false;
+
+/** 仅本机引擎页面允许在应用内打开连接管理；远程服务页面回退到主进程的独立连接窗口（安全边界）。 */
+function canUseInlineConnections(): boolean {
+  return Boolean(desktopBridge?.connections) && desktopProfileKind === "local";
+}
+
+function ensureConnectionsUi(): ReturnType<typeof mountConnectionsDialog> | null {
+  if (connectionsUi) return connectionsUi;
+  const dialog = document.getElementById("connectionsDialog");
+  const api = desktopBridge?.connections;
+  if (!(dialog instanceof HTMLDialogElement) || !api) return null;
+  connectionsUi = mountConnectionsDialog({ dialog, api });
+  return connectionsUi;
+}
+
+/** 通知主进程本页面支持应用内连接管理；随后主进程菜单/快捷键可直接派发 cli-server:open-connections 事件。 */
+function enableInlineConnections(): void {
+  if (connectionsInlineReady || !canUseInlineConnections()) return;
+  connectionsInlineReady = true;
+  document.documentElement.dataset.connectionsInline = "1";
+  window.addEventListener("cli-server:open-connections", () => openConnectionsDialog());
+}
+
+function openConnectionsDialog(): void {
+  if (!desktopBridge) return;
+  if (!canUseInlineConnections()) {
+    void desktopBridge.openConnections();
+    return;
+  }
+  const ui = ensureConnectionsUi();
+  if (ui) void ui.open();
+  else void desktopBridge.openConnections();
+}
+
+/* ---------------------------------------------------------------- 资源管理器打开路径 */
+
+let openPathQueue: Promise<void> = Promise.resolve();
+
+/** 资源管理器右键“使用 CLI Server 打开”：在指定目录（文件取其所在目录）新建本地终端并打开标签。 */
+async function openPathInTerminal(target: DesktopOpenPathTarget): Promise<void> {
+  if (role !== "operator" && role !== "agent") return;
+  const cwd = typeof target.cwd === "string" ? target.cwd : "";
+  if (!cwd) return;
+  try {
+    const created = (await api("/api/v1/sessions", {
+      method: "POST",
+      body: JSON.stringify({ kind: "shell", cwd, name: (target.name || "").slice(0, 80) || undefined }),
+    })) as SessionInfo;
+    await refreshSessions();
+    const session = lastSessions.find((item) => item.id === created.id) ?? created;
+    openTab(session);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const errEl = document.getElementById("sessionErr");
+    if (errEl) errEl.textContent = `无法用 CLI Server 打开路径：${message}`;
+  }
+}
+
+function enqueueOpenPathTarget(target: DesktopOpenPathTarget): void {
+  openPathQueue = openPathQueue
+    .then(() => openPathInTerminal(target))
+    .catch(() => {
+      /* 单个路径失败不影响后续请求 */
+    });
+}
+
 if (desktopBridge) {
   // 桌面端：主进程已经托管连接与 token，这里只向它取本次会话凭据并直接登录，
   // 不把 token 写进 localStorage（桌面端连接管理窗口用系统安全存储加密保存远程凭据）。
   const profileBtn = $("desktopProfile");
   const profileLabel = $("desktopProfileLabel");
-  profileBtn.addEventListener("click", () => void desktopBridge.openConnections());
+  profileBtn.addEventListener("click", () => openConnectionsDialog());
   $("desktopMenu").addEventListener("click", () => void desktopBridge.openMenu());
+  desktopBridge.onOpenPath?.((target) => enqueueOpenPathTarget(target));
   const retryBtn = $("desktopRetryBtn") as HTMLButtonElement;
   const manageBtn = $("desktopManageBtn") as HTMLButtonElement;
   retryBtn.onclick = () => {
@@ -2866,16 +3157,20 @@ if (desktopBridge) {
       $("desktopAuthErrorText").textContent = `重新连接失败：${(err as Error).message || String(err)}`;
     });
   };
-  manageBtn.onclick = () => void desktopBridge.openConnections();
+  manageBtn.onclick = () => openConnectionsDialog();
   void (async () => {
     try {
       const boot = await desktopBridge.getBootstrap();
       desktopAppVersion = boot.version;
+      desktopProfileKind = boot.profile.kind;
       profileLabel.textContent = boot.profile.kind === "local" ? "本地引擎" : boot.profile.name;
       profileBtn.title = `当前：${boot.profile.name} · ${boot.profile.subtitle}（点击切换连接）`;
       profileBtn.setAttribute("aria-label", `切换连接，当前为${boot.profile.name}`);
+      enableInlineConnections();
       await login(boot.token, false);
       $("loginErr").textContent = "";
+      // 页面登录并初始化完成：通知主进程派发启动参数/second-instance 中排队的 --open-path 请求。
+      await desktopBridge.appReady?.();
     } catch (err) {
       // 桌面端不退回 Web 手动登录页：明确显示连接失败，并提供重新连接/连接管理（不含登录表单）。
       $("loginBox").hidden = true;
@@ -2932,7 +3227,7 @@ function openAbout(): void {
   const version = desktopBridge && desktopAppVersion ? desktopAppVersion : __APP_VERSION__;
   $("aboutVersion").textContent = `v${version}`;
   $("aboutRuntime").textContent = desktopBridge ? "桌面端" : "浏览器 Web 控制台";
-  if (!aboutDialog.open) aboutDialog.showModal();
+  openWindowTab(aboutDialog);
 }
 $("aboutBtn").addEventListener("click", openAbout);
 document.getElementById("desktopAbout")?.addEventListener("click", openAbout);
@@ -3005,6 +3300,8 @@ $("mcpToggleToken").onclick = () => {
 };
 $("mcpDialog").addEventListener("close", () => {
   mcpOpenSeq++;
+  mcpSessionId = null;
+  setMcpDialogTitle(null);
   lastMcp = null;
   mcpShowToken = false;
 });
@@ -3050,12 +3347,7 @@ statusTrigger.addEventListener("keydown", (ev) => {
   }
 });
 
-// 点遮罩关闭：只看事件目标是不是 dialog 本身（键盘触发的 click 坐标是 0,0）
-for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog.sheet"))) {
-  dialog.addEventListener("click", (ev) => {
-    if (ev.target === dialog) dialog.close();
-  });
-}
+// 点遮罩关闭已移除：应用内窗口改为工作区内的非模态会话式标签，不再有遮罩。
 
 const sheetDialog = dialogEl();
 sheetDialog.addEventListener("close", () => {
@@ -3074,6 +3366,23 @@ initBaudOptions();
 initCustomSelects();
 initTerminalSelectionMenu();
 initCwdPicker();
+initWindowTabs({
+  activateTerminal: (id) => {
+    const target =
+      (id ? lastSessions.find((s) => s.id === id) : undefined) ?? lastSessions.find((s) => terminals.has(s.id));
+    if (target) openTab(target);
+  },
+  isDesktop: () => Boolean(desktopBridge),
+  openConnections: () => openConnectionsDialog(),
+  openSettings: () => openSystemSettings(),
+  openAbout: () => openAbout(),
+  openSessionSettings: () => {
+    const target = activeId ? lastSessions.find((s) => s.id === activeId) : undefined;
+    if (target) void openSheet("edit", target);
+  },
+  canOpenSessionSettings: () =>
+    (role === "operator" || role === "agent") && Boolean(activeId && lastSessions.some((s) => s.id === activeId)),
+});
 
 // 智能体接入面板：连接 / 一次性 token / 接入模板 / 审计；所有状态在组件自己的内存里。
 const agentsUi = mountAgentsPanel({

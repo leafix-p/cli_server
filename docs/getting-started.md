@@ -50,7 +50,7 @@ npm run serve
 启动时：
 
 1. 读取并补全配置，首次启动会在 `~/.ttyhub/config.json` 生成三个随机 token。
-2. 探测 `http://127.0.0.1:<port>/api/v1/health`：如果已有 cli server 实例（返回 `app: "ttyhub"`），打印 `已有 cli server 实例监听 <port>，请先停止它或换端口` 并退出（退出码 1）。换端口用 `--port 8849`，或先停掉旧实例。
+2. 探测 `http://127.0.0.1:<port>/api/v1/health`：如果已有 CLI Server 实例（返回 `app: "ttyhub"`），打印 `已有 CLI Server 实例监听 <port>，请先停止它或换端口` 并退出（退出码 1）。换端口用 `--port 8849`，或先停掉旧实例。
 3. 启动后打印监听地址、三个静态 token 与 Web UI 地址，并等待 `Ctrl+C`（SIGINT/SIGTERM 会关闭服务后退出）。智能体连接的明文 token 不会出现在启动日志里，只在创建/轮换它的响应中显示一次。
 
 ### 访问
@@ -83,7 +83,7 @@ lsof -i :8848
 kill <PID>
 ```
 
-停止服务会断开所有会话并释放串口；重启后会话、租约、事件缓冲与 HTTP MCP 会话都不会恢复（`--restore` 尚未实现，见 [已知限制](configuration.md#已知限制)），需要重新创建，但磁盘上的 journal 仍可用于查历史。`AgentConnection`、它的角色/范围/配额与吊销状态保存在 `agents.json`，重启后仍然有效；审计保存在 `audit.jsonl`。手动停止前建议先删除不再需要的串口/终端会话，让设备与子进程被正常释放。
+停止服务会断开所有会话并释放串口；不带 `--restore` 重启后会话、租约、事件缓冲与 HTTP MCP 会话都不会恢复，需要重新创建，但磁盘上的 journal 仍可用于查历史。使用 `serve --restore` 时，仍活跃的会话会复用原 id 与参数恢复（本地终端启动新 PTY、串口重新打开，回放最近历史并续接 `seq`；已自然退出或删除的会话不恢复）；桌面端内嵌引擎默认带 `--restore`。`AgentConnection`、它的角色/范围/配额与吊销状态保存在 `agents.json`，重启后仍然有效；审计保存在 `audit.jsonl`。手动停止前建议先删除不再需要的串口/终端会话，让设备与子进程被正常释放。
 
 ## 一键启动脚本（Windows）
 
@@ -110,7 +110,7 @@ kill <PID>
 - **端口顺延**：不指定 `-Port` 时首选配置端口（初始 8848）；被占用就依次试下一个，最多向后找 50 个端口，全被占才报错。指定 `-Port` 时不会顺延。
 - **写回配置**：选出的端口与配置里的 `port` 不一致时，会写回 `~/.ttyhub/config.json`，让 CLI 子命令自动连上新端口。例外：另有实例在别的端口运行时保持配置不动（提示用 `--url` 连它）；`-Force` 也不写回。
 - **后台日志与状态**：后台启动时日志写到项目根目录的 `.ttyhub/logs/serve-<port>-<时间戳>.log` 与 `.err.log`（stdout 有缓冲，要看实时日志用 `-Foreground`）；PID、端口、启动时间等记在 `.ttyhub/run-state.json`。脚本最多等约 18 秒健康检查，失败时打印错误日志尾部并清理进程。
-- `.ttyhub/` 已被 gitignore。`-Status` 与 `-Stop` 只作用于识别出的 cli server 实例。
+- `.ttyhub/` 已被 gitignore。`-Status` 与 `-Stop` 只作用于识别出的 CLI Server 实例。
 
 ## 静态三角色 token 与智能体连接
 

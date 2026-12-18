@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>cli server — 连接未就绪</title>
+  <title>CLI Server — 连接未就绪</title>
   <style>
     :root {
       --bg: #0d1012;
@@ -223,7 +223,7 @@
   </style>
 </head>
 <body>
-  <div class="topbar"><img src="../assets/icon.png" alt="" draggable="false" /><strong>cli server</strong><span>桌面端</span></div>
+  <div class="topbar"><img src="../assets/icon.png" alt="" draggable="false" /><strong>CLI Server</strong><span>桌面端</span></div>
   <main>
     <section class="panel" role="alert" aria-live="assertive">
       <div class="mark" aria-hidden="true">
@@ -246,7 +246,7 @@
     </section>
   </main>
   <footer>
-    <span id="versionText">cli server 桌面端</span>
+    <span id="versionText">CLI Server 桌面端</span>
     <span>无需浏览器访问 · 本地界面直接显示</span>
   </footer>
   <script>
@@ -258,7 +258,7 @@
       $("message").textContent = q.get("message") || "桌面端暂时无法显示控制台。";
       const target = q.get("target") || "";
       if (target) $("targetText").textContent = `目标 · ${target}`;
-      if (q.get("version")) $("versionText").textContent = `cli server 桌面端 v${q.get("version")}`;
+      if (q.get("version")) $("versionText").textContent = `CLI Server 桌面端 v${q.get("version")}`;
       const detail = (q.get("detail") || "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
       if (detail) $("detail").textContent = detail;
       else $("detail").hidden = true;
@@ -268,7 +268,7 @@
         $("hint").textContent = "内嵌引擎日志已写入本机日志文件夹（token 已打码）。修复原因后点“重试”即可重新启动，无需打开浏览器或输入地址。";
       } else {
         $("eyebrow").textContent = "远程服务连接失败";
-        $("hint").textContent = "请确认目标机器的 cli server 正在运行、地址与端口可达且 token 有效；也可以切回本地引擎继续使用。";
+        $("hint").textContent = "请确认目标机器的 CLI Server 正在运行、地址与端口可达且 token 有效；也可以切回本地引擎继续使用。";
       }
       const bridge = window.cliServerDesktop;
       const retry = $("retryBtn");

@@ -2,7 +2,7 @@
 
 > [文档索引](README.md) · [项目简介](../README.md) · [MCP 详细用法手册](mcp-manual.md) · [HTTP 与 WebSocket API](http-api.md) · [配置、数据与限制](configuration.md)
 
-cli server 让 AI 与多个智能体、人看同一条设备流。AI 有两类接入方式：
+CLI Server 让 AI 与多个智能体、人看同一条设备流。AI 有两类接入方式：
 
 > 第一次接入或想按步骤学会常用操作，请先读 **[MCP 详细用法手册](mcp-manual.md)**（五步跑通、逐客户端配置、工具调用示例、多智能体协作与场景提示词）。本文是接口与行为参考：逐项列出参数、默认值、错误码与模板字段；也可从 [根 README 的 MCP 基础用法](../README.md#mcp-基础用法) 快速开始。
 
@@ -64,7 +64,7 @@ node dist/index.js mcp --url http://<broker-host>:8848 --token <token>   # 显�
 | `--url <url>` | `http://127.0.0.1:<配置里的端口>` | broker 的 HTTP 地址（stdio 桥用 REST；MCP 本身仍走 stdio） |
 | `--token <token>` | 配置里的静态 `agent` token | 调 broker 的凭据；建议传 `AgentConnection` token；同时给 `--url` 与 `--token` 时不会读写本机配置 |
 | `--session <id>` | 无 | 默认会话 id；HTTP `/mcp` 没有默认会话，需显式传 id |
-| `--ensure-server` | 关 | 先探测 `<url>/api/v1/health`，不是 cli server 就用当前 Node 入口后台拉起 `serve`（使用本机配置的端口与 token）；约 5 秒起不来报 `无法启动 ttyhub serve，请手动运行` |
+| `--ensure-server` | 关 | 先探测 `<url>/api/v1/health`，不是 CLI Server 就用当前 Node 入口后台拉起 `serve`（使用本机配置的端口与 token）；约 5 秒起不来报 `无法启动 ttyhub serve，请手动运行` |
 
 stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 stdout 打印日志。每条工具请求的 REST 调用会带 `x-ttyhub-mcp-tool` 头供服务端补记审计。stdio 进程在本机运行，所以本机仍需 Node 与 cli_server 文件且路径正确；支持 HTTP 的客户端在远程场景应优先用 `/mcp`。
 
@@ -101,7 +101,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 - `create_session` 返回新建会话的完整 `SessionView`，**新建的 `id` 由服务端随机生成，调用后请立即记住返回的 id，不要假设固定 id 或复用已关闭会话**。默认：串口 `baudRate=115200`；终端 `shell` 未传用配置 `shell.default`，`cwd` 缺省为默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，默认 broker 项目根下 `tmp_cli`），`cols=120`、`rows=30`。`reuse:true` 仅对 serial 的 `path` 生效，同一设备已有会话且调用者可见时直接返回已有会话（200），不占新配额；不可见时返回 `SESSION_EXISTS`。
 - 未通过 MCP 暴露的创建参数：串口 `dataBits`/`stopBits`/`parity`/`rtscts`、`encoding`、`writerPolicy`（需要时用 HTTP `POST /sessions`；`writerPolicy` 也可创建后用 `reconfigure_session` 设置）。
 - `list_sessions {sessions:[...]}` 已按调用者 scope 过滤。`next` 可作为 `read_session` 只看新输出的初始 cursor。新时间字段：`createdAt`；`lastActivityAt` 最近任意 `out/in/sys` chunk 时间（读取/租约操作不更新）；`lastOutputAt` 最近 `out` 时间或 `null`。`writerPolicy` 为当前有效策略，`lease` 为当前租约快照或 `null`。
-- `list_ports` 返回 `{ports:[...]}`，`busy/sessionId` 只反映 cli server 自己的占用。
+- `list_ports` 返回 `{ports:[...]}`，`busy/sessionId` 只反映 CLI Server 自己的占用。
 
 ### read_session、stripAnsi 与 tailLines
 

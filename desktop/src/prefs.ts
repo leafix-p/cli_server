@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
-import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeOpacity, normalizeProfileInput, type CloseAction, type RectLike } from "./shared";
+import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeOpacity, normalizeProfileInput, migrateLegacyOpacity, PREFS_SCHEMA_VERSION, type CloseAction, type RectLike } from "./shared";
 
 export interface StoredProfile {
   id: string;
@@ -27,7 +27,7 @@ export interface WindowState extends Partial<RectLike> {
 }
 
 export interface DesktopPrefs {
-  version: 1;
+  version: 2;
   /** 上次内嵌引擎使用的端口；下次优先复用，保证 Web 控制台的 localStorage（主题等）跟着同一 origin */
   embeddedPort?: number;
   /** 是否让内嵌引擎监听 0.0.0.0；默认 false，只监听回环 */
@@ -42,7 +42,7 @@ export interface DesktopPrefs {
 }
 
 function defaults(): DesktopPrefs {
-  return { version: 1, allowLan: false, activeProfileId: LOCAL_PROFILE_ID, profiles: [], closeAction: "ask", opacity: normalizeOpacity(undefined) };
+  return { version: PREFS_SCHEMA_VERSION, allowLan: false, activeProfileId: LOCAL_PROFILE_ID, profiles: [], closeAction: "ask", opacity: normalizeOpacity(undefined) };
 }
 
 export function encryptToken(token: string): string {
@@ -67,18 +67,28 @@ export class DesktopStore {
   readonly dir: string;
   readonly file: string;
   prefs: DesktopPrefs;
+  /** 加载时是否把旧版偏好结构（含旧默认不透明度）迁移到了 v2，需在构造后写回一次。 */
+  private migrated = false;
 
   constructor(userDataDir: string) {
     this.dir = userDataDir;
     this.file = path.join(userDataDir, "desktop-prefs.json");
     this.prefs = this.load();
+    if (this.migrated) {
+      try {
+        this.save();
+      } catch (err) {
+        // 迁移写回失败不阻断启动：内存里已是迁移后的值，下次保存会再写。
+        console.error(`写回迁移后的桌面偏好失败：${(err as Error).message}`);
+      }
+    }
   }
 
   private load(): DesktopPrefs {
     const base = defaults();
     try {
       if (!existsSync(this.file)) return base;
-      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<DesktopPrefs>;
+      const raw = JSON.parse(readFileSync(this.file, "utf8")) as Partial<Omit<DesktopPrefs, "version">> & { version?: unknown };
       const profiles = Array.isArray(raw.profiles)
         ? raw.profiles.filter(
             (p): p is StoredProfile =>
@@ -91,8 +101,10 @@ export class DesktopStore {
           )
         : [];
       const active = typeof raw.activeProfileId === "string" && (raw.activeProfileId === LOCAL_PROFILE_ID || profiles.some((p) => p.id === raw.activeProfileId)) ? raw.activeProfileId : LOCAL_PROFILE_ID;
+      const savedVersion = raw.version;
+      this.migrated = savedVersion !== PREFS_SCHEMA_VERSION;
       return {
-        version: 1,
+        version: PREFS_SCHEMA_VERSION,
         embeddedPort: typeof raw.embeddedPort === "number" && Number.isInteger(raw.embeddedPort) && raw.embeddedPort > 0 && raw.embeddedPort < 65536 ? raw.embeddedPort : undefined,
         allowLan: raw.allowLan === true,
         activeProfileId: active,
@@ -100,7 +112,7 @@ export class DesktopStore {
         window: raw.window && typeof raw.window === "object" ? raw.window : undefined,
         theme: raw.theme === "light" || raw.theme === "dark" ? raw.theme : undefined,
         closeAction: normalizeCloseAction(raw.closeAction),
-        opacity: normalizeOpacity(raw.opacity),
+        opacity: migrateLegacyOpacity(raw.opacity, savedVersion),
       };
     } catch {
       // 配置文件损坏：备份后回到默认值，不阻塞启动

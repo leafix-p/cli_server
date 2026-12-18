@@ -3,9 +3,11 @@
  *
  * 设置项由服务端 `/api/v1/settings` 的描述驱动（分组 / 类型 / 选项 / 校验范围），
  * 前端不再为每个设置写一份 DOM：后续新增配置项只需要在后端设置表登记，常见控件类型
- * （select / number / text / toggle）会自动出现在系统设置弹窗里；若要新增控件类型，
+ * （select / number / text / toggle）会自动出现在系统设置窗口里；若要新增控件类型，
  * 在 SETTING_FIELD_RENDERERS 里追加一个渲染器即可。
  */
+
+import { openWindowTab } from "./window-tabs";
 
 export type SettingValue = string | number | boolean;
 
@@ -369,7 +371,10 @@ export function mountSettingsDialog(deps: SettingsDialogDeps): SettingsDialogCon
   };
 
   const open = async (): Promise<void> => {
-    if (deps.dialog.open) return;
+    if (deps.dialog.open) {
+      openWindowTab(deps.dialog);
+      return;
+    }
     seq += 1;
     const mySeq = seq;
     busy = false;
@@ -381,7 +386,7 @@ export function mountSettingsDialog(deps: SettingsDialogDeps): SettingsDialogCon
     loading.className = "settings-loading";
     loading.textContent = "正在读取设置…";
     deps.body.replaceChildren(loading);
-    deps.dialog.showModal();
+    openWindowTab(deps.dialog);
     try {
       const next = await deps.load();
       if (mySeq !== seq || !deps.dialog.open) return;

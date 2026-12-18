@@ -302,7 +302,7 @@
 | 说明/小标题 | `500 14px/20px` 或 `600 14px/20px` | `0` | text / text-strong | 字段标签、面板标题、卡片标题 |
 | 辅助/提示 | `400 12px/18px var(--font-ui)` | `0` | text-tertiary | `.hint`、`remember-hint`、状态元数据 |
 | 元数据强调 | `500 12px/16px var(--font-ui)` | `0` | secondary / 语义色 | 状态点旁文字、chip、紧凑按钮文字 |
-| 代码/终端 UI | `400 13px/20px var(--font-mono)`（MCP 配置/路径），终端画布仍 `13px/1.35` | `0` | code-text / text | `.mcp-config`、`.cwd-path`、端口 path |
+| 代码/终端 UI | `400 13px/20px var(--font-mono)`（MCP 配置/路径），终端画布 `13px/1`（行高必须为 1，避免块字符 TUI 图案跨行出现背景缝） | `0` | code-text / text | `.mcp-config`、`.cwd-path`、端口 path |
 | 大号登录控件 | `500 16px/16px` 按钮 / `400 16px/24px` 输入 | `-0.01em` | primary-text / text | `#tokenInput`、`#loginBtn.wide` |
 
 数字对齐：端口、波特率、字节数、`.hint`、`.term-status`、`.state` 保留 `font-variant-numeric: tabular-nums`。
@@ -615,7 +615,7 @@ background: "#f9f9f9", foreground: "#282828", cursor: "#181818", cursorAccent: "
 selectionBackground: "rgba(24,24,24,0.18)"
 ```
 
-`fontFamily` 同步改为 5.1 的 `--font-mono` 对应字符串（`"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace`）；`fontSize: 13`、`lineHeight: 1.35`、`scrollback:5000` 与全部终端逻辑不变。`applyTheme()` 与 `index.html` 内联脚本里的 `theme-color` 同步改为亮 `#ffffff`、暗 `#131313`；`meta[name=theme-color]` 初始 `content="#131313"`。`ttyhub.theme` 键不变。
+`fontFamily` 同步改为 5.1 的 `--font-mono` 对应字符串（`"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace`）；`fontSize: 13`、`lineHeight: 1`（保持 1，避免块字符 TUI 图案跨行出现背景缝）、`scrollback:5000` 与全部终端逻辑不变。`applyTheme()` 与 `index.html` 内联脚本里的 `theme-color` 同步改为亮 `#ffffff`、暗 `#131313`；`meta[name=theme-color]` 初始 `content="#131313"`。`ttyhub.theme` 键不变。
 
 ### 5.7 主工作区：会话侧栏、列表、终端面板
 
@@ -984,7 +984,7 @@ dialog.sheet.cwd-sheet { width:min(580px, calc(100vw - 32px)); }
 - **只允许颜色/字体常量同步**：
   - `TERM_THEME_DARK`：`background`, `foreground`, `cursor`, `cursorAccent`, `selectionBackground` 按 5.6；ANSI 16 色保持原值不动。
   - `TERM_THEME_LIGHT`：同上；ANSI 16 色保持原值不动。
-  - `fontFamily`（`new Terminal({...})` 内硬编码字符串）同步为 5.1 `--font-mono` 栈；`fontSize:13`, `lineHeight:1.35`, `scrollback:5000` 及其余 Terminal 选项不动。
+  - `fontFamily`（`new Terminal({...})` 内硬编码字符串）同步为 5.1 `--font-mono` 栈；`fontSize:13`, `lineHeight:1`, `scrollback:5000` 及其余 Terminal 选项不动。
   - `applyTheme()` 中 `meta#themeColor` 的亮/暗色值改 `#ffffff` / `#131313`；`toggle.title/aria-label` 文本逻辑不动。
 - **禁止改动**：任何 `api()`、`login()`、`rememberToken()`、`applyRole()`、`attachSocket()`、`openTab/createTab/disposeTab/closeSession`、`submitSheet`、`openSheet`、`setBarStatus`、`copyText`、`showSelectionMenu`、`bindTerminalSelectionUi`、`openCwdPicker/loadCwdDir/renderCwdPicker`、`openMcp/renderMcp`、事件处理器、存储键、状态字符串、动态 class 名（`active/fade-top/fade-bottom/state/gear/close/port-path/port-label/port-flag/cwd-*`）、`aria-*`/`dataset` 写入、文本提示。
 - 不需要改 `web/env.d.ts`、`vite.config.ts`、`tsconfig.json`、`package.json`。

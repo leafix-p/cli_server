@@ -1,4 +1,4 @@
-// cli server 安装版自举启动器（.NET Framework 4.x，C# 5 语法）。
+// CLI Server 安装版自举启动器（.NET Framework 4.x，C# 5 语法）。
 //
 // 为什么需要它：NSIS 运行时会先把插件与安装载荷解到 TEMP；部分受限 Windows 会话里继承的 TEMP/TMP
 // 不可写（表现为 “Error writing temporary file. Make sure your temp folder is valid.”），
@@ -15,12 +15,12 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("cli server 安装引导程序")]
-[assembly: AssemblyDescription("cli server 安装程序自举入口：选择可写临时目录与安装位置后启动 NSIS 向导")]
-[assembly: AssemblyProduct("cli server")]
-[assembly: AssemblyCompany("cli server")]
-[assembly: AssemblyVersion("0.2.4.0")]
-[assembly: AssemblyFileVersion("0.2.4.0")]
+[assembly: AssemblyTitle("CLI Server 安装引导程序")]
+[assembly: AssemblyDescription("CLI Server 安装程序自举入口：选择可写临时目录与安装位置后启动 NSIS 向导")]
+[assembly: AssemblyProduct("CLI Server")]
+[assembly: AssemblyCompany("CLI Server")]
+[assembly: AssemblyVersion("0.1.2")]
+[assembly: AssemblyFileVersion("0.1.2")]
 
 namespace CliServerInstaller
 {
@@ -185,8 +185,8 @@ namespace CliServerInstaller
                     if (!silent)
                     {
                         MessageBox.Show(
-                            "cli server 安装程序已完成，但未能确认安装位置。\r\n请通过开始菜单或桌面快捷方式启动。",
-                            "cli server 安装完成",
+                            "CLI Server 安装程序已完成，但未能确认安装位置。\r\n请通过开始菜单或桌面快捷方式启动。",
+                            "CLI Server 安装完成",
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Information);
                     }
@@ -197,8 +197,8 @@ namespace CliServerInstaller
                 {
                     string version = "";
                     try { version = FileVersionInfo.GetVersionInfo(installedExe).ProductVersion ?? ""; } catch { }
-                    string message = "cli server " + version + " 已安装到：\r\n" + installedDir + "\r\n\r\n程序：" + installedExe;
-                    MessageBox.Show(message, "cli server 安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    string message = "CLI Server " + version + " 已安装到：\r\n" + installedDir + "\r\n\r\n程序：" + installedExe;
+                    MessageBox.Show(message, "CLI Server 安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }
@@ -512,12 +512,12 @@ namespace CliServerInstaller
             if (!silent)
             {
                 DialogResult answer = MessageBox.Show(
-                    "检测到 cli server 正在运行。\r\n\r\n" +
-                    "安装或升级前需要先关闭正在运行的 cli server（包括托盘中的后台实例）。\r\n\r\n" +
-                    "点击「确定」：立即请求 cli server 正常退出，等待其关闭后继续安装。\r\n" +
+                    "检测到 CLI Server 正在运行。\r\n\r\n" +
+                    "安装或升级前需要先关闭正在运行的 CLI Server（包括托盘中的后台实例）。\r\n\r\n" +
+                    "点击「确定」：立即请求 CLI Server 正常退出，等待其关闭后继续安装。\r\n" +
                     "旧版本会尝试关闭主窗口，可能需要在程序界面上确认退出。\r\n" +
                     "点击「取消」：退出安装。",
-                    "cli server 安装程序",
+                    "CLI Server 安装程序",
                     MessageBoxButtons.OKCancel,
                     MessageBoxIcon.Information);
                 if (answer != DialogResult.OK) return 1;
@@ -533,15 +533,15 @@ namespace CliServerInstaller
                 if (apps.Count == 0) return 0;
                 if (silent)
                 {
-                    return Fail(true, "cli server 正在运行且未能自动关闭，请先退出 cli server 后重新安装。", 12);
+                    return Fail(true, "CLI Server 正在运行且未能自动关闭，请先退出 CLI Server 后重新安装。", 12);
                 }
                 DialogResult retry = MessageBox.Show(
-                    "未能确认 cli server 已关闭。\r\n\r\n" +
-                    "如果它仍在运行（旧版本可能不支持自动退出，或应用正在等待确认），请先手动退出 cli server：\r\n" +
-                    "  · 右键托盘图标 →「退出 cli server」\r\n" +
-                    "  · 或关闭 cli server 窗口并按提示退出\r\n\r\n" +
+                    "未能确认 CLI Server 已关闭。\r\n\r\n" +
+                    "如果它仍在运行（旧版本可能不支持自动退出，或应用正在等待确认），请先手动退出 CLI Server：\r\n" +
+                    "  · 右键托盘图标 →「退出 CLI Server」\r\n" +
+                    "  · 或关闭 CLI Server 窗口并按提示退出\r\n\r\n" +
                     "退出后点击「重试」继续安装；点击「取消」退出安装。",
-                    "cli server 安装程序",
+                    "CLI Server 安装程序",
                     MessageBoxButtons.RetryCancel,
                     MessageBoxIcon.Warning);
                 if (retry != DialogResult.Retry) return 1;
@@ -722,7 +722,7 @@ namespace CliServerInstaller
             {
                 try
                 {
-                    MessageBox.Show(message, "cli server 安装引导程序", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    MessageBox.Show(message, "CLI Server 安装引导程序", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 catch
                 {

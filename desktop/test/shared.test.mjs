@@ -7,7 +7,13 @@ const {
   normalizeProfileInput,
   normalizeCloseAction,
   normalizeOpacity,
+  migrateLegacyOpacity,
+  PREFS_SCHEMA_VERSION,
   isQuitRequestArg,
+  parseOpenPathArgs,
+  buildExplorerContextMenuEntries,
+  OPEN_PATH_FLAG,
+  CONTEXT_MENU_VERB,
   QUIT_REQUEST_FLAG,
   candidatePorts,
   redactSecrets,
@@ -16,13 +22,15 @@ const {
   ensureVisibleBounds,
   TITLEBAR_HEIGHT,
   DESKTOP_VERSION,
+  APP_NAME,
   DEFAULT_OPACITY,
   MIN_OPACITY,
   MAX_OPACITY,
 } = shared;
 
 test("桌面端版本与标题栏高度常量保持约定", () => {
-  assert.equal(DESKTOP_VERSION, "0.2.4");
+  assert.equal(DESKTOP_VERSION, "0.1.2");
+  assert.equal(APP_NAME, "CLI Server");
   assert.equal(TITLEBAR_HEIGHT, 44);
 });
 
@@ -50,6 +58,50 @@ test("窗口透明度为 20–100 的整数百分比，默认 99，旧偏好缺�
   for (const bad of [0, 19, 101, -1, 80.5, Number.NaN, Infinity, "80", {}]) {
     assert.equal(normalizeOpacity(bad), 99);
   }
+});
+
+test("旧版默认不透明度 80/90 一次性迁移到 99，新版显式设置保留", () => {
+  assert.equal(PREFS_SCHEMA_VERSION, 2);
+  assert.equal(migrateLegacyOpacity(80, 1), 99);
+  assert.equal(migrateLegacyOpacity(90, 1), 99);
+  assert.equal(migrateLegacyOpacity(80, undefined), 99);
+  assert.equal(migrateLegacyOpacity(90, null), 99);
+  assert.equal(migrateLegacyOpacity(60, 1), 60);
+  assert.equal(migrateLegacyOpacity(65, 1), 65);
+  assert.equal(migrateLegacyOpacity(98, 1), 98);
+  assert.equal(migrateLegacyOpacity(99, 1), 99);
+  assert.equal(migrateLegacyOpacity(100, 1), 100);
+  // 新版（version 2）里用户主动选择的 80/90 不再迁移
+  assert.equal(migrateLegacyOpacity(80, 2), 80);
+  assert.equal(migrateLegacyOpacity(90, 2), 90);
+  // 缺失/非法值仍回退默认 99
+  assert.equal(migrateLegacyOpacity(undefined, 1), 99);
+  assert.equal(migrateLegacyOpacity("bad", 1), 99);
+  assert.equal(migrateLegacyOpacity(10, 1), 99);
+});
+
+test("打开路径参数：解析 --open-path <path> 与 --open-path=<path>，忽略其他参数", () => {
+  assert.equal(OPEN_PATH_FLAG, "--open-path");
+  assert.deepEqual(parseOpenPathArgs(["electron.exe", "desktop", "--open-path", "C:\\My Folder", "--disable-gpu"]), ["C:\\My Folder"]);
+  assert.deepEqual(parseOpenPathArgs(["--open-path=E:\\a b\\c", "--open-path", "D:\\x"]), ["E:\\a b\\c", "D:\\x"]);
+  assert.deepEqual(parseOpenPathArgs(["--open-path"]), []);
+  assert.deepEqual(parseOpenPathArgs(["--open-path", "--other"]), []);
+});
+
+test("资源管理器右键菜单注册项：目录/背景/盘符/文件与参数引号安全", () => {
+  const exe = "C:\\Program Files\\CLI Server\\cli-server-desktop.exe";
+  const entries = buildExplorerContextMenuEntries(exe);
+  assert.equal(CONTEXT_MENU_VERB, "CLIServer");
+  assert.deepEqual(
+    entries.map((entry) => entry.key),
+    ["Directory\\shell\\CLIServer", "Directory\\Background\\shell\\CLIServer", "Drive\\shell\\CLIServer", "*\\shell\\CLIServer"],
+  );
+  assert.equal(entries[0].label, "使用 CLI Server 打开");
+  assert.equal(entries[0].icon, `"${exe}",0`);
+  assert.equal(entries[0].command, `"${exe}" --open-path "%1\\\\"`);
+  assert.equal(entries[1].command, `"${exe}" --open-path "%V\\\\"`);
+  assert.equal(entries[2].command, `"${exe}" --open-path "%1\\\\"`);
+  assert.equal(entries[3].command, `"${exe}" --open-path "%1"`);
 });
 
 test("安装器退出请求：识别 --quit-request 与 --quit-request=值，普通参数不误判", () => {
@@ -102,7 +154,7 @@ test("候选端口：上次端口优先、配置端口其次、去重补全端�
 test("日志脱敏：擦除已知 token、启动打印与 Bearer/--token 参数", () => {
   const secret = "S3cr3tOperatorTokenValue123456";
   const text = [
-    `cli server 已启动`,
+    `CLI Server 已启动`,
     `  operator token: ${secret}`,
     `  agent    token: another-secret-value`,
     `Authorization: Bearer abcdefghijklmnop`,
@@ -118,7 +170,7 @@ test("日志脱敏：擦除已知 token、启动打印与 Bearer/--token 参数"
   assert.match(out, /agent\s+token: \*\*\*/);
   assert.match(out, /Bearer \*\*\*/);
   assert.match(out, /--token[= ]\*\*\*/);
-  assert.match(out, /cli server 已启动/);
+  assert.match(out, /CLI Server 已启动/);
 });
 
 test("外部链接只放行 http/https/mailto", () => {

@@ -79,7 +79,7 @@
     }
     let desc;
     if (l.running && l.mode === "reused") {
-      desc = `检测到本机已有 cli_server 在运行，桌面端直接复用，不重复拉起。地址：<code>${esc(l.url)}</code>`;
+      desc = `检测到本机已有 CLI Server 在运行，桌面端直接复用，不重复拉起。地址：<code>${esc(l.url)}</code>`;
     } else if (l.running) {
       desc = `由桌面端随应用启动${active ? "" : "（当前在后台运行）"} · <code>${esc(l.url)}</code> · ${l.allowLan ? "已允许局域网访问" : "仅本机回环访问"}`;
     } else {
@@ -122,7 +122,7 @@
         <div class="empty">
           <div class="empty-icon">${EMPTY_ICON}</div>
           <strong>尚未添加远程服务</strong>
-          <p>桌面端也可以显示另一台机器上运行的 cli server。添加后在这里一键切换；token 由系统安全存储加密，只保存在这台电脑上。</p>
+          <p>桌面端也可以显示另一台机器上运行的 CLI Server。添加后在这里一键切换；token 由系统安全存储加密，只保存在这台电脑上。</p>
         </div>`;
       return;
     }
@@ -169,7 +169,7 @@
     if (!formOpen) return;
     const editing = !!editingId;
     $("formTitle").textContent = editing ? "编辑远程服务" : "添加远程服务";
-    $("formSub").textContent = editing ? "修改地址或 token 后保存；token 留空表示沿用已保存的值" : "连接另一台机器上运行的 cli server";
+    $("formSub").textContent = editing ? "修改地址或 token 后保存；token 留空表示沿用已保存的值" : "连接另一台机器上运行的 CLI Server";
     $("profileToken").placeholder = editing ? "留空表示沿用已保存的 token" : "粘贴远程服务的 token";
     $("profileToken").type = showToken ? "text" : "password";
     $("tokenToggle").textContent = showToken ? "隐藏" : "显示";
@@ -485,7 +485,7 @@
 
   (async () => {
     if (!api) {
-      setNotice("连接管理窗口需要在 cli server 桌面端中使用。", "error");
+      setNotice("连接管理窗口需要在 CLI Server 桌面端中使用。", "error");
       return;
     }
     try {

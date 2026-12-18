@@ -10,3 +10,4 @@ release/
 desktop/build/
 tmp_desktop/
 tmp/
+.agent-teams/

@@ -121,7 +121,8 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 - `append` 不同步写盘：先进内存缓冲；累计达到 64 KB 立即异步 flush，否则由一个最多 50 ms 的定时器触发。`query`、`outText`、`close` 前都会先 flush。
 - `GET /sessions/:id/log` 直接读磁盘文件（所以会话删除后、重启后仍可查历史），按 `sinceSeq`、`limit`、`grep`（UTF-8 文本子串）过滤；`GET /sessions/:id/export` 用 `Readable.from(journal.outText())` 流式吐出所有 `out` 的 UTF-8 文本，不把整个文件读进内存。
 - 会话销毁时 `close()` 会 flush 并关闭 journal，但**不删除文件**；journal 无自动轮转或过期清理。
-- 会话元数据类 `SessionMetaStore`（`sessions.json`）已定义但未接入；`serve --restore` 未实现，重启不恢复会话或 seq。
+- **会话元数据与恢复**：`SessionMetaStore`（`<dataDir>/sessions.json`，临时文件 + rename 原子写）已接入 `DefaultSessionService`：会话创建、改名/重配、`writerPolicy`/状态变化与删除时持续落盘；优雅退出时 flush journal 与元数据。`serve --restore`（桌面端内嵌引擎默认启用）启动时按元数据恢复非 `closed`/未删除会话：同 id 重建、`Journal.readTail()` 回放最近 `ringBytes` 历史到 ring 并续接 `max(meta.lastSeq, journal.lastSeq)`，串口重新打开、本地终端启动新 PTY，失败置 `failed` 保留历史；`Session.restoreHistory()` 载入历史并接续流式解码器状态。
+- 默认（不带 `--restore`）重启仍保持原有契约：会话列表为空、`seq` 从 1 重新计数、journal 文件保留供 `/log` 查询。
 
 ## 写入并发与输入保护
 

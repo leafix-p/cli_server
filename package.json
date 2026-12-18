@@ -1,6 +1,7 @@
 {
   "name": "cli_server",
-  "version": "0.1.0",
+  "version": "0.1.2",
+  "versionSuffix": 2,
   "description": "",
   "main": "index.js",
   "directories": {
@@ -19,7 +20,9 @@
     "desktop:test": "node desktop/scripts/build.mjs && node --test \"desktop/test/*.test.mjs\"",
     "desktop:assemble": "node desktop/scripts/assemble-broker.mjs",
     "desktop:package": "node desktop/scripts/package.mjs",
-    "desktop:installer": "node desktop/scripts/build-installer.mjs"
+    "desktop:installer": "node desktop/scripts/build-installer.mjs",
+    "desktop:release": "node desktop/scripts/release.mjs",
+    "desktop:typecheck": "npm --prefix desktop run typecheck"
   },
   "keywords": [],
   "author": "",

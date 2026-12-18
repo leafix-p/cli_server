@@ -149,6 +149,61 @@ export class Journal {
     }
   }
 
+  /**
+   * 读取 journal 尾部用于重启恢复：最多读取 maxBytes 的历史 chunk（至少额外覆盖 1MiB，确保拿到最后一行），
+   * 返回按 seq 升序的 chunk 与文件中最后一条记录的 seq（用于续接 seq，避免新输出重号）。
+   */
+  async readTail(maxBytes: number): Promise<{ chunks: Chunk[]; lastSeq: number }> {
+    await this.flush();
+    if (!existsSync(this.file)) return { chunks: [], lastSeq: 0 };
+    let handle: Awaited<ReturnType<typeof fsp.open>>;
+    try {
+      handle = await fsp.open(this.file, "r");
+    } catch {
+      return { chunks: [], lastSeq: 0 };
+    }
+    try {
+      const info = await handle.stat();
+      if (info.size <= 0) return { chunks: [], lastSeq: 0 };
+      const readSize = Math.max(0, Math.floor(maxBytes), 1024 * 1024);
+      const start = Math.max(0, info.size - readSize);
+      const length = info.size - start;
+      const buf = Buffer.alloc(length);
+      await handle.read(buf, 0, length, start);
+      let text = buf.toString("utf8");
+      if (start > 0) {
+        const firstNl = text.indexOf("\n");
+        text = firstNl >= 0 ? text.slice(firstNl + 1) : "";
+      }
+      const chunks: Chunk[] = [];
+      let lastSeq = 0;
+      for (const line of text.split("\n")) {
+        if (!line) continue;
+        let row: Row;
+        try {
+          row = JSON.parse(line) as Row;
+        } catch {
+          continue;
+        }
+        if (!row || typeof row.seq !== "number" || typeof row.data !== "string") continue;
+        if (row.seq > lastSeq) lastSeq = row.seq;
+        const data = Buffer.from(row.data, "base64");
+        chunks.push({
+          seq: row.seq,
+          ts: typeof row.ts === "number" ? row.ts : 0,
+          dir: (row.dir as Chunk["dir"]) ?? "out",
+          source: (row.source as Chunk["source"]) ?? "system",
+          data: new Uint8Array(data),
+          text: data.toString("utf8"),
+          binary: false,
+        });
+      }
+      return { chunks, lastSeq };
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     await this.flush();
@@ -163,9 +218,12 @@ export interface SessionMeta {
   createdBy: "operator" | "agent";
   lastSeq: number;
   state: string;
+  createdAt?: number;
+  createdByActor?: string;
+  createdByConnectionId?: string | null;
 }
 
-/** 保存会话元数据（含 lastSeq），供 --restore 时续接 seq。 */
+/** 保存会话元数据（含 lastSeq），供 --restore 时恢复会话与续接 seq。 */
 export class SessionMetaStore {
   private readonly file: string;
 
@@ -177,13 +235,18 @@ export class SessionMetaStore {
   async load(): Promise<Record<string, SessionMeta>> {
     try {
       const raw = await fsp.readFile(this.file, "utf8");
-      return JSON.parse(raw) as Record<string, SessionMeta>;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return parsed as Record<string, SessionMeta>;
     } catch {
       return {};
     }
   }
 
   async save(meta: Record<string, SessionMeta>): Promise<void> {
-    await fsp.writeFile(this.file, JSON.stringify(meta, null, 2), "utf8");
+    // 先写临时文件再原子替换，避免崩溃/并发时留下半截 sessions.json。
+    const tmp = `${this.file}.tmp-${process.pid}`;
+    await fsp.writeFile(tmp, JSON.stringify(meta, null, 2), "utf8");
+    await fsp.rename(tmp, this.file);
   }
 }

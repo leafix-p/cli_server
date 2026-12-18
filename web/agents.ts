@@ -10,6 +10,8 @@
  * - 所有服务端返回的字符串都通过 textContent 写入 DOM，不拼接 HTML。
  */
 
+import { openWindowTab } from "./window-tabs";
+
 export type Role = "operator" | "agent" | "viewer";
 export type AgentClient = "generic" | "dsh" | "claude-desktop" | "claude-code" | "codex" | "cursor";
 export type AgentScope = "all" | "owned" | "selected";
@@ -803,7 +805,7 @@ interface TemplateState {
   dirError: string;
   target: TemplateTarget;
   transport: TemplateTransport;
-  /** 用户是否手动点选过传输方式；未手选时，支持 HTTP 的客户端默认使用 Streamable HTTP（远端无需 Node/cli_server）。 */
+  /** 用户是否手动点选过传输方式；未手选时，支持 HTTP 的客户端默认使用 Streamable HTTP（远端无需 Node/CLI Server）。 */
   transportChosen: boolean;
   urlMode: TemplateUrlMode;
   /** 用户是否已经手动点选过地址来源；否则在回环页面打开且局域网可用时自动切到局域网（留空即用当前设备 IP）。 */
@@ -1040,7 +1042,7 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
         ok.textContent = opts.confirmLabel;
         ok.className = opts.danger ? "ghost agents-danger" : "primary";
         deps.closeSelects();
-        deps.confirmDialog.showModal();
+        openWindowTab(deps.confirmDialog);
         // 破坏性操作默认把焦点放在「取消」，避免回车误触。
         button("agentsConfirmCancel").focus({ preventScroll: true });
       } else {
@@ -2268,10 +2270,10 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
 
     const transportHint = byId("agentsTplTransportHint");
     if (tpl.target === "dsh" || tpl.target === "claude-desktop") {
-      transportHint.textContent = `${clientLabel(tpl.target)} 仅确认支持 stdio 桥接：运行客户端的机器需要有 Node 与 cli_server 源码/发布包，并把这些路径改成该机实际路径；远程客户端可改用 Claude Code、Codex、Cursor 或通用 HTTP 配置。`;
+      transportHint.textContent = `${clientLabel(tpl.target)} 仅确认支持 stdio 桥接：运行客户端的机器需要有 Node 与 CLI Server 源码/发布包，并把这些路径改成该机实际路径；远程客户端可改用 Claude Code、Codex、Cursor 或通用 HTTP 配置。`;
     } else if (isHttp) {
       const endpoint = effectiveUrl.ok ? `${effectiveUrl.url}/mcp` : "所选 broker 地址下的 /mcp";
-      transportHint.textContent = `HTTP 变体直接访问 ${endpoint}：远程客户端无需安装 cli_server 或 Node，凭据用 Authorization: Bearer；HTTP 为明文，仅适合可信局域网。`;
+      transportHint.textContent = `HTTP 变体直接访问 ${endpoint}：远程客户端无需安装 CLI Server 或 Node，凭据用 Authorization: Bearer；HTTP 为明文，仅适合可信局域网。`;
     } else {
       transportHint.textContent = "stdio 变体由当前 broker 进程生成 command/entry/cwd 的绝对路径：仅适用于能访问这些路径且装有 Node 的机器；远程客户端请改用 Streamable HTTP。";
     }
@@ -2789,10 +2791,13 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
   }
 
   async function open(): Promise<void> {
-    if (dialogOpen) return;
+    if (dialogOpen) {
+      openWindowTab(deps.dialog);
+      return;
+    }
     resetForOpen();
     dialogOpen = true;
-    if (!deps.dialog.open) deps.dialog.showModal();
+    openWindowTab(deps.dialog);
     button("agentsTabConnections").focus({ preventScroll: true });
     await loadCapabilities();
   }

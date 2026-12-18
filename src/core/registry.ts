@@ -18,6 +18,8 @@ export interface CreateSessionInput {
   createdAt?: number;
   createdByActor?: string;
   createdByConnectionId?: string | null;
+  /** 重启恢复时续接的 seq（新会话省略，从 0 开始）。 */
+  startSeq?: number;
 }
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
@@ -57,6 +59,7 @@ export class SessionRegistry {
       params: input.params,
       createdBy: input.createdBy,
       ringBytes: this.opts.ringBytes,
+      startSeq: input.startSeq,
       createdAt: input.createdAt,
       createdByActor: input.createdByActor,
       createdByConnectionId: input.createdByConnectionId,
