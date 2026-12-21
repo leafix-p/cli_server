@@ -368,8 +368,17 @@ describe("writerPolicy 完整 API 矩阵（静态角色 + AgentConnection 各角
     expect(denied.json().code).toBe("WRITER_POLICY_DENIED");
     expect((await signal(sid, AG)).statusCode).toBe(403);
     expect(calls.length).toBe(before);
-    // agent 角色可调用 PATCH 把策略改回 shared（reconfigure 不受 writerPolicy 限制）
-    const toShared = await app.inject({ method: "PATCH", url: `/api/v1/sessions/${sid}`, headers: AG, payload: { writerPolicy: "shared" } });
+    // agent 角色不能修改 writerPolicy（防止自行解除 human-only）；只有 operator 可以
+    const deniedPatch = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/sessions/${sid}`,
+      headers: AG,
+      payload: { writerPolicy: "shared" },
+    });
+    expect(deniedPatch.statusCode).toBe(403);
+    expect(deniedPatch.json().code).toBe("FORBIDDEN");
+    expect((await write(sid, AG, "c")).statusCode).toBe(403);
+    const toShared = await app.inject({ method: "PATCH", url: `/api/v1/sessions/${sid}`, headers: OP, payload: { writerPolicy: "shared" } });
     expect(toShared.statusCode).toBe(200);
     expect(toShared.json().writerPolicy).toBe("shared");
     expect((await write(sid, AG, "c")).statusCode).toBe(200);

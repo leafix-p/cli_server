@@ -10,11 +10,14 @@ export interface SerialOptions {
   parity?: "none" | "even" | "odd" | "mark" | "space";
   rtscts?: boolean;
   encoding?: Encoding;
+  reconnect?: { enabled?: boolean; maxDelayMs?: number };
 }
 
 export interface SerialHooks {
   onData(bytes: Uint8Array): void;
   onSys(event: string, detail?: unknown): void;
+  /** 连接状态变化：自动重连中 / 自动重连成功 / 重连被禁用而停止。 */
+  onLinkState?: (state: "reconnecting" | "running" | "failed") => void;
 }
 
 export interface PortLike {
@@ -74,24 +77,60 @@ export class SerialAdapter {
         resolve();
       });
     });
+    if (this.closed) {
+      // 打开期间会话被删除/重配：立即关闭新端口，避免句柄泄漏到已丢弃的 adapter。
+      try {
+        await new Promise<void>((resolve) => port.close(() => resolve()));
+      } catch {
+        /* 端口可能已自行关闭 */
+      }
+      throw new AppError("BAD_REQUEST", "serial port closed while opening");
+    }
     this.port = port;
+    const wasAutoReconnect = this.reconnectAttempt > 0;
     this.reconnectAttempt = 0;
-    port.on("data", (d: Uint8Array | Buffer) => this.hooks.onData(new Uint8Array(d)));
-    port.on("error", (err: Error) => this.onPortError(err));
-    port.on("close", () => this.onPortError(new Error("port closed")));
+    port.on("data", (d: Uint8Array | Buffer) => {
+      if (this.port !== port) return;
+      this.hooks.onData(new Uint8Array(d));
+    });
+    port.on("error", (err: Error) => {
+      if (this.port !== port) return;
+      this.onPortError(err);
+    });
+    port.on("close", () => {
+      if (this.port !== port) return;
+      this.onPortError(new Error("port closed"));
+    });
     this.hooks.onSys("connected", { path: this.opts.path });
+    if (wasAutoReconnect) this.hooks.onLinkState?.("running");
+  }
+
+  private reconnectSettings(): { enabled: boolean; maxDelayMs: number } {
+    const cfg = this.opts.reconnect;
+    const enabled = cfg?.enabled !== false;
+    const raw = cfg?.maxDelayMs;
+    const maxDelayMs = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : RECONNECT_MAX_MS;
+    return { enabled, maxDelayMs };
   }
 
   private onPortError(err: Error): void {
     if (this.closed) return;
     this.hooks.onSys("disconnected", { message: err.message });
     this.port = null;
+    const { enabled } = this.reconnectSettings();
+    if (!enabled) {
+      this.hooks.onLinkState?.("failed");
+      return;
+    }
+    this.hooks.onLinkState?.("reconnecting");
     this.scheduleReconnect();
   }
 
   private scheduleReconnect(): void {
     if (this.closed || this.reconnectTimer) return;
-    const delay = Math.min(RECONNECT_BASE_MS * 2 ** this.reconnectAttempt, RECONNECT_MAX_MS);
+    const { enabled, maxDelayMs } = this.reconnectSettings();
+    if (!enabled) return;
+    const delay = Math.max(1, Math.min(RECONNECT_BASE_MS * 2 ** this.reconnectAttempt, maxDelayMs));
     this.reconnectAttempt += 1;
     this.hooks.onSys("reconnecting", { delayMs: delay, attempt: this.reconnectAttempt });
     this.reconnectTimer = setTimeout(() => {
@@ -120,6 +159,7 @@ export class SerialAdapter {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.reconnectAttempt = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

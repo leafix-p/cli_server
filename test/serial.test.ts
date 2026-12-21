@@ -80,4 +80,90 @@ describe("SerialAdapter", () => {
     port.emit("error", new Error("device unplugged"));
     expect(events).toContain("disconnected");
   });
+
+  it("打开过程中被 close 时，open 完成后立即关闭新端口并报错", async () => {
+    let openCb: ((e?: Error | null) => void) | undefined;
+    let portClosed = false;
+    const port: PortLike = {
+      open(cb) {
+        openCb = cb;
+      },
+      close(cb) {
+        portClosed = true;
+        cb(null);
+      },
+      write() {
+        return true;
+      },
+      set() {
+        return undefined;
+      },
+      on() {
+        return undefined;
+      },
+    };
+    const a = new SerialAdapter({ ...base }, { onData: () => {}, onSys: () => {} }, () => port);
+    const opening = a.open();
+    await a.close();
+    openCb!(null);
+    await expect(opening).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(portClosed).toBe(true);
+  });
+
+  it("重连配置：enabled=false 不重连并通知 failed；maxDelayMs 限制退避上限", async () => {
+    const disabledStates: string[] = [];
+    const p1 = new FakePort();
+    let count1 = 0;
+    const a1 = new SerialAdapter(
+      { ...base, reconnect: { enabled: false } },
+      { onData: () => {}, onSys: () => {}, onLinkState: (s) => disabledStates.push(s) },
+      () => {
+        count1 += 1;
+        return p1;
+      },
+    );
+    await a1.open();
+    p1.emit("error", new Error("unplugged"));
+    await new Promise((r) => setTimeout(r, 260));
+    expect(count1).toBe(1);
+    expect(disabledStates).toEqual(["failed"]);
+    await a1.close();
+
+    const states: string[] = [];
+    const ports: FakePort[] = [new FakePort(), new FakePort()];
+    let idx = 0;
+    const a2 = new SerialAdapter(
+      { ...base, reconnect: { enabled: true, maxDelayMs: 50 } },
+      { onData: () => {}, onSys: () => {}, onLinkState: (s) => states.push(s) },
+      () => ports[idx++]!,
+    );
+    await a2.open();
+    ports[0]!.emit("error", new Error("unplugged"));
+    await new Promise((r) => setTimeout(r, 120));
+    expect(idx).toBe(2);
+    expect(states).toEqual(["reconnecting", "running"]);
+    await a2.close();
+  });
+
+  it("旧端口的迟到事件不会把重连后的新端口引用清空", async () => {
+    const events: string[] = [];
+    const ports: FakePort[] = [new FakePort(), new FakePort()];
+    let idx = 0;
+    const a = new SerialAdapter(
+      { ...base },
+      { onData: () => {}, onSys: (e) => events.push(e) },
+      () => ports[idx++]!,
+    );
+    await a.open();
+    ports[0]!.emit("error", new Error("device unplugged"));
+    // 等待重连定时器打开第二个端口
+    await new Promise((r) => setTimeout(r, 260));
+    expect(idx).toBe(2);
+    // 旧端口再次触发 close/error 不应影响新端口
+    ports[0]!.emit("close");
+    ports[0]!.emit("error", new Error("late error"));
+    await a.write(new Uint8Array([65]));
+    expect(ports[1]!.written).toHaveLength(1);
+    await a.close();
+  });
 });

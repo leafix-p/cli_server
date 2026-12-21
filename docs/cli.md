@@ -9,11 +9,11 @@
 | 命令 | 作用 | 支持 `--url` |
 | --- | --- | --- |
 | `serve [-p 端口] [-b 地址] [-c 配置]` | 启动 broker | — |
-| `create serial COM11 -b 115200 [--name x]` | 创建串口会话 | 是 |
+| `create serial COM11 -b 115200 [--data-bits 8] [--stop-bits 1] [--parity none] [--rtscts] [--name x]` | 创建串口会话 | 是 |
 | `create shell [--shell 预设] [-a 参数]... [--cwd 目录] [--name x]` | 创建终端会话 | 是 |
 | `shells` | 列出本机可用的终端预设与解析到的路径 | 否（本地命令） |
 | `ports [--json]` | 列出 broker 主机上的串口及占用会话 | 是 |
-| `open <port> [-b 115200] [--name x] [--no-attach]` | 打开串口并接入本地终端，同端口已有会话则复用 | 是 |
+| `open <port> [-b 115200] [--data-bits 8] [--stop-bits 1] [--parity none] [--rtscts] [--name x] [--no-attach]` | 打开串口并接入本地终端，同端口已有会话则复用 | 是 |
 | `ls [--json]` | 列出会话（含 `next`，可作为 AI 初始游标） | 是 |
 | `read <id> [--cursor N] [--since N] [--follow] [--timeout ms]` | 增量读取并打印输出 | 是 |
 | `send <id> "命令" [--raw] [--wait-prompt] [--timeout ms]` | 写入并等待结果 | 是 |
@@ -51,6 +51,10 @@ node dist/index.js create shell --shell cmd --cwd <工作目录>
 | 选项 | 适用 | 说明 |
 | --- | --- | --- |
 | `-b, --baud <n>` | serial | 波特率，默认 115200（注意选项名是 `--baud`） |
+| `--data-bits <n>` | serial | 数据位，5 / 6 / 7 / 8，默认 8 |
+| `--stop-bits <n>` | serial | 停止位，1 / 2，默认 1 |
+| `--parity <mode>` | serial | 校验：`none` / `even` / `odd` / `mark` / `space`，默认 `none` |
+| `--rtscts` | serial | 启用硬件流控 RTS/CTS（默认关闭） |
 | `--name <name>` | 两者 | 会话名称 |
 | `--shell <name>` | shell | 预设 `powershell` / `pwsh` / `cmd` / `bash` / `wsl`（Linux 还有 `sh` / `zsh` 等），或可执行文件绝对路径 |
 | `--cwd <dir>` | shell | 工作目录；未指定时使用默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，默认项目根目录下的 `tmp_cli`，自动创建） |
@@ -59,7 +63,7 @@ node dist/index.js create shell --shell cmd --cwd <工作目录>
 
 - 成功时输出新会话的 JSON（与 `GET /sessions/:id` 的视图一致：`id`、`kind`、`name`、`state`、`head`、`next`、`createdBy`、`params`）。
 - 以 operator 身份创建。`create serial` **不复用**已有会话：同一端口已存在会话时返回 `409 SESSION_EXISTS`；需要复用请用 `open` 或 HTTP `?reuse=true`。
-- 创建的串口参数只有路径和波特率；`dataBits`、`stopBits`、`parity`、`rtscts` 等需通过 HTTP 创建时传入。`encoding` 目前未接通（见 [已知限制](configuration.md#已知限制)）。
+- `open` 同样支持 `--data-bits` / `--stop-bits` / `--parity` / `--rtscts`。`encoding`（`utf8` / `gbk` / `binary`）未作为 CLI 选项暴露：可通过 HTTP `POST /sessions` 的 `encoding` 字段或配置 `defaults.encoding` 指定；会话输出编码已接通。
 - shell 预设解析：`powershell` 为 Windows PowerShell 5.1；`pwsh` 为 PowerShell 7+；`cmd` 为 cmd.exe；`bash` 在 Windows 上优先 Git 安装目录下的 Git Bash，找不到再回退 PATH 中的 bash（可能是 WSL）；`wsl` 为 wsl.exe。Linux 上列出 `bash`、`sh`、`zsh`、`powershell`、`pwsh`（`cmd`、`wsl` 在 Linux 恒不可用）。可直接传包含路径分隔符的可执行文件绝对路径（Windows 下正斜杠也可用）。
 - 提示：如果 PowerShell 启动时加载 profile 较慢，可以加 `-a "-NoProfile"` 跳过。
 

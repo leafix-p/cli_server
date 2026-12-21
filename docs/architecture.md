@@ -61,7 +61,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 | `src/server/app.ts` | 组装 Fastify、静态 Web、路由、错误处理与 CSRF 兜底；解析 `agents.json`/`audit.jsonl` 路径；构造 Auth/EventHub/LeaseManager/AuditLog；`invokeRest` 内部 inject；注册 `/mcp` |
 | `src/server/auth.ts` | `Auth`：静态/会话专属/`AgentConnection` 解析为 `Identity`（actor/role/scope/limits）、Bearer-only `authenticateBearer`（供 `/mcp`）、CSRF；每请求缓存一次 |
 | `src/server/agents.ts` | `AgentConnectionStore`：持久化 `agents.json`（只存 tokenHash）、校验、原子写、轮换/吊销、`onInvalidate`、`resolveToken`、`touch(lastUsedAt)`、`agentView/activeSessions` 统计 |
-| `src/server/audit.ts` | `AuditLog`（追加 JSONL/纯内存、递归脱敏、坏行容忍、从新到旧分页）+ `registerAuditHooks`（onSend 捕获响应状态/错误码，onResponse 按路由映射动作并补记 `mcp.tool_call`） |
+| `src/server/audit.ts` | `AuditLog`（异步批量追加 JSONL、按大小轮转保留 `.1`、纯内存、递归脱敏、坏行容忍、跨 `.1`/当前文件从新到旧分页）+ `registerAuditHooks`（onSend 捕获响应状态/错误码、按路由映射动作并补记 `mcp.tool_call`，响应发出前 flush） |
 | `src/server/events.ts` | `EventHub`：7 类事件的单调 id 信封、1000 条 FIFO、独立等待者、`wait` 的 `since/next/dropped/timedOut` 算法 |
 | `src/server/policy.ts` | `canSeeSession`/`assertSessionVisible`/`assertCanDeleteSession`/`assertWriteAllowed`/`effectiveWriterPolicy`/`liveSessionCountForConnection`/`createdByFieldsFor` |
 | `src/server/service.ts` | `DefaultSessionService`：会话的实际建立与生命周期操作；可选 EventHub 发 `session_created`/`session_state`/`session_closed`；`emitsSessionEvents` 标记供假服务路由兜底 |
@@ -93,7 +93,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
   - `in`：写入会话的字节（`human` / `agent`），包括 signal 写入的字节；
   - `sys`：系统事件，数据是 `{"event":"...","detail":...}` 的 JSON 文本（`source: "system"`）。串口适配器发 `connected` / `disconnected` / `reconnecting`；终端适配器发 `started` / `exited`；服务层发 `reconnect` / `reconfigure`。
 - **解码一次，读取时不再解码**：`Session.appendOut` 在追加时用会话的解码器处理字节得到 `text` 与 `binary`；`in`/`sys` 直接用 UTF-8 解码。`binary` 的判定是“解码结果含 U+FFFD 的启发式”，原始字节始终保留在 `data` 中，读接口在 `binary: true` 时附带 base64 `data`。
-- 目前会话的解码器在创建时固定为 UTF-8（`Session` 未接收 `defaults.encoding`），`StreamingDecoder` 虽然实现了 UTF-8 流式解码、GBK 与 binary，但尚未接通到会话输出，见[已知限制](configuration.md#已知限制)。
+- 会话解码器在创建或 `--restore` 时按 `params.encoding` / `defaults.encoding` 选择 UTF-8、GBK 或 binary；`Session.appendOut` 用该流式解码器得到派生文本与 `binary` 标记，历史 `/log` 与 `/export` 仍按 UTF-8 解码原始字节。
 
 ## Ring 与游标
 
@@ -120,7 +120,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 - 每个会话创建时都会在 `<dataDir>/sessions/<sessionId>/journal.jsonl` 建 journal，并订阅该会话的**全部** chunk（`out` / `in` / `sys`），每行一个 JSON：`{seq, ts, dir, source, data(base64)}`。原始字节是唯一真实数据，文本是派生视图。
 - `append` 不同步写盘：先进内存缓冲；累计达到 64 KB 立即异步 flush，否则由一个最多 50 ms 的定时器触发。`query`、`outText`、`close` 前都会先 flush。
 - `GET /sessions/:id/log` 直接读磁盘文件（所以会话删除后、重启后仍可查历史），按 `sinceSeq`、`limit`、`grep`（UTF-8 文本子串）过滤；`GET /sessions/:id/export` 用 `Readable.from(journal.outText())` 流式吐出所有 `out` 的 UTF-8 文本，不把整个文件读进内存。
-- 会话销毁时 `close()` 会 flush 并关闭 journal，但**不删除文件**；journal 无自动轮转或过期清理。
+- 会话销毁时 `close()` 会 flush 并关闭 journal，但**不删除文件**；单个当前文件超过 `limits.journalMaxBytes`（默认 50 MiB，`0` 关闭）时轮转为 `.1`，只保留 1 份备份，`query`/`outText`/`readTail` 顺序覆盖 `.1` 与当前文件；没有按时间过期清理。
 - **会话元数据与恢复**：`SessionMetaStore`（`<dataDir>/sessions.json`，临时文件 + rename 原子写）已接入 `DefaultSessionService`：会话创建、改名/重配、`writerPolicy`/状态变化与删除时持续落盘；优雅退出时 flush journal 与元数据。`serve --restore`（桌面端内嵌引擎默认启用）启动时按元数据恢复非 `closed`/未删除会话：同 id 重建、`Journal.readTail()` 回放最近 `ringBytes` 历史到 ring 并续接 `max(meta.lastSeq, journal.lastSeq)`，串口重新打开、本地终端启动新 PTY，失败置 `failed` 保留历史；`Session.restoreHistory()` 载入历史并接续流式解码器状态。
 - 默认（不带 `--restore`）重启仍保持原有契约：会话列表为空、`seq` 从 1 重新计数、journal 文件保留供 `/log` 查询。
 
@@ -137,8 +137,8 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 
 - 打开参数：`path`、`baudRate`（服务层默认 115200）、`dataBits`（默认 8）、`stopBits`（默认 1）、`parity`（默认 none）、`rtscts`（默认 false）。
 - 错误映射：`EACCES` / `EBUSY` / `EPERM` / 消息含 `access denied` / `cannot open` → `PORT_BUSY`（409）；`ENOENT` / 消息含 `file not found` / `no such file` / `not found` → `PORT_NOT_FOUND`（404）；其它打开错误也归为 `PORT_BUSY`，`detail.cause` 带原始错误码。
-- **自动重连**：非主动关闭的情况下，端口触发 `error` 或 `close` 事件 → 发 `sys disconnected`，置空端口引用并安排重连定时器；退避 `200 ms × 2^尝试次数`，封顶 5000 ms，发 `sys reconnecting {delayMs, attempt}`；定时器到点尝试 `open()`，失败继续安排下一次；成功重置尝试计数并记录 `sys connected`。主动 `close()` 会置 `closed` 标志并取消定时器。配置里的 `serial.reconnect.*` 未接入，退避常量目前写死。
-- 自动重连只发生在适配器层，记录的是 `sys` 事件；它不改变会话的 `state`。手动重连（`POST /reconnect`）与串口重配才由服务层设置 `reconnecting` → `running`/`failed`。
+- **自动重连**：非主动关闭的情况下，端口触发 `error` 或 `close` 事件 → 发 `sys disconnected`，置空端口引用并安排重连定时器；退避 `200 ms × 2^尝试次数`，上限取 `serial.reconnect.maxDelayMs`（默认 5000 ms），发 `sys reconnecting {delayMs, attempt}`；定时器到点尝试 `open()`，失败继续安排下一次；成功重置尝试计数并记录 `sys connected`。`serial.reconnect.enabled=false` 时不重连并通知会话置 `failed`。主动 `close()` 会置 `closed` 标志并取消定时器。
+- 自动重连通过适配器 `onLinkState` 回调更新会话 `state`（`reconnecting` → `running`；重连关闭时 `failed`）并广播 `session_state`；手动重连（`POST /reconnect`）与串口重配同样由服务层设置状态。
 - 端口未打开时 `write` 抛 `BAD_REQUEST`（`serial port is not open`）。
 
 ### ShellAdapter（node-pty）
@@ -161,9 +161,9 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 | `exportStream` | 返回当前会话 journal 的 `outText()` 流（没有 journal 时 `null`） |
 | `close` | flush 并关闭 journal、关闭适配器（串口释放 / PTY kill）、`session.close()`、从注册表移除 |
 
-**串口重配**（PATCH 带 `path` 或 `baudRate`）：合并出新参数 → 先检查新设备键未被其他会话占用 → 记 `sys reconfigure` → `reconnecting` → 关旧适配器 → 新参数打开。成功则更新 `params`、重绑设备占用、回 `running`；失败则**保留原参数**并重建适配器按原参数尝试重开原端口（成功回 `running`，失败 `failed`），同时把原始错误抛给调用方。判断是否重开只看 PATCH 是否出现 `path`/`baudRate` 字段，不看值是否变化。
+**串口重配**（PATCH 带 `path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts` 任一）：合并出新参数 → 先检查新设备键未被其他会话占用 → 记 `sys reconfigure` → `reconnecting` → 关旧适配器 → 新参数打开。成功则更新 `params`、重绑设备占用、回 `running`；失败则**保留原参数**并重建适配器按原参数尝试重开原端口（成功回 `running`，失败 `failed`），同时把原始错误抛给调用方。判断是否重开只看 PATCH 是否出现上述串口连接字段，不看值是否变化。
 
-**终端重配**（PATCH 带 `shell` 或 `cwd`）：记 `sys reconfigure` → `close()` 旧 PTY（最多等 2 秒退出）→ 用新配置 `start()`。成功更新 `params` 回 `running`；失败置 `failed` 并抛错，没有旧进程回退。正在执行的命令会在旧 PTY 被关闭时结束。
+**终端重配**（PATCH 带 `shell`/`cwd`/`args` 任一）：记 `sys reconfigure` → `close()` 旧 PTY（最多等 2 秒退出）→ 用新配置 `start()`。成功更新 `params` 回 `running`；失败置 `failed` 并抛错，没有旧进程回退。正在执行的命令会在旧 PTY 被关闭时结束。
 
 ## HTTP 与鉴权层
 
@@ -176,7 +176,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 
 ### 身份与治理（`agents.ts` / `auth.ts` / `routes/agents.ts` / `routes/audit.ts`）
 
-- `AgentConnectionStore` 内存 `Map<id, AgentConnection>` + `Map<tokenHash,id>`，持久化 `agents.json`（`version:1`）。每次 create/update/rotate/revoke 先构造候选快照 → 同目录临时文件写入 → rename 原子替换，成功后才换内存；失败抛错不改内存。`load()` 严格验证记录结构/枚举/时间/tokenHash，损坏即启动失败；`touch()` 更新 `lastUsedAt` 并立即持久化，持久化失败忽略。`newToken` 生成 `ttyhub_ag_`+32 字节 base64url 并避开保留的静态 token 哈希与已有哈希。
+- `AgentConnectionStore` 内存 `Map<id, AgentConnection>` + `Map<tokenHash,id>`，持久化 `agents.json`（`version:1`）。每次 create/update/rotate/revoke 先构造候选快照 → 同目录临时文件写入 → rename 原子替换，成功后才换内存；失败抛错不改内存。`load()` 严格验证记录结构/枚举/时间/tokenHash，损坏即启动失败；`touch()` 更新 `lastUsedAt`，首次立即持久化，之后同一连接 30 秒内的认证合并写盘，持久化失败忽略。`newToken` 生成 `ttyhub_ag_`+32 字节 base64url 并避开保留的静态 token 哈希与已有哈希。
 - `AgentConnectionStore.onInvalidate(connectionId, reason)` 同步通知监听器（异常隔离）；`registerMcpHttp` 用它立即关闭该连接全部 HTTP MCP 会话。`revoke` 幂等并保留记录；`rotateToken` 重建哈希索引。
 - `buildApp` 解析 `agents.json`/`audit.jsonl` 路径：显式 `AppDeps.agentsFile/auditFile` 优先，`null` 纯内存；否则若给定 `configFile` 放其同目录；再否则纯内存（测试默认）。真实 `serve` 总传 `configFile`。
 - `AuditLog` 见下；`AuditRoute` 只读查询；`agents` 路由通过 `countActiveSessionsForConnection` 实时算 `activeSessions`，通过 `whoamiView` 输出身份能力。所有 `AppError` 新错误码与 HTTP 状态集中在 `core/errors.ts`。
@@ -201,24 +201,24 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 
 ### 审计（`audit.ts`）
 
-- `AuditLog.record` 生成 UUID/ts、递归 `sanitizeAuditDetail`（敏感键名→`[REDACTED]`、`ttyhub_ag_…`→`[REDACTED_TOKEN]`），内存模式推数组，文件模式 `appendFileSync`（首次 mkdir，旧文件末尾非换行先补 `\n`；失败忽略）。`query` 文件模式每次读取并仅接受结构合法行，内存模式直接读数组；先定位 cursor（未知 400）、过滤、反转成从新到旧、切片并计算 `next`。
-- `registerAuditHooks` 在根实例加 `onSend`/`onResponse`：`onSend` 只解析 `/api/v1/*` 的 JSON 响应拿状态/错误码并调用 `buildRouteInfo` 映射动作与白名单 detail（onSend 不中断业务）；`onResponse` 重新取缓存的 `identity`，写普通动作；若请求带合法 `x-ttyhub-mcp-tool` 且路径不在排除集合，再加一条 `mcp.tool_call`。全部异常吞掉，审计不影响响应。模板、health/login、audit、whoami、events 普通轮询、日志/导出、旧 mcp、settings/ports/shells/fs 不产生普通动作。
+- `AuditLog.record` 生成 UUID/ts、递归 `sanitizeAuditDetail`（敏感键名→`[REDACTED]`、`ttyhub_ag_…`→`[REDACTED_TOKEN]`），内存模式推数组，文件模式先入待写队列，由 50 ms 定时器/批量阈值触发异步 `flush()`（串行链，首次 mkdir，旧文件末尾非换行先补 `\n`；单文件超过 `limits.auditMaxBytes` 时先轮转为 `.1`；失败只记日志）。`query` 文件模式顺序读取 `.1`、当前文件、在途与待写批次并仅接受结构合法行，内存模式直接读数组；先定位 cursor（未知 400）、过滤、反转成从新到旧、切片并计算 `next`。
+- `registerAuditHooks` 在根实例加 `onSend`：解析 `/api/v1/*` 的 JSON 响应拿状态/错误码并调用 `buildRouteInfo` 映射动作与白名单 detail，取缓存的 `identity` 写普通动作；若请求带合法 `x-ttyhub-mcp-tool` 且路径不在排除集合，再加一条 `mcp.tool_call`；最后等待 `audit.flush()` 把本请求记录异步落盘（不阻塞事件循环）。全部异常吞掉，审计不影响响应。模板、health/login、audit、whoami、events 普通轮询、日志/导出、旧 mcp、settings/ports/shells/fs 不产生普通动作。
 
 ### Streamable HTTP MCP（`mcp/http.ts` / `mcp/local-api.ts` / `mcp/tools.ts`）
 
 - `registerMcpHttp` 在根实例注册 `/mcp` 的 POST/GET/DELETE。每个请求先 `auth.authenticateBearer(req.raw)`；失败按 401 + `WWW-Authenticate` 返回；随后用 `Mcp-Session-Id` 查 `sessions:Map<sid,Record>`（初始化时 `onsessioninitialized` 登记），校验 `tokenHash` 与 `connectionId` 双绑定。初始化无 session 头且 body 为 initialize：创建独立 `StreamableHTTPServerTransport({sessionIdGenerator: randomUUID, enableJsonResponse:true})` + `Server`（`createMcpServer(baseApi,{apiFor})`）并 `connect`，把 `raw.auth = {token,clientId,scopes,extra:{identity}}` 附给 SDK，SDK 将本次 `authInfo` 透传给工具 handler。后续请求重新认证、重新附当前 identity，再 `handleRequest`。
 - `handleRequest` 通过 `reply.hijack()` 交给原始 Node `req.raw/reply.raw`；POST 传已解析 `req.body`，GET/DELETE 不传 body。转发不 await 长挂响应，错误时尝试 JSON-RPC `-32603` 并向 Fastify 标记已接管。初始化失败（未登记）会关闭临时 transport/server 防泄漏。
 - `apiFor(toolName, extra)` 用本次 `extra.authInfo.token` 构造 `LocalApiClient`，重写 `send` 走 `RestInvoker`：app.ts 用根 `app.inject` 调 `/api/v1` + 调用者 Authorization + `x-ttyhub-mcp-tool`。所以每次工具调用都经过完整路由/鉴权/scope/配额/写策略/租约/事件/审计，与外部 REST 完全一致。
-- 失效：`agents.onInvalidate` 遍历 `allRecords` 关闭匹配连接的所有 Record（删 map、`server.close`、`transport.close`）；DELETE 由 `onsessionclosed` 清登记并关 Server。`preClose` 在所有 transport 关闭后先行 `closeAll()`（避免未结束的 GET SSE 阻塞 Fastify `server.close()`），`onClose` 再幂等兜底。MCP 会话内存态、无空闲超时、不持久化。
+- 失效：`agents.onInvalidate` 遍历 `allRecords` 关闭匹配连接的所有 Record（删 map、`server.close`、`transport.close`）；DELETE 由 `onsessionclosed` 清登记并关 Server。`preClose` 在所有 transport 关闭后先行 `closeAll()`（避免未结束的 GET SSE 阻塞 Fastify `server.close()`），`onClose` 再幂等兜底。MCP 会话内存态、默认空闲 10 分钟回收、不持久化。
 
 ## 前端要点（web/main.ts）
 
 - xterm.js + FitAddon，`scrollback: 5000`；每个打开的会话对应一个标签页。`init.snapshot` 与实时 `out` chunk 写入 xterm；不可见标签的输出先进入内存缓冲（单标签达到 512 KB 先交给 xterm，切回时一次性 flush），避免隐藏标签白白渲染。
-- 手动「重新连接」先调 `POST /reconnect`；若本地 WebSocket 不是 OPEN，则重置终端并重新建立订阅以回放快照（避免重复显示）。串口重连由服务端重开端口，终端只重建订阅。
+- 手动「重新连接」先调 `POST /reconnect`；若本地 WebSocket 不是 OPEN，则重置终端并重新建立订阅以回放快照（避免重复显示）。订阅意外断开时页面自动按 500ms 起、上限 10 秒的指数退避重连，成功后清屏回放快照。串口重连由服务端重开端口，终端只重建订阅。
 - **导出**用 `<a download>` 指向 `GET /sessions/:id/export?name=...`，在任意来源下可用。**实时保存**用 File System Access API：先 `GET /sessions/:id` 记录边界 `next`，分页（每页 5000）从 `/log` 补齐 `out` 历史写入文件；之后只把 WebSocket 中 `seq >= 边界` 的新 `out` 按约 250 ms/批、用 `keepExistingData` 写入绝对位置，保证历史与实时不重不漏；停止时会写完剩余缓冲。
-- 串口设备下拉来自 `GET /ports`，弹窗打开期间每 2 秒轮询；目录选择器来自 `GET /fs/dirs`，只在确认时把路径写回工作目录输入框；终端选区菜单挂在 `body` 顶层 `fixed` 定位，剪切只清本地选区。详见 [网页控制台](web-console.md)。
-- **智能体接入面板（`web/agents.ts` + `index.html`/`style.css`）**：独立 `<dialog id="agentsDialog">`，与旧 `main.ts` 会话逻辑解耦，通过 `AgentsPanelDeps` 注入 `getCsrf/getRole/getSessions/copyText/syncSelect/closeSelects`。面板状态机管理 `connections/templates/audit` 三个页签、表单/校验/错误映射、确认弹窗；一次性明文 token 与模板真实 token 只保存在闭包内存，不进入 localStorage/sessionStorage/URL/console；关闭、隐藏、轮换、吊销、刷新即清除。`main.ts` 只新增挂载与增强下拉注册，原会话/设置/MCP 弹窗逻辑不改。
+- 串口设备下拉来自 `GET /ports`，弹窗打开期间每 2 秒轮询；串口表单同时提供数据位/停止位/校验/硬件流控，终端下拉末尾提供自定义可执行路径与启动参数；目录选择器来自 `GET /fs/dirs`，只在确认时把路径写回工作目录输入框；终端选区菜单挂在 `body` 顶层 `fixed` 定位，剪切只清本地选区；会话内搜索（`Ctrl+F` / 右键「搜索」）在浏览器终端缓冲区内完成，不新增服务端接口。详见 [网页控制台](web-console.md)。
+- **智能体接入面板（`web/agents.ts` + `index.html`/`style.css`）**：独立 `<dialog id="agentsDialog">`，与旧 `main.ts` 会话逻辑解耦，通过 `AgentsPanelDeps` 注入 `getCsrf/getRole/getSessions/copyText/syncSelect/closeSelects`。面板状态机管理 `connections/templates/audit` 三个页签、表单/校验/错误映射、确认弹窗；新建/轮换后自动生成并直接展示当前客户端完整配置（含真实 token/env），角色/范围/配额与模板高级参数默认折叠；一次性明文 token 与模板真实 token 只保存在闭包内存，不进入 localStorage/sessionStorage/URL/console；关闭、隐藏、轮换、吊销、刷新即清除。`main.ts` 只新增挂载、空状态引导/详细用法窗口与增强下拉注册，原会话/设置/MCP 弹窗逻辑不改。
 
 ## 设计稿与实现的关系
 
-`docs/superpowers/specs/` 下的 2026-12-11 v1.1 设计文档与 `docs/superpowers/plans/` 下的实施计划是项目初期的过程稿，描述了完整蓝图；其中 `writerPolicy`/租约/审计/多客户端身份后来由 [2026-12-15 多客户端 MCP 接入与多智能体协作设计契约](superpowers/specs/2026-12-15-mcp-multi-client-design.md)（v1.0.3 冻结，实现与验收依据）落地。当前仍与早期蓝图不同的地方包括：`stripEcho` 未实现、`--restore` 与 `idleTimeoutMs` 未实现、输出编码尚未按会话接通、`serial.reconnect` 配置未接入、自动重连不改变会话 `state`、日志与审计无自动清理等。完整清单与当前行为以 [配置、数据与限制](configuration.md#已知限制) 和源码为准。
+`docs/superpowers/specs/` 下的 2026-12-11 v1.1 设计文档与 `docs/superpowers/plans/` 下的实施计划是项目初期的过程稿，描述了完整蓝图；其中 `writerPolicy`/租约/审计/多客户端身份后来由 [2026-12-15 多客户端 MCP 接入与多智能体协作设计契约](superpowers/specs/2026-12-15-mcp-multi-client-design.md)（v1.0.3 冻结，实现与验收依据）落地。早期蓝图中的 `stripEcho`、`--restore`、`idleTimeoutMs`、会话输出编码、`serial.reconnect` 配置、自动重连状态、历史日志流式查询与审计异步追加均已实现；journal/audit 支持按大小轮转并保留 1 份 `.1` 备份。仍与蓝图不同的主要是历史 `/log`/`/export` 固定 UTF-8 解码、无按时间过期清理等。完整清单与当前行为以 [配置、数据与限制](configuration.md#已知限制) 和源码为准。

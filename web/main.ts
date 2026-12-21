@@ -28,7 +28,17 @@ interface SessionInfo {
   state: string;
   head: number;
   next: number;
-  params?: { path?: string; baudRate?: number; shell?: string; cwd?: string };
+  params?: {
+    path?: string;
+    baudRate?: number;
+    dataBits?: number;
+    stopBits?: number;
+    parity?: string;
+    rtscts?: boolean;
+    shell?: string;
+    cwd?: string;
+    args?: string[];
+  };
 }
 
 interface ShellInfo {
@@ -60,9 +70,19 @@ const PORT_MANUAL_VALUE = "__ttyhub_manual_port__";
 /** 没有检测到设备时下拉里的禁用占位项（不是真实设备节点） */
 const PORT_PLACEHOLDER_VALUE = "__ttyhub_no_port__";
 const BAUD_CUSTOM_VALUE = "__ttyhub_custom_baud__";
+const SHELL_CUSTOM_VALUE = "__ttyhub_custom_shell__";
+type SerialParity = "none" | "even" | "odd" | "mark" | "space";
+const DEFAULT_DATA_BITS = 8;
+const DEFAULT_STOP_BITS = 1;
+const DEFAULT_PARITY: SerialParity = "none";
 const STORAGE_PORT = "ttyhub.lastPort";
 const STORAGE_BAUD = "ttyhub.lastBaud";
+const STORAGE_DATA_BITS = "ttyhub.lastDataBits";
+const STORAGE_STOP_BITS = "ttyhub.lastStopBits";
+const STORAGE_PARITY = "ttyhub.lastParity";
+const STORAGE_RTSCTS = "ttyhub.lastRtscts";
 const STORAGE_SHELL = "ttyhub.lastShell";
+const STORAGE_SHELL_ARGS = "ttyhub.lastShellArgs";
 const STORAGE_KIND = "ttyhub.lastKind";
 const STORAGE_THEME = "ttyhub.theme";
 /** 「记住 token」存在这里；只有用户主动勾选并登录成功才写入 */
@@ -282,6 +302,8 @@ function storedToken(): string {
 function applyRole(): void {
   const readOnly = role === "viewer";
   ($("addSession") as HTMLButtonElement).disabled = readOnly;
+  const emptyAdd = document.getElementById("emptyAddSession");
+  if (emptyAdd instanceof HTMLButtonElement) emptyAdd.disabled = readOnly;
   for (const button of document.querySelectorAll<HTMLButtonElement>(".term-btn[data-act='reconnect'], aside li .gear")) {
     button.disabled = readOnly;
   }
@@ -538,8 +560,95 @@ async function refreshShellList(): Promise<void> {
     opt.textContent = s.name;
     select.appendChild(opt);
   }
+  const custom = document.createElement("option");
+  custom.value = SHELL_CUSTOM_VALUE;
+  custom.textContent = "自定义可执行路径…";
+  select.appendChild(custom);
   if (current) select.value = current;
   syncEnhancedSelect(select);
+}
+
+/** 只在选择「自定义…」时显示可执行路径与参数输入框。 */
+function syncShellCustomFields(): void {
+  const select = $("sheetShell") as HTMLSelectElement;
+  $("shellCustomFields").hidden = select.value !== SHELL_CUSTOM_VALUE;
+}
+
+function normalizeDataBits(raw: unknown): 5 | 6 | 7 | 8 {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return n === 5 || n === 6 || n === 7 || n === 8 ? n : DEFAULT_DATA_BITS;
+}
+
+function normalizeStopBits(raw: unknown): 1 | 2 {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return n === 2 ? 2 : DEFAULT_STOP_BITS;
+}
+
+function normalizeParity(raw: unknown): SerialParity {
+  return raw === "even" || raw === "odd" || raw === "mark" || raw === "space" ? raw : DEFAULT_PARITY;
+}
+
+function readSerialParams(): { dataBits: 5 | 6 | 7 | 8; stopBits: 1 | 2; parity: SerialParity; rtscts: boolean } {
+  return {
+    dataBits: normalizeDataBits(($("sheetDataBits") as HTMLSelectElement).value),
+    stopBits: normalizeStopBits(($("sheetStopBits") as HTMLSelectElement).value),
+    parity: normalizeParity(($("sheetParity") as HTMLSelectElement).value),
+    rtscts: ($("sheetRtscts") as HTMLSelectElement).value === "true",
+  };
+}
+
+/** 拆分自定义终端参数输入：支持空白分隔、单/双引号包住含空格参数（Windows 反斜杠按字面保留）。 */
+function parseShellArgs(text: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let token = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      token = true;
+    } else if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && (text[i + 1] === '"' || text[i + 1] === "\\")) {
+        cur += text[i + 1];
+        i += 1;
+      } else cur += ch;
+      token = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      token = true;
+    } else if (/\s/.test(ch)) {
+      if (token) {
+        out.push(cur);
+        cur = "";
+        token = false;
+      }
+    } else {
+      cur += ch;
+      token = true;
+    }
+  }
+  if (quote) throw new Error("启动参数引号未闭合");
+  if (token) out.push(cur);
+  return out;
+}
+
+/** 回填已保存的参数数组；含空格/引号时加引号，保证再次解析得到同一数组。 */
+function formatShellArgs(args: string[]): string {
+  return args
+    .map((arg) => {
+      if (arg === "") return '""';
+      if (!/[\s"']/.test(arg)) return arg;
+      if (!/"/.test(arg)) {
+        const escaped = arg.replace(/\\+$/, (m) => m + m);
+        return `"${escaped}"`;
+      }
+      const escaped = arg.replace(/"/g, '\\"').replace(/\\+$/, (m) => m + m);
+      return `"${escaped}"`;
+    })
+    .join(" ");
 }
 
 const SESSION_ICON_TERMINAL =
@@ -728,6 +837,9 @@ interface TabRecord {
   /** 终端可用区域（.term-body）尺寸变化观察器；销毁标签时必须 disconnect */
   resizeObserver: ResizeObserver | null;
   ws: WebSocket | null;
+  reconnectTimer: number | null;
+  reconnectAttempt: number;
+  resetOnNextInit: boolean;
   tab: HTMLElement;
   status: HTMLElement;
   buttons: {
@@ -738,6 +850,7 @@ interface TabRecord {
   };
   saving: LiveSave | null;
   statusTimer: number | null;
+  search: TerminalSearchState;
   /** 释放这个终端选区菜单的 DOM/xterm 监听；销毁标签时必须调用 */
   disposeSelectionUi: () => void;
   /** 释放终端窗口标题（OSC 0/2）监听；销毁标签时必须调用 */
@@ -872,12 +985,31 @@ function setBarStatus(rec: TabRecord, text: string, kind: "info" | "ok" | "err" 
 }
 
 function sendWs(rec: TabRecord, message: unknown): void {
+  if ((message as { type?: string } | null)?.type === "resize" && !canWriteTerminal()) return;
   if (rec.ws && rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify(message));
 }
 
 /* ---------------------------------------------------------------- 终端选区浮动菜单 */
 
-type TerminalMenuAction = "copy" | "paste" | "cut" | "select-all";
+type TerminalMenuAction = "copy" | "paste" | "cut" | "select-all" | "search";
+
+interface TerminalSearchMatch {
+  row: number;
+  col: number;
+  length: number;
+}
+
+interface TerminalSearchState {
+  bar: HTMLDivElement;
+  input: HTMLInputElement;
+  count: HTMLSpanElement;
+  prev: HTMLButtonElement;
+  next: HTMLButtonElement;
+  close: HTMLButtonElement;
+  matches: TerminalSearchMatch[];
+  index: number;
+  query: string;
+}
 
 /** 当前菜单归属的终端；null 表示菜单未打开。动作只认这份引用，不读 activeId */
 let selectionMenuOwner: TabRecord | null = null;
@@ -1049,9 +1181,162 @@ async function runSelectionMenuAction(action: TerminalMenuAction, owner: TabReco
   if (action === "copy") return copySelectionFor(owner, false);
   if (action === "cut") return copySelectionFor(owner, true);
   if (action === "paste") return pasteClipboardInto(owner);
+  if (action === "search") {
+    openTerminalSearch(owner, owner.term.getSelection());
+    return;
+  }
   // 全选只改本地终端选区，不向 PTY 发送任何内容，也不受只读角色限制。
   owner.term.selectAll();
   refocusTerminal(owner);
+}
+
+/* ---------------------------------------------------------------- 会话内搜索 */
+
+function escapeSearchPattern(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 从 xterm 当前 buffer 逐行收集匹配；返回可传给 term.select 的行/列/单元格长度。 */
+function collectTerminalSearchMatches(term: Terminal, query: string): TerminalSearchMatch[] {
+  if (!query) return [];
+  let re: RegExp;
+  try {
+    re = new RegExp(escapeSearchPattern(query), "gi");
+  } catch {
+    return [];
+  }
+  const buffer = term.buffer.active;
+  const matches: TerminalSearchMatch[] = [];
+  for (let row = 0; row < buffer.length; row += 1) {
+    const line = buffer.getLine(row);
+    if (!line) continue;
+    const cells: { text: string; col: number; width: number }[] = [];
+    for (let col = 0; col < term.cols; col += 1) {
+      const cell = line.getCell(col);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue;
+      const chars = cell.getChars();
+      if (chars === "") continue;
+      cells.push({ text: chars, col, width });
+    }
+    while (cells.length > 0 && cells[cells.length - 1]!.text.trim() === "") cells.pop();
+    if (cells.length === 0) continue;
+    const text = cells.map((cell) => cell.text).join("");
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      const matchStart = match.index;
+      const matchEnd = match.index + match[0].length;
+      let startCol = -1;
+      let endCol = -1;
+      let cursor = 0;
+      for (const cell of cells) {
+        const nextCursor = cursor + cell.text.length;
+        if (startCol < 0 && matchStart < nextCursor) startCol = cell.col;
+        if (matchEnd <= nextCursor && matchEnd > cursor) {
+          endCol = cell.col + cell.width;
+          break;
+        }
+        cursor = nextCursor;
+      }
+      if (startCol >= 0 && endCol > startCol) matches.push({ row, col: startCol, length: endCol - startCol });
+    }
+  }
+  return matches;
+}
+
+function renderTerminalSearchState(rec: TabRecord): void {
+  const { search } = rec;
+  const total = search.matches.length;
+  if (!search.query) search.count.textContent = "";
+  else if (total === 0) search.count.textContent = "无结果";
+  else search.count.textContent = `${search.index + 1}/${total}`;
+  search.prev.disabled = total === 0;
+  search.next.disabled = total === 0;
+}
+
+function focusTerminalSearchMatch(rec: TabRecord, index: number): void {
+  const { search } = rec;
+  const match = search.matches[index];
+  if (!match) {
+    rec.term.clearSelection();
+    renderTerminalSearchState(rec);
+    return;
+  }
+  search.index = index;
+  const buffer = rec.term.buffer.active;
+  const line = Math.max(0, Math.min(buffer.baseY, match.row - Math.floor(rec.term.rows / 2)));
+  rec.term.scrollToLine(line);
+  rec.term.select(match.col, match.row, match.length);
+  renderTerminalSearchState(rec);
+}
+
+function runTerminalSearch(rec: TabRecord, mode: "query" | "next" | "prev"): void {
+  if (!terminalAlive(rec)) return;
+  const { search } = rec;
+  search.matches = collectTerminalSearchMatches(rec.term, search.query);
+  if (search.matches.length === 0) {
+    search.index = -1;
+    rec.term.clearSelection();
+    renderTerminalSearchState(rec);
+    return;
+  }
+  if (mode === "next") focusTerminalSearchMatch(rec, (search.index + 1) % search.matches.length);
+  else if (mode === "prev") focusTerminalSearchMatch(rec, search.index <= 0 ? search.matches.length - 1 : search.index - 1);
+  else focusTerminalSearchMatch(rec, 0);
+}
+
+function openTerminalSearch(rec: TabRecord, selectedOverride?: string): void {
+  if (!terminalAlive(rec) || !rec.tab.classList.contains("active")) return;
+  hideSelectionMenu();
+  const { search } = rec;
+  const raw = selectedOverride !== undefined ? selectedOverride : rec.term.getSelection();
+  // 终端搜索按单行匹配：跨行选区取第一行非空文本，避免换行拼接后搜不到。
+  const initial = (raw.split(/\r?\n/).find((line) => line.trim() !== "") ?? "").trim();
+  if (initial) {
+    search.query = initial;
+    search.input.value = initial;
+  } else if (!search.query && search.input.value) {
+    search.query = search.input.value;
+  }
+  search.bar.hidden = false;
+  search.input.focus();
+  search.input.select();
+  // 先让终端为搜索栏腾出高度，再按新的可见行数滚动定位匹配。
+  rec.fit.fit();
+  runTerminalSearch(rec, "query");
+}
+
+function closeTerminalSearch(rec: TabRecord): void {
+  if (!terminalAlive(rec)) return;
+  const { search } = rec;
+  search.bar.hidden = true;
+  search.matches = [];
+  search.index = -1;
+  renderTerminalSearchState(rec);
+  rec.term.clearSelection();
+  rec.fit.fit();
+  refocusTerminal(rec);
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+    return true;
+  }
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
+function activeTerminalForSearch(): TabRecord | null {
+  if (!activeId) return null;
+  const rec = terminals.get(activeId);
+  if (!rec || !terminalAlive(rec) || !rec.tab.classList.contains("active")) return null;
+  if (document.querySelector("#tabs > dialog.window-tab.active[open]")) return null;
+  return rec;
 }
 
 /**
@@ -1168,6 +1453,7 @@ function initTerminalSelectionMenu(): void {
     ["paste", $("termMenuPaste") as HTMLButtonElement],
     ["cut", $("termMenuCut") as HTMLButtonElement],
     ["select-all", $("termMenuSelectAll") as HTMLButtonElement],
+    ["search", $("termMenuSearch") as HTMLButtonElement],
   ];
   // 鼠标点菜单不把焦点从终端 textarea 移走，选区高亮不闪、也不触发焦点上报
   menu.addEventListener("mousedown", (ev) => ev.preventDefault());
@@ -1192,6 +1478,31 @@ function initTerminalSelectionMenu(): void {
   };
   document.addEventListener("pointerdown", dismissOutside, true);
   document.addEventListener("mousedown", dismissOutside, true);
+
+  // Ctrl+F / Cmd+F：打开当前会话内搜索；有选中文本时直接以选中内容搜索。
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.shiftKey) return;
+      if (!(ev.ctrlKey || ev.metaKey) || ev.key.toLowerCase() !== "f") return;
+      const rec = activeTerminalForSearch();
+      if (!rec) return;
+      const target = ev.target;
+      if (target === rec.search.input) {
+        ev.preventDefault();
+        rec.search.input.focus();
+        rec.search.input.select();
+        return;
+      }
+      const xtermTextarea =
+        target instanceof HTMLTextAreaElement && target.classList.contains("xterm-helper-textarea");
+      if (!xtermTextarea && isEditableElement(target)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      openTerminalSearch(rec);
+    },
+    true,
+  );
 
   // Esc 收起菜单并只把焦点还给仍在的所属终端；不把 ESC 发送给 PTY
   document.addEventListener(
@@ -1271,10 +1582,37 @@ function stopSessionOutputBlink(id: string): void {
   setRowOutputBlink(id, false);
 }
 
+const WS_RECONNECT_BASE_MS = 500;
+const WS_RECONNECT_MAX_MS = 10_000;
+
+function clearSocketReconnect(rec: TabRecord): void {
+  if (rec.reconnectTimer !== null) {
+    window.clearTimeout(rec.reconnectTimer);
+    rec.reconnectTimer = null;
+  }
+}
+
+function scheduleSocketReconnect(rec: TabRecord): void {
+  if (!terminalAlive(rec) || rec.reconnectTimer !== null) return;
+  const delay = Math.min(WS_RECONNECT_BASE_MS * 2 ** rec.reconnectAttempt, WS_RECONNECT_MAX_MS);
+  rec.reconnectAttempt += 1;
+  rec.resetOnNextInit = true;
+  const delayText = delay >= 1000 ? `${delay / 1000} 秒` : `${delay} 毫秒`;
+  setBarStatus(rec, `连接已断开，${delayText}后自动重连…`, "err");
+  rec.reconnectTimer = window.setTimeout(() => {
+    rec.reconnectTimer = null;
+    if (!terminalAlive(rec)) return;
+    attachSocket(rec);
+  }, delay);
+}
+
 /** 建立（或重建）数据订阅；重建时服务端会回放一段快照 */
 function attachSocket(rec: TabRecord): void {
+  clearSocketReconnect(rec);
+  const previous = rec.ws;
+  rec.ws = null;
   try {
-    rec.ws?.close();
+    previous?.close();
   } catch {
     /* 已经关了 */
   }
@@ -1282,6 +1620,7 @@ function attachSocket(rec: TabRecord): void {
   const ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${rec.id}`);
   rec.ws = ws;
   ws.onmessage = (ev) => {
+    if (rec.ws !== ws) return;
     let msg: { type?: string; snapshot?: string; data?: string; dir?: string; seq?: number; message?: string };
     try {
       msg = JSON.parse(ev.data) as typeof msg;
@@ -1289,7 +1628,12 @@ function attachSocket(rec: TabRecord): void {
       return;
     }
     if (msg.type === "init") {
+      const reconnected = rec.resetOnNextInit;
+      rec.reconnectAttempt = 0;
+      rec.resetOnNextInit = false;
+      if (reconnected) rec.term.reset();
       if (msg.snapshot) writeOutput(rec, b64ToBytes(msg.snapshot));
+      if (reconnected) setBarStatus(rec, "已重新连接", "ok", 3000);
     } else if (msg.type === "chunk" && msg.dir === "out" && msg.data) {
       const bytes = b64ToBytes(msg.data);
       writeOutput(rec, bytes);
@@ -1299,7 +1643,16 @@ function attachSocket(rec: TabRecord): void {
       rec.term.write(`\r\n[warn] ${msg.message}\r\n`);
     }
   };
-  ws.onopen = () => sendWs(rec, { type: "resize", cols: rec.term.cols, rows: rec.term.rows });
+  ws.onopen = () => {
+    if (rec.ws !== ws) return;
+    sendWs(rec, { type: "resize", cols: rec.term.cols, rows: rec.term.rows });
+  };
+  ws.onclose = () => {
+    if (rec.ws !== ws) return;
+    rec.ws = null;
+    if (!terminalAlive(rec)) return;
+    scheduleSocketReconnect(rec);
+  };
 }
 
 function queueLiveSave(rec: TabRecord, seq: number, text: string): void {
@@ -1484,12 +1837,15 @@ async function toggleLiveSave(rec: TabRecord): Promise<void> {
 
 async function reconnectSession(rec: TabRecord): Promise<void> {
   rec.buttons.reconnect.disabled = true;
+  clearSocketReconnect(rec);
   setBarStatus(rec, "重新连接中…");
   try {
     await api(`/api/v1/sessions/${rec.id}/reconnect`, { method: "POST", body: "{}" });
     if (!rec.ws || rec.ws.readyState !== WebSocket.OPEN) {
       // 订阅断了才重建；重建会回放快照，先清屏避免内容重复
       rec.term.reset();
+      rec.resetOnNextInit = false;
+      rec.reconnectAttempt = 0;
       attachSocket(rec);
     }
     await refreshSessions();
@@ -1498,6 +1854,12 @@ async function reconnectSession(rec: TabRecord): Promise<void> {
     setBarStatus(rec, `重连失败: ${(err as Error).message}`, "err");
   } finally {
     rec.buttons.reconnect.disabled = false;
+    if (
+      terminalAlive(rec) &&
+      (!rec.ws || rec.ws.readyState === WebSocket.CLOSED || rec.ws.readyState === WebSocket.CLOSING)
+    ) {
+      scheduleSocketReconnect(rec);
+    }
   }
 }
 
@@ -1551,8 +1913,40 @@ function createTab(s: SessionInfo): TabRecord {
   const body = document.createElement("div");
   body.className = "term-body";
 
+  const searchBar = document.createElement("div");
+  searchBar.className = "term-search";
+  searchBar.hidden = true;
+  const searchInput = document.createElement("input");
+  searchInput.type = "text";
+  searchInput.className = "term-search-input";
+  searchInput.placeholder = "在当前会话中搜索";
+  searchInput.setAttribute("aria-label", "在当前会话中搜索");
+  searchInput.autocomplete = "off";
+  searchInput.spellcheck = false;
+  const searchCount = document.createElement("span");
+  searchCount.className = "term-search-count";
+  searchCount.setAttribute("role", "status");
+  searchCount.setAttribute("aria-live", "polite");
+  const searchPrev = document.createElement("button");
+  searchPrev.type = "button";
+  searchPrev.className = "term-search-btn";
+  searchPrev.textContent = "上一个";
+  searchPrev.title = "上一个匹配（Shift+Enter）";
+  const searchNext = document.createElement("button");
+  searchNext.type = "button";
+  searchNext.className = "term-search-btn";
+  searchNext.textContent = "下一个";
+  searchNext.title = "下一个匹配（Enter）";
+  const searchClose = document.createElement("button");
+  searchClose.type = "button";
+  searchClose.className = "term-search-btn term-search-close";
+  searchClose.textContent = "×";
+  searchClose.title = "关闭搜索（Esc）";
+  searchClose.setAttribute("aria-label", "关闭搜索");
+  searchBar.append(searchInput, searchCount, searchPrev, searchNext, searchClose);
+
   bar.append(title, status, actions);
-  tab.append(bar, body);
+  tab.append(bar, body, searchBar);
   $("tabs").appendChild(tab);
 
   const term = new Terminal({
@@ -1578,11 +1972,25 @@ function createTab(s: SessionInfo): TabRecord {
     fit,
     resizeObserver: null,
     ws: null,
+    reconnectTimer: null,
+    reconnectAttempt: 0,
+    resetOnNextInit: false,
     tab,
     status,
     buttons: { reconnect, export: exportButton, save: saveButton, mcp: mcpButton },
     saving: null,
     statusTimer: null,
+    search: {
+      bar: searchBar,
+      input: searchInput,
+      count: searchCount,
+      prev: searchPrev,
+      next: searchNext,
+      close: searchClose,
+      matches: [],
+      index: -1,
+      query: "",
+    },
     disposeSelectionUi: () => {},
     disposeTitleUi: () => {},
     suppressFocusReports: false,
@@ -1601,6 +2009,25 @@ function createTab(s: SessionInfo): TabRecord {
   exportButton.onclick = () => void exportLog(rec);
   saveButton.onclick = () => void toggleLiveSave(rec);
   mcpButton.onclick = () => void openMcp(rec);
+  searchInput.addEventListener("input", () => {
+    rec.search.query = searchInput.value;
+    runTerminalSearch(rec, "query");
+  });
+  searchInput.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      runTerminalSearch(rec, ev.shiftKey ? "prev" : "next");
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeTerminalSearch(rec);
+    }
+  });
+  searchPrev.onclick = () => runTerminalSearch(rec, "prev");
+  searchNext.onclick = () => runTerminalSearch(rec, "next");
+  searchClose.onclick = () => closeTerminalSearch(rec);
 
   terminals.set(s.id, rec);
   if (typeof ResizeObserver !== "undefined") {
@@ -1656,9 +2083,14 @@ function disposeTab(id: string): void {
   }
   rec.pending = [];
   rec.pendingBytes = 0;
+  clearSocketReconnect(rec);
+  rec.reconnectAttempt = 0;
+  rec.resetOnNextInit = false;
   void stopLiveSave(rec);
+  const ws = rec.ws;
+  rec.ws = null;
   try {
-    rec.ws?.close();
+    ws?.close();
   } catch {
     /* 已关闭 */
   }
@@ -1803,6 +2235,23 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   const baud = editing?.kind === "serial" ? editing.params?.baudRate : undefined;
   ($("sheetBaud") as HTMLInputElement).value = String(baud ?? localStorage.getItem(STORAGE_BAUD) ?? DEFAULT_BAUD);
   syncBaudPreset();
+  const serialParams = editing?.kind === "serial"
+    ? {
+        dataBits: normalizeDataBits(editing.params?.dataBits),
+        stopBits: normalizeStopBits(editing.params?.stopBits),
+        parity: normalizeParity(editing.params?.parity),
+        rtscts: editing.params?.rtscts === true,
+      }
+    : {
+        dataBits: normalizeDataBits(localStorage.getItem(STORAGE_DATA_BITS)),
+        stopBits: normalizeStopBits(localStorage.getItem(STORAGE_STOP_BITS)),
+        parity: normalizeParity(localStorage.getItem(STORAGE_PARITY)),
+        rtscts: localStorage.getItem(STORAGE_RTSCTS) === "true",
+      };
+  ($("sheetDataBits") as HTMLSelectElement).value = String(serialParams.dataBits);
+  ($("sheetStopBits") as HTMLSelectElement).value = String(serialParams.stopBits);
+  ($("sheetParity") as HTMLSelectElement).value = serialParams.parity;
+  ($("sheetRtscts") as HTMLSelectElement).value = String(serialParams.rtscts);
   ($("sheetCwd") as HTMLInputElement).value = editing?.kind === "shell" ? (editing.params?.cwd ?? "") : "";
 
   const note = $("sheetNote");
@@ -1817,8 +2266,27 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   // 已有会话的 path / 记忆的端口在检测列表中就选中它，否则才进入手动输入并回填；空值自动首选空闲设备
   initializePortSelection(desiredPort.trim());
   const shellSelect = $("sheetShell") as HTMLSelectElement;
-  const wanted = editing?.kind === "shell" ? editing.params?.shell : localStorage.getItem(STORAGE_SHELL);
-  if (wanted) shellSelect.value = wanted;
+  const shellCustomInput = $("sheetShellCustom") as HTMLInputElement;
+  const shellArgsInput = $("sheetShellArgs") as HTMLInputElement;
+  const wanted = editing?.kind === "shell"
+    ? (editing.params?.shell ?? "")
+    : (localStorage.getItem(STORAGE_SHELL) ?? "");
+  const presetNames = new Set(shellCache.map((s) => s.name));
+  shellCustomInput.value = "";
+  shellArgsInput.value = "";
+  if (wanted && presetNames.has(wanted)) {
+    shellSelect.value = wanted;
+  } else if (wanted) {
+    shellSelect.value = SHELL_CUSTOM_VALUE;
+    shellCustomInput.value = wanted;
+    shellArgsInput.value = editing?.kind === "shell"
+      ? formatShellArgs(editing.params?.args ?? [])
+      : (localStorage.getItem(STORAGE_SHELL_ARGS) ?? "");
+  } else {
+    const first = shellSelect.options[0];
+    if (first) shellSelect.value = first.value;
+  }
+  syncShellCustomFields();
   syncEnhancedSelect(shellSelect);
 
   openWindowTab(dialogEl());
@@ -1860,11 +2328,16 @@ async function submitSheet(ev: Event): Promise<void> {
       }
       if (/^\d+$/.test(path)) throw new Error("请填写完整设备节点，例如 COM3 或 /dev/ttyUSB0");
       const baudRate = readBaud();
+      const serialParams = readSerialParams();
       if (editing) {
         const body: Record<string, unknown> = {};
         if (name !== (editing.name ?? "")) body.name = name;
         if (path !== (editing.params?.path ?? "")) body.path = path;
         if (baudRate !== (editing.params?.baudRate ?? DEFAULT_BAUD)) body.baudRate = baudRate;
+        if (serialParams.dataBits !== normalizeDataBits(editing.params?.dataBits)) body.dataBits = serialParams.dataBits;
+        if (serialParams.stopBits !== normalizeStopBits(editing.params?.stopBits)) body.stopBits = serialParams.stopBits;
+        if (serialParams.parity !== normalizeParity(editing.params?.parity)) body.parity = serialParams.parity;
+        if (serialParams.rtscts !== (editing.params?.rtscts === true)) body.rtscts = serialParams.rtscts;
         if (Object.keys(body).length === 0) return void dialogEl().close();
         await api(`/api/v1/sessions/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) });
         await refreshSessions();
@@ -1872,22 +2345,42 @@ async function submitSheet(ev: Event): Promise<void> {
       } else {
         const created = (await api("/api/v1/sessions?reuse=true", {
           method: "POST",
-          body: JSON.stringify({ kind: "serial", path, baudRate, ...(name ? { name } : {}) }),
+          body: JSON.stringify({ kind: "serial", path, baudRate, ...serialParams, ...(name ? { name } : {}) }),
         })) as SessionInfo;
         localStorage.setItem(STORAGE_PORT, path);
         localStorage.setItem(STORAGE_BAUD, String(baudRate));
+        localStorage.setItem(STORAGE_DATA_BITS, String(serialParams.dataBits));
+        localStorage.setItem(STORAGE_STOP_BITS, String(serialParams.stopBits));
+        localStorage.setItem(STORAGE_PARITY, serialParams.parity);
+        localStorage.setItem(STORAGE_RTSCTS, String(serialParams.rtscts));
         localStorage.setItem(STORAGE_KIND, "serial");
         await refreshSessions();
         openTab(created);
       }
     } else {
-      const shell = ($("sheetShell") as HTMLSelectElement).value;
+      const shellSelect = $("sheetShell") as HTMLSelectElement;
+      const customMode = shellSelect.value === SHELL_CUSTOM_VALUE;
+      const argsRaw = customMode ? (($("sheetShellArgs") as HTMLInputElement).value || "") : "";
+      const customPath = customMode ? (($("sheetShellCustom") as HTMLInputElement).value || "").trim() : "";
+      if (customMode && !customPath) throw new Error("请填写自定义终端的可执行文件路径");
+      const shell = customMode ? customPath : shellSelect.value;
+      const args = customMode ? parseShellArgs(argsRaw) : undefined;
       // 工作目录是完整文件系统路径：只有空字符串表示未填，非空值（含合法首尾空格）原样提交
       const cwd = ($("sheetCwd") as HTMLInputElement).value || "";
       if (editing) {
         const body: Record<string, unknown> = {};
         if (name !== (editing.name ?? "")) body.name = name;
-        if (shell && shell !== (editing.params?.shell ?? "")) body.shell = shell;
+        const prevShell = editing.params?.shell ?? "";
+        const prevArgs = editing.params?.args ?? [];
+        if (shell && shell !== prevShell) body.shell = shell;
+        if (customMode) {
+          const argsChanged =
+            args!.length !== prevArgs.length || args!.some((value, index) => value !== prevArgs[index]);
+          if (argsChanged) body.args = args;
+        } else if (prevShell && !shellCache.some((s) => s.name === prevShell) && prevArgs.length > 0) {
+          // 从自定义终端切回预设：清空旧自定义参数，避免继续传给预设终端
+          body.args = [];
+        }
         if (cwd !== (editing.params?.cwd ?? "")) body.cwd = cwd;
         if (Object.keys(body).length === 0) return void dialogEl().close();
         await api(`/api/v1/sessions/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) });
@@ -1899,11 +2392,14 @@ async function submitSheet(ev: Event): Promise<void> {
           body: JSON.stringify({
             kind: "shell",
             ...(shell ? { shell } : {}),
+            ...(args && args.length > 0 ? { args } : {}),
             ...(cwd ? { cwd } : {}),
             ...(name ? { name } : {}),
           }),
         })) as SessionInfo;
         if (shell) localStorage.setItem(STORAGE_SHELL, shell);
+        if (customMode && argsRaw) localStorage.setItem(STORAGE_SHELL_ARGS, argsRaw);
+        else localStorage.removeItem(STORAGE_SHELL_ARGS);
         localStorage.setItem(STORAGE_KIND, "shell");
         await refreshSessions();
         openTab(created);
@@ -2277,7 +2773,7 @@ const customSelectConfigs = new Map<string, CustomSelectConfig>([
     {
       heading: "SHELLS",
       optionIcon: CUSTOM_SELECT_ICONS.terminal,
-      actionValues: new Set<string>(),
+      actionValues: new Set([SHELL_CUSTOM_VALUE]),
       placeholder: "选择终端",
       minWidth: 260,
     },
@@ -2320,6 +2816,16 @@ const customSelectConfigs = new Map<string, CustomSelectConfig>([
       actionValues: new Set<string>(),
       placeholder: "选择会话范围",
       minWidth: 240,
+    },
+  ],
+  [
+    "agentsRevealTarget",
+    {
+      heading: "AGENT TOOLS",
+      optionIcon: "",
+      actionValues: new Set<string>(),
+      placeholder: "选择智能体工具",
+      minWidth: 260,
     },
   ],
   [
@@ -3048,6 +3554,9 @@ $("loginBtn").onclick = async () => {
 
 $("refresh").onclick = () => void refreshSessions();
 $("addSession").onclick = () => void openSheet("create");
+$("emptyAddSession").addEventListener("click", () => ($("addSession") as HTMLButtonElement).click());
+$("emptyOpenAgents").addEventListener("click", () => ($("openAgents") as HTMLButtonElement).click());
+$("emptyOpenUsage").addEventListener("click", () => openWindowTab($<HTMLDialogElement>("usageDialog")));
 $("logout").onclick = () => {
   // 主动退出 = 不再记住
   rememberToken("", false);
@@ -3231,6 +3740,7 @@ function openAbout(): void {
 }
 $("aboutBtn").addEventListener("click", openAbout);
 document.getElementById("desktopAbout")?.addEventListener("click", openAbout);
+$("aboutOpenUsage").addEventListener("click", () => openWindowTab($<HTMLDialogElement>("usageDialog")));
 
 document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { passive: true });
 window.addEventListener("resize", updateAsideFades);
@@ -3260,6 +3770,18 @@ portSelect.addEventListener("change", () => {
   }
   if (portSelect.value === PORT_PLACEHOLDER_VALUE) return;
   chooseDetectedPort(portSelect.value);
+});
+
+const shellSelectEl = $("sheetShell") as HTMLSelectElement;
+shellSelectEl.addEventListener("change", () => {
+  syncShellCustomFields();
+  if (shellSelectEl.value === SHELL_CUSTOM_VALUE) {
+    const input = $("sheetShellCustom") as HTMLInputElement;
+    if (!input.value.trim()) {
+      input.focus();
+      input.select();
+    }
+  }
 });
 
 const baudPreset = $("sheetBaudPreset") as HTMLSelectElement;

@@ -1,6 +1,10 @@
 export type Direction = "out" | "in" | "sys";
 export type Source = "device" | "process" | "human" | "agent" | "system";
 export type Encoding = "utf8" | "gbk" | "binary";
+export const ENCODINGS: readonly Encoding[] = ["utf8", "gbk", "binary"];
+export function isEncoding(value: unknown): value is Encoding {
+  return typeof value === "string" && (ENCODINGS as readonly string[]).includes(value);
+}
 export type Role = "operator" | "agent" | "viewer";
 
 export type SessionState =

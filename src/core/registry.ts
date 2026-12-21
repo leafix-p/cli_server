@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { AppError } from "./errors";
 import { Session } from "./session";
+import type { Encoding } from "./types";
 
 export interface RegistryOptions {
   ringBytes: number;
@@ -18,6 +19,8 @@ export interface CreateSessionInput {
   createdAt?: number;
   createdByActor?: string;
   createdByConnectionId?: string | null;
+  /** 会话输出编码；省略时 utf8。 */
+  encoding?: Encoding;
   /** 重启恢复时续接的 seq（新会话省略，从 0 开始）。 */
   startSeq?: number;
 }
@@ -60,6 +63,7 @@ export class SessionRegistry {
       createdBy: input.createdBy,
       ringBytes: this.opts.ringBytes,
       startSeq: input.startSeq,
+      encoding: input.encoding,
       createdAt: input.createdAt,
       createdByActor: input.createdByActor,
       createdByConnectionId: input.createdByConnectionId,

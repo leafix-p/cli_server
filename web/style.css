@@ -732,6 +732,32 @@ select option {
   cursor: pointer;
 }
 
+.param-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.param-grid .field {
+  margin-bottom: 0;
+}
+
+.param-grid select,
+#shellCustomFields input {
+  width: 100%;
+  min-width: 0;
+}
+
+#shellCustomFields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#shellCustomFields[hidden] {
+  display: none;
+}
+
 #sheetBaudPreset {
   width: 100%;
   min-width: 0;
@@ -1132,12 +1158,12 @@ main {
 /* 终端是嵌在工作区里的细框面板：小圆角、1px 描边、无投影 */
 .tab {
   position: absolute;
-  inset: 16px;
+  inset: 0;
   display: none;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border: 0;
+  border-radius: 0;
   background-color: var(--color-term-bg);
   box-shadow: none;
 }
@@ -1249,6 +1275,91 @@ button.term-btn[aria-pressed="true"]:active {
   padding: 0;
 }
 
+/* 会话内搜索栏：固定在终端窗口底部，打开时压缩终端高度并触发 FitAddon 重新适配 */
+.term-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 12px 6px 16px;
+  background-color: var(--color-term-bar-bg);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.term-search[hidden] {
+  display: none;
+}
+
+.term-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+}
+
+.term-search-count {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  color: var(--color-text-tertiary);
+  font: 400 12px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.term-search-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  color: var(--color-text);
+  font: 500 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.term-search-btn:hover:not(:disabled) {
+  background-color: var(--color-surface-hover);
+}
+
+.term-search-btn:disabled {
+  color: var(--color-text-disabled);
+  border-color: var(--color-border-subtle);
+  background-color: transparent;
+}
+
+.term-search-close {
+  width: 30px;
+  padding: 0;
+  font-size: 16px;
+}
+
+body.authed .term-search {
+  background-color: var(--auth-panel-bg);
+  border-top-color: var(--auth-panel-divider);
+}
+
+body.authed .term-search-count {
+  color: var(--auth-empty-fg);
+}
+
+body.authed .term-search-btn {
+  border-color: var(--auth-button-border);
+  background-color: var(--auth-button-bg);
+  color: var(--auth-button-fg);
+}
+
+body.authed .term-search-btn:hover:not(:disabled) {
+  border-color: var(--auth-button-border-hover);
+  background-color: var(--auth-button-hover);
+}
+
+body.authed .term-search-btn:disabled {
+  border-color: transparent;
+  background-color: var(--auth-button-disabled-bg);
+  color: var(--auth-button-disabled-fg);
+}
+
 .xterm {
   height: 100%;
   padding: 12px 16px 10px;
@@ -1308,15 +1419,112 @@ button.term-btn[aria-pressed="true"]:active {
   cursor: not-allowed;
 }
 
-#tabs.is-empty::after {
-  content: "从左侧选择会话，或打开一个端口";
+/* 未打开任何会话或窗口时的引导页：基本使用方法 + 详细用法文档入口 */
+.empty-guide {
+  display: none;
+}
+
+#tabs.is-empty > .empty-guide {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px;
+  border: 0;
+  border-radius: 0;
+  background-color: var(--color-term-bg);
+}
+
+.empty-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(680px, 100%);
+  min-width: 0;
+  padding: 24px 26px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.empty-guide-eyebrow {
+  margin: 0;
   color: var(--color-text-tertiary);
-  font: 400 14px/20px var(--font-ui);
-  pointer-events: none;
+  font: 600 11px/16px var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.empty-guide-card h2 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 22px/28px var(--font-ui);
+  letter-spacing: -0.01em;
+}
+
+.empty-guide-sub {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font: 400 14px/21px var(--font-ui);
+}
+
+.empty-guide-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 2px 0;
+  padding: 0 0 0 20px;
+  color: var(--color-text-secondary);
+  font: 400 13px/20px var(--font-ui);
+}
+
+.empty-guide-steps li {
+  padding-left: 4px;
+}
+
+.empty-guide-steps strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.empty-guide-steps span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.empty-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.empty-guide-doc {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font: 400 12px/18px var(--font-ui);
+}
+
+body.authed #tabs.is-empty > .empty-guide {
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: var(--auth-panel-bg);
+}
+
+body.authed .empty-guide-card {
+  background-color: var(--auth-button-bg);
+  border-color: var(--auth-panel-divider);
+}
+
+body.authed .empty-guide-card h2,
+body.authed .empty-guide-steps strong {
+  color: var(--auth-panel-title);
 }
 
 /* ---------------------------------------------------------------- 弹窗家族 */
@@ -2085,7 +2293,7 @@ dialog.sheet.about-sheet {
   }
 
   .tab {
-    inset: 12px;
+    inset: 0;
   }
 
   .term-bar {
@@ -2263,7 +2471,8 @@ dialog.sheet.about-sheet {
 
 /* 超窄屏：波特率预设与自定义上下排，避免 7 位数值被挤压 */
 @media (max-width: 420px) {
-  .baud-picker {
+  .baud-picker,
+  .param-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -3171,9 +3380,9 @@ body.authed main {
 }
 
 body.authed .tab {
-  inset: 20px;
-  border: 1px solid var(--auth-panel-border);
-  border-radius: var(--radius-xl);
+  inset: 0;
+  border: 0;
+  border-radius: 0;
   background-color: var(--auth-panel-bg);
   box-shadow: none;
 }
@@ -3233,9 +3442,11 @@ body.authed .xterm {
   padding: 16px 20px 14px;
 }
 
-body.authed #tabs.is-empty::after {
+body.authed .empty-guide-sub,
+body.authed .empty-guide-steps,
+body.authed .empty-guide-doc,
+body.authed .empty-guide-eyebrow {
   color: var(--auth-empty-fg);
-  font: 500 14px/20px var(--font-ui);
 }
 
 @media (min-width: 601px) {
@@ -3259,8 +3470,8 @@ body.authed #tabs.is-empty::after {
 
 @media (max-width: 720px) {
   body.authed .tab {
-    inset: 12px;
-    border-radius: var(--radius-xl);
+    inset: 0;
+    border-radius: 0;
   }
 
   body.authed .xterm {
@@ -4233,6 +4444,35 @@ button.agents-tab:disabled {
   color: var(--color-warn);
 }
 
+.agents-reveal-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.agents-reveal-target select {
+  flex: 0 1 300px;
+  min-width: 200px;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.agents-reveal-loading {
+  min-height: 18px;
+}
+
+.agents-reveal-config {
+  min-height: 96px;
+  max-height: 300px;
+}
+
+.agents-reveal-config:empty {
+  display: none;
+}
+
 .agents-token-row {
   display: flex;
   align-items: stretch;
@@ -4694,6 +4934,48 @@ body.authed button.ghost.agents-danger:disabled {
   grid-column: 1 / -1;
 }
 
+.agents-advanced {
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background-color: transparent;
+}
+
+.agents-advanced > summary {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  font: 500 13px/20px var(--font-ui);
+  letter-spacing: 0;
+  user-select: none;
+}
+
+.agents-advanced > summary:hover {
+  color: var(--color-text);
+}
+
+.agents-advanced[open] > summary {
+  margin-bottom: 10px;
+}
+
+.agents-advanced-grid {
+  gap: 10px 14px;
+}
+
+.agents-tpl-advanced-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .agents-tpl-advanced-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .agents-form .field-label {
   font-size: 13px;
 }
@@ -4839,6 +5121,10 @@ body.authed button.ghost.agents-danger:disabled {
   min-width: 0;
 }
 
+.agents-tpl-controls .agents-tpl-advanced {
+  grid-column: 1 / -1;
+}
+
 /* 模板页在「局域网/自定义」模式下会多出地址输入框；略收紧纵向间距，确保复制配置按钮在常见 900px 高度内无需滚动即可点击。 */
 #agentsPaneTemplates {
   gap: 6px;
@@ -4927,6 +5213,88 @@ body.authed button.ghost.agents-danger:disabled {
 
 #agentsTplContent[data-masked="true"] {
   letter-spacing: 0;
+}
+
+/* ---------------------------------------------------------------- 详细用法文档 */
+
+dialog.sheet.usage-sheet {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.usage-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font: 400 13px/21px var(--font-ui);
+}
+
+.usage-doc section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.usage-doc h3 {
+  margin: 0;
+  color: var(--color-text-strong);
+  font: 600 15px/22px var(--font-ui);
+}
+
+.usage-doc p {
+  margin: 0;
+}
+
+.usage-doc ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.usage-doc li {
+  overflow-wrap: anywhere;
+}
+
+.usage-doc strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.usage-doc code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background-color: var(--color-code-bg);
+  color: var(--color-code-text);
+  font: 500 12px/18px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.usage-doc pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--color-code-bg);
+  color: var(--color-code-text);
+  font: 400 12px/19px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.usage-doc pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.usage-doc-note {
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .agents-tpl-env {
@@ -5596,6 +5964,16 @@ body.authed .window-bar .window-title {
 @media (max-width: 720px) {
   #tabs > dialog.window-tab {
     inset: 12px;
+  }
+
+  #tabs.is-empty > .empty-guide,
+  body.authed #tabs.is-empty > .empty-guide {
+    inset: 0;
+    padding: 14px;
+  }
+
+  .empty-guide-card {
+    padding: 18px 16px;
   }
 
   body.authed #tabs > dialog.window-tab {

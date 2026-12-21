@@ -105,6 +105,82 @@ describe("会话设置（PATCH /sessions/:id）", () => {
     expect(patches).toEqual([]);
   });
 
+  it("串口高级参数与终端 args 透传并校验", async () => {
+    const serialRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: OP,
+      payload: { kind: "serial", path: "COM1", baudRate: 115200 },
+    });
+    expect(serialRes.statusCode).toBe(201);
+    const serialId = serialRes.json().id as string;
+    const patchedSerial = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/sessions/${serialId}`,
+      headers: OP,
+      payload: { dataBits: 7, stopBits: 2, parity: "even", rtscts: true },
+    });
+    expect(patchedSerial.statusCode).toBe(200);
+    expect(patches[0]).toEqual({ dataBits: 7, stopBits: 2, parity: "even", rtscts: true });
+
+    const shellId = await newSession();
+    const patchedShell = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/sessions/${shellId}`,
+      headers: OP,
+      payload: { args: ["-NoLogo", "-NoProfile"] },
+    });
+    expect(patchedShell.statusCode).toBe(200);
+    expect(patches[1]).toEqual({ args: ["-NoLogo", "-NoProfile"] });
+
+    const before = patches.length;
+    for (const payload of [
+      { dataBits: 9 },
+      { dataBits: "8" },
+      { stopBits: 3 },
+      { stopBits: "1" },
+      { parity: "bad" },
+      { parity: 1 },
+      { rtscts: "yes" },
+      { rtscts: 1 },
+      { args: "ls" },
+      { args: ["ok", 1] },
+    ]) {
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/sessions/${serialId}`,
+        headers: OP,
+        payload,
+      });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(res.json().code).toBe("BAD_REQUEST");
+    }
+    expect(patches).toHaveLength(before);
+  });
+
+  it("创建会话时校验串口细参数与 shell args", async () => {
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: OP,
+      payload: { kind: "serial", path: "COM2", dataBits: 8, stopBits: 1, parity: "none", rtscts: false },
+    });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().params).toMatchObject({ dataBits: 8, stopBits: 1, parity: "none", rtscts: false });
+    for (const payload of [
+      { kind: "serial", path: "COM3", dataBits: 9 },
+      { kind: "serial", path: "COM3", stopBits: 3 },
+      { kind: "serial", path: "COM3", parity: "bad" },
+      { kind: "serial", path: "COM3", rtscts: "yes" },
+      { kind: "shell", args: "ls" },
+      { kind: "shell", args: ["ok", 1] },
+    ]) {
+      const res = await app.inject({ method: "POST", url: "/api/v1/sessions", headers: OP, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(res.json().code).toBe("BAD_REQUEST");
+    }
+  });
+
   it("viewer 不能改设置", async () => {
     const id = await newSession();
     const res = await app.inject({
@@ -115,5 +191,38 @@ describe("会话设置（PATCH /sessions/:id）", () => {
     });
     expect(res.statusCode).toBe(403);
     expect(patches).toEqual([]);
+  });
+
+  it("创建会话时 name 与改名使用同样校验，非法值返回 400 且不创建会话", async () => {
+    for (const bad of [123, null, "", "x".repeat(65), "bad\nname"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: OP,
+        payload: { kind: "shell", name: bad },
+      });
+      expect(res.statusCode, `name=${JSON.stringify(bad)}`).toBe(400);
+      expect(res.json().code).toBe("BAD_REQUEST");
+    }
+    expect(registry.list()).toHaveLength(0);
+  });
+
+  it("创建会话时 encoding 只接受 utf8 / gbk / binary", async () => {
+    const bad = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: OP,
+      payload: { kind: "shell", encoding: "utf16" },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().code).toBe("BAD_REQUEST");
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      headers: OP,
+      payload: { kind: "shell", encoding: "gbk" },
+    });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().params.encoding).toBe("gbk");
   });
 });

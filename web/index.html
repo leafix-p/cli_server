@@ -153,7 +153,35 @@
         <ul id="sessionList"></ul>
       </div>
     </aside>
-    <main id="tabs"></main>
+    <main id="tabs">
+      <section id="emptyGuide" class="empty-guide" aria-labelledby="emptyGuideTitle">
+        <div class="empty-guide-card">
+          <p class="empty-guide-eyebrow">CLI Server</p>
+          <h2 id="emptyGuideTitle">开始使用</h2>
+          <p class="empty-guide-sub">打开一个串口或本地终端，或把会话接入到你的智能体。</p>
+          <ol class="empty-guide-steps">
+            <li>
+              <strong>添加会话</strong>
+              <span>点击左侧「添加会话」，选择调试串口（可设置波特率、数据位、停止位、校验与流控）或本地终端（预设或自定义路径）。</span>
+            </li>
+            <li>
+              <strong>操作会话</strong>
+              <span>在终端中直接输入并查看输出；会话工具栏可重新连接、导出日志、实时保存或打开该会话的 MCP 连接。</span>
+            </li>
+            <li>
+              <strong>接入智能体</strong>
+              <span>打开「智能体接入」新建连接，创建后会直接显示可复制的完整配置，粘贴给 Codex、Claude Code、Cursor、DSH 等客户端即可。</span>
+            </li>
+          </ol>
+          <div class="empty-guide-actions">
+            <button type="button" id="emptyAddSession" class="primary">添加会话</button>
+            <button type="button" id="emptyOpenAgents" class="ghost">智能体接入</button>
+            <button type="button" id="emptyOpenUsage" class="ghost">查看详细用法文档</button>
+          </div>
+          <p class="empty-guide-doc">需要完整步骤、快捷键、CLI 命令、MCP 工具与排错说明？点击「查看详细用法文档」。</p>
+        </div>
+      </section>
+    </main>
   </section>
 
   <dialog id="sessionDialog" class="sheet" aria-labelledby="sheetTitle">
@@ -197,12 +225,57 @@
           </div>
           <div id="sheetBaudHint" class="hint">点选预设立即更新；也可输入任意正整数波特率</div>
         </div>
+        <div class="param-grid">
+          <label class="field">
+            <span class="field-label">数据位</span>
+            <select id="sheetDataBits" aria-label="串口数据位">
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8" selected>8（默认）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">停止位</span>
+            <select id="sheetStopBits" aria-label="串口停止位">
+              <option value="1" selected>1（默认）</option>
+              <option value="2">2</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">校验</span>
+            <select id="sheetParity" aria-label="串口校验位">
+              <option value="none" selected>无校验 none</option>
+              <option value="even">偶校验 even</option>
+              <option value="odd">奇校验 odd</option>
+              <option value="mark">mark</option>
+              <option value="space">space</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">硬件流控</span>
+            <select id="sheetRtscts" aria-label="串口硬件流控">
+              <option value="false" selected>关闭（默认）</option>
+              <option value="true">开启 RTS/CTS</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       <div id="shellFields" hidden>
         <div class="field">
           <span class="field-label">终端</span>
           <select id="sheetShell" aria-label="本地终端类型"></select>
+        </div>
+        <div id="shellCustomFields" hidden>
+          <label class="field">
+            <span class="field-label">可执行文件路径</span>
+            <input id="sheetShellCustom" type="text" placeholder="例如 C:\Program Files\PowerShell\7\pwsh.exe 或 /bin/zsh" autocomplete="off" spellcheck="false" aria-label="自定义终端可执行文件路径" />
+          </label>
+          <label class="field">
+            <span class="field-label">启动参数（可选）</span>
+            <input id="sheetShellArgs" type="text" placeholder="多个参数用空格分隔，含空格用引号包住" autocomplete="off" spellcheck="false" aria-label="自定义终端启动参数" />
+          </label>
         </div>
         <div class="field">
           <label class="field-label" for="sheetCwd">工作目录（可选）</label>
@@ -352,20 +425,34 @@
       <section id="agentsTokenPanel" class="agents-token-panel" aria-labelledby="agentsTokenTitle" hidden>
         <div class="agents-token-head">
           <div class="agents-token-heading">
-            <h3 id="agentsTokenTitle" class="agents-token-title">新 token 仅显示这一次</h3>
+            <h3 id="agentsTokenTitle" class="agents-token-title">连接已创建：复制完整配置给智能体</h3>
             <p id="agentsTokenSub" class="agents-token-sub"></p>
           </div>
-          <span class="mcp-chip agents-token-chip" id="agentsTokenChip">一次性明文</span>
+          <span class="mcp-chip agents-token-chip" id="agentsTokenChip">仅显示一次</span>
         </div>
-        <div class="agents-token-row">
-          <code id="agentsTokenValue" class="agents-token-value" aria-label="一次性明文 token"></code>
-          <button type="button" id="agentsTokenToggle" class="ghost small" aria-pressed="true" aria-label="隐藏一次性 token">隐藏</button>
-          <button type="button" id="agentsTokenCopy" class="primary agents-token-copy">复制 token</button>
+        <label class="agents-reveal-target">
+          <span class="field-label">复制给哪个智能体工具</span>
+          <select id="agentsRevealTarget" aria-label="选择智能体工具"></select>
+        </label>
+        <div id="agentsRevealLoading" class="hint agents-reveal-loading" role="status" aria-live="polite" hidden>正在生成完整配置…</div>
+        <div id="agentsRevealErr" class="agents-err-box" role="alert" hidden></div>
+        <div id="agentsRevealMeta" class="agents-tpl-meta"></div>
+        <pre id="agentsRevealConfig" class="mcp-config agents-reveal-config" tabindex="0" aria-label="复制给智能体的完整配置" aria-busy="false"></pre>
+        <div id="agentsRevealEnvWrap" class="agents-tpl-env" hidden>
+          <div class="agents-tpl-env-head">
+            <span class="field-label">还需在运行客户端的机器上设置环境变量</span>
+            <div class="agents-tpl-env-actions">
+              <button type="button" id="agentsRevealEnvPs" class="ghost small">复制 PowerShell 设置</button>
+              <button type="button" id="agentsRevealEnvSh" class="ghost small">复制 Bash 导出</button>
+            </div>
+          </div>
+          <pre id="agentsRevealEnv" class="mcp-config agents-tpl-env-code" tabindex="0" aria-label="完整配置所需环境变量"></pre>
         </div>
-        <p class="agents-token-warn">请现在复制并保存到安全位置。关闭面板、刷新页面或点击「我已保存」后，服务端只保留哈希，无法再次查看；遗失只能轮换 token。</p>
+        <p class="agents-token-warn">完整配置包含一次性明文 token，请现在复制并保存到安全位置。关闭面板或点击「我已保存，隐藏并清除」后无法再次查看，遗失只能轮换 token。</p>
         <div class="agents-token-actions">
-          <button type="button" id="agentsTokenUseTpl" class="ghost small">用此 token 生成并复制接入配置 →</button>
-          <button type="button" id="agentsTokenDismiss" class="ghost small">我已保存，隐藏并清除</button>
+          <button type="button" id="agentsRevealCopy" class="primary">复制完整配置</button>
+          <button type="button" id="agentsTokenDismiss" class="ghost">我已保存，隐藏并清除</button>
+          <button type="button" id="agentsTokenUseTpl" class="ghost small">高级选项…</button>
         </div>
         <div id="agentsTokenMsg" class="hint agents-token-msg" role="status" aria-live="polite"></div>
       </section>
@@ -396,7 +483,7 @@
               <input id="agentsName" name="name" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如 codex-builder" aria-describedby="agentsNameHint" required />
               <span id="agentsNameHint" class="hint">1–64 个字符，不区分大小写唯一；已吊销的连接也占用其名称。</span>
             </label>
-            <div class="field">
+            <div class="field agents-field-wide">
               <span class="field-label">客户端类型</span>
               <select id="agentsClient" aria-label="客户端类型">
                 <option value="generic">通用 MCP 客户端（generic）</option>
@@ -406,43 +493,49 @@
                 <option value="codex">Codex（codex）</option>
                 <option value="cursor">Cursor（cursor）</option>
               </select>
+              <span class="hint">创建后会按该客户端直接生成可复制的完整配置。</span>
             </div>
-            <div class="field">
-              <span class="field-label">角色</span>
-              <select id="agentsRole" aria-label="角色" aria-describedby="agentsRoleHint">
-                <option value="agent">读写 · agent</option>
-                <option value="viewer">只读 · viewer</option>
-                <option value="operator">完全控制 · operator</option>
-              </select>
-              <span id="agentsRoleHint" class="hint"></span>
-            </div>
-            <div class="field">
-              <span class="field-label">会话范围</span>
-              <select id="agentsScope" aria-label="会话范围" aria-describedby="agentsScopeHint">
-                <option value="owned">仅自己创建的会话（owned）</option>
-                <option value="selected">自建 + 指定会话（selected）</option>
-                <option value="all">全部会话（all）</option>
-              </select>
-              <span id="agentsScopeHint" class="hint"></span>
-            </div>
-            <label class="field">
-              <span class="field-label">会话配额 maxSessions</span>
-              <input id="agentsMaxSessions" name="maxSessions" type="number" inputmode="numeric" min="1" max="64" step="1" value="8" autocomplete="off" aria-describedby="agentsMaxHint" />
-              <span id="agentsMaxHint" class="hint">整数 1–64，默认 8；该连接进行中的会话达到上限后拒绝新建。</span>
-            </label>
           </div>
-          <div class="field agents-sessions-field" id="agentsSessionsField" hidden>
-            <div class="field-row agents-sessions-head">
-              <span class="field-label">指定可访问的会话</span>
-              <span class="hint">scope=selected 时必填，最多 256 个；自己新建的会话自动可见。</span>
+          <details id="agentsFormAdvanced" class="agents-advanced">
+            <summary>高级设置（角色 / 会话范围 / 配额）</summary>
+            <div class="agents-form-grid agents-advanced-grid">
+              <div class="field">
+                <span class="field-label">角色</span>
+                <select id="agentsRole" aria-label="角色" aria-describedby="agentsRoleHint">
+                  <option value="agent">读写 · agent</option>
+                  <option value="viewer">只读 · viewer</option>
+                  <option value="operator">完全控制 · operator</option>
+                </select>
+                <span id="agentsRoleHint" class="hint"></span>
+              </div>
+              <div class="field">
+                <span class="field-label">会话范围</span>
+                <select id="agentsScope" aria-label="会话范围" aria-describedby="agentsScopeHint">
+                  <option value="owned">仅自己创建的会话（owned）</option>
+                  <option value="selected">自建 + 指定会话（selected）</option>
+                  <option value="all">全部会话（all）</option>
+                </select>
+                <span id="agentsScopeHint" class="hint"></span>
+              </div>
+              <label class="field">
+                <span class="field-label">会话配额 maxSessions</span>
+                <input id="agentsMaxSessions" name="maxSessions" type="number" inputmode="numeric" min="1" max="64" step="1" value="8" autocomplete="off" aria-describedby="agentsMaxHint" />
+                <span id="agentsMaxHint" class="hint">整数 1–64，默认 8；该连接进行中的会话达到上限后拒绝新建。</span>
+              </label>
             </div>
-            <div id="agentsSessionList" class="agents-session-list" role="group" aria-label="选择会话"></div>
-            <div class="agents-session-add">
-              <input id="agentsSessionAdd" type="text" autocomplete="off" spellcheck="false" placeholder="手动添加会话 id，多个用逗号或空格分隔" aria-label="手动添加会话 id" />
-              <button type="button" id="agentsSessionAddBtn" class="ghost small">添加</button>
+            <div class="field agents-sessions-field" id="agentsSessionsField" hidden>
+              <div class="field-row agents-sessions-head">
+                <span class="field-label">指定可访问的会话</span>
+                <span class="hint">scope=selected 时必填，最多 256 个；自己新建的会话自动可见。</span>
+              </div>
+              <div id="agentsSessionList" class="agents-session-list" role="group" aria-label="选择会话"></div>
+              <div class="agents-session-add">
+                <input id="agentsSessionAdd" type="text" autocomplete="off" spellcheck="false" placeholder="手动添加会话 id，多个用逗号或空格分隔" aria-label="手动添加会话 id" />
+                <button type="button" id="agentsSessionAddBtn" class="ghost small">添加</button>
+              </div>
+              <div id="agentsSessionHint" class="hint" role="status" aria-live="polite"></div>
             </div>
-            <div id="agentsSessionHint" class="hint" role="status" aria-live="polite"></div>
-          </div>
+          </details>
           <p id="agentsFormNote" class="sheet-note" hidden></p>
           <div id="agentsFormErr" class="err" role="alert" aria-live="assertive"></div>
           <div class="agents-form-foot">
@@ -471,26 +564,31 @@
             </div>
             <span id="agentsTplTransportHint" class="hint"></span>
           </div>
-          <div class="field agents-field-wide">
-            <span class="field-label">broker 地址（模板中的 url）</span>
-            <div id="agentsTplUrlMode" class="seg agents-tpl-addr-seg" role="group" aria-label="broker 地址来源">
-              <button type="button" class="seg-btn" data-urlmode="current" aria-pressed="true">当前访问地址</button>
-              <button type="button" class="seg-btn" data-urlmode="custom" aria-pressed="false">局域网 / 自定义地址</button>
+          <details class="agents-advanced agents-tpl-advanced agents-field-wide">
+            <summary>高级选项（访问地址 / 服务名 / 单会话）</summary>
+            <div class="agents-tpl-advanced-body">
+              <div class="field agents-field-wide">
+                <span class="field-label">broker 地址（模板中的 url）</span>
+                <div id="agentsTplUrlMode" class="seg agents-tpl-addr-seg" role="group" aria-label="broker 地址来源">
+                  <button type="button" class="seg-btn" data-urlmode="current" aria-pressed="true">当前访问地址</button>
+                  <button type="button" class="seg-btn" data-urlmode="custom" aria-pressed="false">局域网 / 自定义地址</button>
+                </div>
+                <input id="agentsTplUrl" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8848" aria-label="局域网或自定义 broker 基地址" aria-describedby="agentsTplUrlHint" hidden />
+                <span id="agentsTplUrlHint" class="hint"></span>
+              </div>
+              <label class="field">
+                <span class="field-label">服务名 serverName（可选）</span>
+                <input id="agentsTplServerName" type="text" autocomplete="off" spellcheck="false" placeholder="ttyhub" maxlength="32" aria-describedby="agentsTplServerHint" />
+                <span id="agentsTplServerHint" class="hint">默认 ttyhub；字母或数字开头，仅含字母、数字、-、_，最长 32 字符。</span>
+              </label>
+              <label class="field">
+                <span class="field-label">限定单会话（仅 stdio，可选）</span>
+                <input id="agentsTplSession" type="text" autocomplete="off" spellcheck="false" placeholder="留空 = 全部会话；或填会话 id" aria-describedby="agentsTplSessionHint" list="agentsTplSessionList" />
+                <datalist id="agentsTplSessionList"></datalist>
+                <span id="agentsTplSessionHint" class="hint">留空生成通用配置（全部会话）；填写会话 id 会为 stdio 桥接追加 --session。HTTP 传输不支持限定单会话。</span>
+              </label>
             </div>
-            <input id="agentsTplUrl" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8848" aria-label="局域网或自定义 broker 基地址" aria-describedby="agentsTplUrlHint" hidden />
-            <span id="agentsTplUrlHint" class="hint"></span>
-          </div>
-          <label class="field">
-            <span class="field-label">服务名 serverName（可选）</span>
-            <input id="agentsTplServerName" type="text" autocomplete="off" spellcheck="false" placeholder="ttyhub" maxlength="32" aria-describedby="agentsTplServerHint" />
-            <span id="agentsTplServerHint" class="hint">默认 ttyhub；字母或数字开头，仅含字母、数字、-、_，最长 32 字符。</span>
-          </label>
-          <label class="field">
-            <span class="field-label">限定单会话（仅 stdio，可选）</span>
-            <input id="agentsTplSession" type="text" autocomplete="off" spellcheck="false" placeholder="留空 = 全部会话；或填会话 id" aria-describedby="agentsTplSessionHint" list="agentsTplSessionList" />
-            <datalist id="agentsTplSessionList"></datalist>
-            <span id="agentsTplSessionHint" class="hint">留空生成通用配置（全部会话）；填写会话 id 会为 stdio 桥接追加 --session。HTTP 传输不支持限定单会话。</span>
-          </label>
+          </details>
         </div>
         <div class="agents-tpl-toolbar">
           <span id="agentsTplStatus" class="mcp-chip agents-tpl-chip" role="status" aria-live="polite"></span>
@@ -599,7 +697,7 @@
       </section>
 
       <div class="sheet-foot agents-foot">
-        <span id="agentsFootHint" class="hint agents-foot-hint">token 明文只在创建或轮换成功后显示一次，仅保存在当前面板内存中；关闭面板、隐藏或刷新即清除。</span>
+        <span id="agentsFootHint" class="hint agents-foot-hint">完整配置与 token 明文只在创建或轮换成功后显示一次，仅保存在当前面板内存中；关闭面板、隐藏或刷新即清除。</span>
         <button type="button" id="agentsCloseBottom" class="ghost">关闭</button>
       </div>
     </div>
@@ -698,6 +796,82 @@
     </div>
   </dialog>
 
+  <!-- 详细用法文档：无会话空状态与侧栏入口均可打开 -->
+  <dialog id="usageDialog" class="sheet usage-sheet" aria-labelledby="usageTitle" data-window-title="详细用法文档">
+    <div class="sheet-form usage-form">
+      <div class="sheet-head">
+        <h2 id="usageTitle">CLI Server 详细用法</h2>
+        <p class="sheet-sub">会话、终端操作、智能体接入与常用命令速查</p>
+      </div>
+      <div class="usage-doc">
+        <section>
+          <h3>1. 会话管理</h3>
+          <ul>
+            <li><strong>调试串口</strong>：点击左侧「添加会话」→「调试串口」，选择检测到的端口（或手动填写完整设备节点），设置波特率以及数据位、停止位、校验、硬件流控。默认 115200 8N1；同一端口已有会话时会复用已有会话。</li>
+            <li><strong>本地终端</strong>：切换到「本地终端」，选择服务端终端预设（如 PowerShell、PowerShell 7、cmd、Git Bash、WSL），或选择「自定义可执行路径…」填写任意可执行文件路径与启动参数。工作目录可留空使用默认目录，也可点击文件夹按钮选择。</li>
+            <li><strong>修改会话</strong>：点击会话行右侧齿轮打开「会话设置」。改名不影响运行；修改串口连接参数会重新打开串口，修改终端/工作目录/启动参数会重启终端进程。保存时只提交发生变化字段。</li>
+            <li><strong>重连与关闭</strong>：标签工具栏「重新连接」用于串口重开或重建终端订阅（不重启终端进程）；会话行右侧「×」关闭并销毁会话、释放设备和租约。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>2. 终端操作与日志</h3>
+          <ul>
+            <li><strong>复制 / 粘贴 / 剪切 / 全选 / 搜索</strong>：在终端中拖选文本后会自动弹出操作菜单；右键终端也可打开同一菜单。<code>viewer</code> 只能复制/全选/搜索，不能粘贴/剪切。</li>
+            <li><strong>会话内搜索</strong>：按 <code>Ctrl+F</code>（macOS 为 <code>Cmd+F</code>）或点菜单「搜索」，终端底部显示搜索栏；有选中文本时自动带入选中内容。输入即查找并高亮当前匹配，<code>Enter</code> / <code>Shift+Enter</code> 切换下一个/上一个，点 <code>×</code> 或按 <code>Esc</code> 关闭并回到终端。</li>
+            <li><strong>图片粘贴</strong>：Windows 下 Claude Code 等工具可直接按 <code>Alt+V</code>，终端会把组合键原样转发给程序，由程序读取剪贴板图片。</li>
+            <li><strong>导出日志</strong>：标签工具栏「导出日志」下载本会话 <code>out</code> 方向历史的文本文件（按 seq 顺序，UTF-8 解码）。</li>
+            <li><strong>实时保存</strong>：浏览器支持 File System Access 且页面从 <code>localhost</code>/<code>https</code> 打开时，可把历史与后续输出持续写入本地文件；局域网 <code>http://IP:8848</code> 下请改用「导出日志」。</li>
+            <li><strong>网页连接断开</strong>：页面会自动按 500ms 起、上限 10 秒的指数退避重新订阅并回放快照，也可点「重新连接」手动触发。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>3. 智能体接入（MCP）</h3>
+          <ul>
+            <li>点击侧栏「智能体接入」→「新建连接」，填写名称并选择客户端类型。角色、会话范围与配额已收在「高级设置」中，默认 <code>agent</code> / <code>owned</code> / 最多 8 个进行中会话。</li>
+            <li><strong>创建后直接复制</strong>：页面顶部会直接显示该客户端可直接使用的完整配置（包含一次性明文 token）。点击「复制完整配置」粘贴到客户端对应配置文件即可；Codex 等使用环境变量的客户端，还需复制下方环境变量设置命令。</li>
+            <li><strong>角色与范围</strong>：<code>viewer</code> 只读；<code>agent</code> 可读写并只能删除自己创建的会话；<code>operator</code> 可管理连接、查看审计并豁免写策略。<code>owned</code> 仅自建会话、<code>selected</code> 为自建+指定会话、<code>all</code> 为全部可见会话。</li>
+            <li><strong>一次性 token</strong>：明文只在创建或轮换当次显示并在关闭面板后清除；遗失只能「轮换 token」。吊销立即让旧 token 失效并断开该连接的 HTTP MCP 会话。</li>
+            <li><strong>高级选项</strong>：如需自定义 broker 地址、服务名、限定单会话或复制占位符配置，点击创建结果里的「高级选项…」或切换到「接入模板」页；模板中的真实 token 默认打码，复制时使用真值。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>4. 常用命令行</h3>
+          <pre><code>node dist/index.js serve --bind 127.0.0.1 --port 8848
+node dist/index.js create serial COM11 -b 115200 --data-bits 8 --stop-bits 1 --parity none
+node dist/index.js create shell --shell pwsh -a -NoProfile
+node dist/index.js ls
+node dist/index.js read &lt;id&gt;
+node dist/index.js send &lt;id&gt; "命令"
+node dist/index.js token
+node dist/index.js mcp --url http://127.0.0.1:8848 --token &lt;token&gt;</code></pre>
+          <p class="usage-doc-note">Windows 也可直接用项目根目录的 <code>run.cmd</code> 启动；<code>run.cmd -Status</code> 查看状态、<code>run.cmd -Stop</code> 停止。</p>
+        </section>
+        <section>
+          <h3>5. 详细文档索引</h3>
+          <ul>
+            <li><code>docs/README.md</code>：全部文档索引与常见路线。</li>
+            <li><code>docs/web-console.md</code>：网页控制台、应用内窗口、智能体接入与系统设置。</li>
+            <li><code>docs/mcp-manual.md</code>：MCP 分步教程、各客户端配置、15 个工具示例与协作演练。</li>
+            <li><code>docs/mcp.md</code> / <code>docs/http-api.md</code>：MCP 工具参数、模板字段与 REST/WS API 参考。</li>
+            <li><code>docs/cli.md</code> / <code>docs/configuration.md</code> / <code>docs/troubleshooting.md</code>：命令行、配置与数据落盘、排错。</li>
+          </ul>
+        </section>
+        <section>
+          <h3>6. 常见问题</h3>
+          <ul>
+            <li><strong>串口没有输出</strong>：核对波特率、数据位、停止位、校验与硬件流控是否和设备一致；可在会话设置里修改并重新打开串口，或检查端口是否被其他程序占用。</li>
+            <li><strong>AI 返回 401 / 403</strong>：确认客户端配置中的 token 未被轮换或吊销，并检查连接的实时角色与 scope 是否允许该操作。</li>
+            <li><strong>想查完整历史</strong>：日志保存在服务端 journal，可通过 <code>GET /api/v1/sessions/:id/log</code> 查询；会话删除后仍可按权限用 MCP <code>read_log</code> 读取。</li>
+            <li><strong>桌面端专属功能</strong>：连接管理、原生设置窗口（<code>Ctrl+,</code>）、托盘驻留与开机行为见 <code>docs/desktop.md</code>。</li>
+          </ul>
+        </section>
+      </div>
+      <div class="sheet-foot">
+        <button type="button" class="primary" data-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- 关于：页头/桌面标题栏的 i 入口打开；GitHub 仓库入口合并在关于界面中 -->
   <dialog id="aboutDialog" class="sheet about-sheet" aria-labelledby="aboutTitle" data-window-title="关于 CLI Server">
     <div class="sheet-form">
@@ -718,6 +892,19 @@
           <dd id="aboutRuntime">—</dd>
         </div>
       </dl>
+      <section class="about-repo" aria-labelledby="aboutUsageTitle">
+        <div class="about-repo-text">
+          <h3 id="aboutUsageTitle">详细用法文档</h3>
+          <p>会话操作、终端搜索、智能体接入与常用命令速查。</p>
+        </div>
+        <button type="button" id="aboutOpenUsage" class="about-repo-link" title="打开详细用法文档">
+          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M3.5 1.5h6.2L13 4.8v9.7H3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+            <path d="M9.7 1.5v3.3H13M5.8 8h4.4M5.8 10.6h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>查看详细用法文档</span>
+        </button>
+      </section>
       <section class="about-repo" aria-labelledby="aboutRepoTitle">
         <div class="about-repo-text">
           <h3 id="aboutRepoTitle">GitHub 仓库</h3>
@@ -749,6 +936,7 @@
     <button type="button" id="termMenuPaste" class="term-menu-item" data-action="paste" title="粘贴剪贴板内容到这个终端（等同 Ctrl+V）">粘贴</button>
     <button type="button" id="termMenuCut" class="term-menu-item" data-action="cut" title="复制并清除选区（不会删除终端里的内容）">剪切</button>
     <button type="button" id="termMenuSelectAll" class="term-menu-item" data-action="select-all" title="全选终端缓冲区中的文本">全选</button>
+    <button type="button" id="termMenuSearch" class="term-menu-item" data-action="search" title="搜索选中内容或整个会话（Ctrl+F）">搜索</button>
   </div>
 
   <script type="module" src="/main.ts"></script>

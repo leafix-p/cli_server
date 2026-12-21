@@ -9,6 +9,7 @@ import { compileUntilPattern, toView, waitFor, type ReadView } from "./read";
 import type { Until } from "../../core/types";
 import type { LeaseManager } from "../../core/leases";
 import { assertSessionVisible, assertWriteAllowed } from "../policy";
+import { linkInjectAbort } from "../inject-abort";
 
 export interface WriteView extends ReadView {
   written: number;
@@ -40,6 +41,57 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+const ECHO_WINDOW_MS = 200;
+
+/**
+ * 仅影响本次返回视图（不改 ring/journal）：写入后 200ms 内到达、且以本次写入内容开头的
+ * 第一段 out 输出视为 PTY/设备回显，剔除回显文本及其后的单个换行。
+ */
+function stripEchoFromView(
+  view: ReadView,
+  input: { data: string; guard: Uint8Array | null; writeAt: number },
+): ReadView {
+  if (!input.data) return view;
+  const out = view.chunks.filter((c) => c.dir === "out");
+  const first = out[0];
+  if (!first || first.ts < input.writeAt || first.ts - input.writeAt > ECHO_WINDOW_MS) return view;
+  const combined = out.map((c) => c.text ?? "").join("");
+  const candidates = [input.data];
+  if (input.guard && input.guard.length > 0) {
+    candidates.push(`\r\n${input.data}`, `\r${input.data}`, `\n${input.data}`);
+  }
+  let removeLen = 0;
+  for (const candidate of candidates) {
+    if (combined.startsWith(candidate)) {
+      removeLen = candidate.length;
+      break;
+    }
+  }
+  if (removeLen === 0) return view;
+  const lineBreak = combined.slice(removeLen).match(/^\r\n|^\r|^\n/);
+  if (lineBreak) removeLen += lineBreak[0].length;
+
+  let remaining = removeLen;
+  const chunks = view.chunks.map((chunk) => {
+    if (remaining <= 0 || chunk.dir !== "out") return chunk;
+    const text = chunk.text ?? "";
+    if (remaining >= text.length) {
+      remaining -= text.length;
+      return { ...chunk, text: "" };
+    }
+    const next = text.slice(remaining);
+    remaining = 0;
+    return { ...chunk, text: next };
+  });
+  return {
+    ...view,
+    chunks: chunks.filter(
+      (chunk, index) =>
+        !(chunk.dir === "out" && (chunk.text ?? "") === "" && (view.chunks[index]?.text ?? "") !== ""),
+    ),
+  };
+}
+
 export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
   const { auth, registry, sessions, config, locks, leases } = ctx;
 
@@ -57,6 +109,10 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
     if (body.mode !== undefined && body.mode !== "line" && body.mode !== "raw") {
       throw new AppError("BAD_REQUEST", "mode must be line or raw");
     }
+    if (body.stripEcho !== undefined && typeof body.stripEcho !== "boolean") {
+      throw new AppError("BAD_REQUEST", "stripEcho must be a boolean");
+    }
+    const stripEcho = body.stripEcho === true;
     const mode = (body.mode as "line" | "raw" | undefined) ?? "line";
     const cursor = (body.cursor as number | string | undefined) ?? session.next - 1;
 
@@ -76,6 +132,7 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
     };
     req.raw.once("aborted", onAborted);
     reply.raw.once("close", onClose);
+    const unlinkInject = linkInjectAbort(req, abort);
 
     try {
       return await leases.withRenewal(session.id, identity.actor, async () => {
@@ -87,13 +144,15 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
           mode === "line" ? endingBytes(config.defaults.lineEnding) : new Uint8Array(),
         ]);
 
-        await locks.withWriteLock(session.id, () =>
-          sessions.write(session, payload, identity.role === "agent" ? "agent" : "human"),
-        );
+        let writeAt = Date.now();
+        await locks.withWriteLock(session.id, () => {
+          writeAt = Date.now();
+          return sessions.write(session, payload, identity.role === "agent" ? "agent" : "human");
+        });
         if (identity.role === "agent") session.lineGuard.noteAgentWrite();
 
         if (body.waitFor) {
-          const view = await waitFor(
+          let view = await waitFor(
             session,
             cursor,
             {
@@ -105,15 +164,18 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
             },
             config,
           );
+          if (stripEcho) view = stripEchoFromView(view, { data, guard, writeAt });
           return { written: payload.length, ...view } as WriteView;
         }
 
         const page = session.read0(cursor, config.defaults.maxBytes, { split: false });
-        const view = toView(session, page, body.stripAnsi === true);
+        let view = toView(session, page, body.stripAnsi === true);
+        if (stripEcho) view = stripEchoFromView(view, { data, guard, writeAt });
         return { written: payload.length, ...view, matched: null, timedOut: false } as WriteView;
       });
     } finally {
       settled = true;
+      unlinkInject();
       req.raw.removeListener("aborted", onAborted);
       reply.raw.removeListener("close", onClose);
     }
@@ -133,7 +195,9 @@ export function registerWriteRoutes(app: FastifyInstance, ctx: WriteCtx): void {
       throw new AppError("BAD_REQUEST", "kind must be int or break");
     }
     assertWriteAllowed({ session, config, identity, kind: "signal", leases });
-    await leases.withRenewal(session.id, identity.actor, () => sessions.signal(session, body.kind!));
+    await leases.withRenewal(session.id, identity.actor, () =>
+      sessions.signal(session, body.kind!, identity.role === "agent" ? "agent" : "human"),
+    );
     return { ok: true, seq: session.lastSeq };
   });
 }

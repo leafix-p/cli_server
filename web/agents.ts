@@ -791,6 +791,11 @@ interface RevealState {
   token: string;
   agent: AgentView;
   created: boolean;
+  target: TemplateTarget;
+  config: RenderedTemplate | null;
+  configLoading: boolean;
+  configError: string;
+  configSeq: number;
 }
 
 interface Capabilities {
@@ -875,7 +880,6 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
   let sessionHintKind: MessageKind = "";
 
   let reveal: RevealState | null = null;
-  let tokenVisible = true;
   let tokenMsg = "";
   let tokenMsgKind: MessageKind = "";
 
@@ -1076,12 +1080,9 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
   function clearReveal(reloadTemplates: boolean): void {
     if (!reveal) return;
     reveal = null;
-    tokenVisible = true;
     tokenMsg = "";
     tokenMsgKind = "";
-    const value = byId("agentsTokenValue");
-    value.textContent = "";
-    byId("agentsTokenPanel").hidden = true;
+    renderTokenPanel();
     invalidateTemplateData();
     if (reloadTemplates && dialogOpen && activeTab === "templates" && tpl.directory && !tpl.dirError) {
       void loadTemplates();
@@ -1092,13 +1093,9 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
 
   function purgeSensitive(): void {
     reveal = null;
-    tokenVisible = true;
     tokenMsg = "";
     tokenMsgKind = "";
-    const value = byId("agentsTokenValue");
-    if (value) value.textContent = "";
-    const panel = byId("agentsTokenPanel");
-    if (panel) panel.hidden = true;
+    renderTokenPanel();
     tplContextAgent = null;
     invalidateTemplateData();
     tpl.seq += 1;
@@ -1561,14 +1558,23 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
       listMsg = { text: `已为「${view.name}」轮换 token；旧 token 已立即失效。请立即复制并保存新 token。`, kind: "ok" };
       setTplContext(view, true, true);
       invalidateTemplateData();
-      reveal = { token: data.token, agent: view, created: false };
-      tokenVisible = true;
+      reveal = {
+        token: data.token,
+        agent: view,
+        created: false,
+        target: clientToTarget(view.client),
+        config: null,
+        configLoading: false,
+        configError: "",
+        configSeq: 0,
+      };
       tokenMsg = "";
       tokenMsgKind = "";
       renderTokenPanel();
       renderTemplates();
       renderConnections();
       showRevealPanel();
+      void loadRevealConfig(reveal);
       void refreshAfterMutation();
     } catch (err) {
       if (opSeq !== mutationSeq || !dialogOpen) return;
@@ -1664,6 +1670,7 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     select("agentsScope").value = editing?.scope ?? "owned";
     input("agentsMaxSessions").value = String(editing?.limits.maxSessions ?? 8);
     input("agentsSessionAdd").value = "";
+    byId<HTMLDetailsElement>("agentsFormAdvanced").open = mode === "edit";
     for (const id of ["agentsClient", "agentsRole", "agentsScope"]) syncSelectValue(id);
     byId("agentsFormErr").textContent = "";
     byId("agentsForm").hidden = false;
@@ -1678,7 +1685,7 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     byId("agentsFormTitle").textContent = editingMode ? `编辑连接「${editing?.name ?? ""}」` : "新建连接";
     byId("agentsFormSub").textContent = editingMode
       ? "只提交修改过的字段；保存后对下一个请求立即生效，不会轮换 token。"
-      : "提交后生成连接 id 与一次性明文 token；token 只显示这一次。";
+      : "填写名称和客户端类型即可创建；创建后会在顶部直接显示可复制的完整配置。";
     const submit = button("agentsFormSubmit");
     submit.textContent = submitting ? (editingMode ? "正在保存…" : "正在创建…") : editingMode ? "保存修改" : "创建连接";
     submit.disabled = submitting;
@@ -1915,17 +1922,26 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
         closeFormState();
         if (!agents.some((item) => item.id === view.id)) agents.push(view);
         listLoaded = true;
-        listMsg = { text: `已创建连接「${view.name}」。请立即复制并保存一次性 token。`, kind: "ok" };
+        listMsg = { text: `已创建连接「${view.name}」，完整配置已生成在顶部，可直接复制给智能体。`, kind: "ok" };
         setTplContext(view, true, true);
         invalidateTemplateData();
-        reveal = { token: data.token, agent: view, created: true };
-        tokenVisible = true;
+        reveal = {
+          token: data.token,
+          agent: view,
+          created: true,
+          target: clientToTarget(view.client),
+          config: null,
+          configLoading: false,
+          configError: "",
+          configSeq: 0,
+        };
         tokenMsg = "";
         tokenMsgKind = "";
         renderTokenPanel();
         renderTemplates();
         renderConnections();
         showRevealPanel();
+        void loadRevealConfig(reveal);
         void refreshAfterMutation();
       } else {
         if (!target) return;
@@ -1980,36 +1996,181 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     } catch {
       /* 滚动失败不影响显示 */
     }
-    button("agentsTokenCopy").focus({ preventScroll: true });
+    button("agentsRevealCopy").focus({ preventScroll: true });
+  }
+
+  function populateRevealTargetSelect(): void {
+    const targetSelect = select("agentsRevealTarget");
+    const targets = (tpl.directory?.targets.map((item) => item.target) ?? [...TEMPLATE_TARGETS]).filter((target) =>
+      (TEMPLATE_TARGETS as readonly string[]).includes(target),
+    );
+    const wanted = reveal?.target ?? "generic";
+    const signature = targets.join(",");
+    if (targetSelect.dataset.options !== signature) {
+      targetSelect.replaceChildren();
+      for (const target of targets) {
+        const opt = document.createElement("option");
+        opt.value = target;
+        opt.textContent = templateTargetLabel(target);
+        targetSelect.appendChild(opt);
+      }
+      targetSelect.dataset.options = signature;
+    }
+    const selected = targets.includes(wanted) ? wanted : (targets[0] ?? "generic");
+    if (targetSelect.value !== selected) targetSelect.value = selected;
+    targetSelect.disabled = !reveal;
+    deps.syncSelect(targetSelect);
+  }
+
+  /** 创建/轮换成功后自动生成当前所选智能体工具可直接使用的完整配置，展示在顶部面板中。 */
+  async function loadRevealConfig(current: RevealState): Promise<void> {
+    if (!caps.renderRealTokenTemplates || !dialogOpen || reveal !== current) return;
+    const seq = ++current.configSeq;
+    current.configLoading = true;
+    current.configError = "";
+    current.config = null;
+    renderTokenPanel();
+    try {
+      await ensureDirectory();
+      if (!dialogOpen || reveal !== current || current.configSeq !== seq) return;
+      const target = current.target;
+      const entry = tpl.directory?.targets.find((item) => item.target === target);
+      const supported = entry?.transports ?? [...TEMPLATE_SUPPORTED[target]];
+      const transport: TemplateTransport = supported.includes("http") ? "http" : (supported[0] ?? "stdio");
+      const lan = tpl.directory?.lan;
+      const url = isLoopbackOrigin(window.location.origin) && lan?.available ? lan.url : window.location.origin;
+      const data = await request<{ templates?: unknown }>("/api/v1/mcp/templates", {
+        method: "POST",
+        body: JSON.stringify({ target, transport, url, includeToken: true, token: current.token }),
+      });
+      if (!dialogOpen || reveal !== current || current.configSeq !== seq) return;
+      const rawList = isRecord(data) && Array.isArray(data.templates) ? data.templates : null;
+      const first = rawList && rawList.length > 0 ? toRenderedTemplate(rawList[0]) : null;
+      if (!first) throw new Error("服务返回的模板为空或格式异常。");
+      current.config = first;
+      current.configLoading = false;
+      current.configError = "";
+      renderTokenPanel();
+    } catch (err) {
+      if (!dialogOpen || reveal !== current || current.configSeq !== seq) return;
+      current.configLoading = false;
+      current.configError = `生成完整配置失败：${describeError(err, "templates", role)}`;
+      renderTokenPanel();
+    }
   }
 
   function renderTokenPanel(): void {
     const panel = byId("agentsTokenPanel");
-    const value = byId("agentsTokenValue");
     const sub = byId("agentsTokenSub");
     const title = byId("agentsTokenTitle");
-    const toggle = button("agentsTokenToggle");
     const msg = byId("agentsTokenMsg");
+    const loading = byId("agentsRevealLoading");
+    const errBox = byId("agentsRevealErr");
+    const meta = byId("agentsRevealMeta");
+    const code = byId("agentsRevealConfig");
+    const envWrap = byId("agentsRevealEnvWrap");
+    const envCode = byId("agentsRevealEnv");
+    const copyBtn = button("agentsRevealCopy");
+    const envPs = button("agentsRevealEnvPs");
+    const envSh = button("agentsRevealEnvSh");
+    populateRevealTargetSelect();
     if (!reveal) {
       panel.hidden = true;
-      value.textContent = "";
       sub.textContent = "";
+      loading.hidden = true;
+      setErrorBox(errBox, "");
+      meta.replaceChildren();
+      code.textContent = "";
+      code.removeAttribute("aria-busy");
+      delete code.dataset.masked;
+      envWrap.hidden = true;
+      envCode.textContent = "";
+      copyBtn.disabled = true;
+      envPs.disabled = true;
+      envSh.disabled = true;
       msg.textContent = "";
       delete msg.dataset.kind;
       return;
     }
     panel.hidden = false;
     const agent = reveal.agent;
-    title.textContent = reveal.created ? "新连接已创建：token 仅显示这一次" : "新 token 已生成：仅显示这一次";
+    const value = reveal.config;
+    title.textContent = reveal.created ? "连接已创建：复制完整配置给智能体" : "新 token 已生成：复制完整配置给智能体";
     sub.textContent = `连接「${agent.name}」 · ${clientLabel(agent.client)}（${agent.client}） · ${roleLabel(agent.role)} · ${scopeLabel(agent.scope)} · ${agent.id}`;
-    value.textContent = tokenVisible ? reveal.token : maskToken(reveal.token);
-    value.dataset.masked = tokenVisible ? "false" : "true";
-    toggle.textContent = tokenVisible ? "隐藏" : "显示";
-    toggle.setAttribute("aria-pressed", String(tokenVisible));
-    toggle.setAttribute("aria-label", tokenVisible ? "隐藏一次性 token" : "显示一次性 token");
+    loading.hidden = !reveal.configLoading;
+    setErrorBox(errBox, reveal.configError, reveal.configError ? () => { if (reveal) void loadRevealConfig(reveal); } : undefined);
+    meta.replaceChildren();
+    if (value) {
+      const addMeta = (label: string, text: string, mono = false) => {
+        const item = el("span", "agents-tpl-meta-item");
+        item.append(el("span", "agents-tpl-meta-label", `${label} `), el(mono ? "code" : "span", undefined, text));
+        meta.appendChild(item);
+      };
+      addMeta("目标", templateTargetLabel(value.target));
+      addMeta("传输", value.transport);
+      addMeta("格式", value.format.toUpperCase());
+      if (value.location) addMeta("写入位置", value.location, true);
+      code.textContent = value.content;
+      code.dataset.masked = "false";
+    } else {
+      code.textContent = "";
+      delete code.dataset.masked;
+    }
+    code.setAttribute("aria-busy", String(reveal.configLoading));
+    const env = value?.env;
+    if (env && Object.keys(env).length > 0) {
+      envWrap.hidden = false;
+      envCode.textContent = Object.entries(env)
+        .map(([key, val]) => `${key}=${val}`)
+        .join("\n");
+    } else {
+      envWrap.hidden = true;
+      envCode.textContent = "";
+    }
+    const busy = reveal.configLoading;
+    copyBtn.disabled = !value || busy;
+    envPs.disabled = !env || busy;
+    envSh.disabled = !env || busy;
     msg.textContent = tokenMsg;
     if (tokenMsgKind) msg.dataset.kind = tokenMsgKind;
     else delete msg.dataset.kind;
+  }
+
+  async function copyRevealConfig(): Promise<void> {
+    const current = reveal;
+    const value = current?.config;
+    if (!current || !value || current.configLoading) {
+      tokenMsg = "完整配置尚未生成完成，请稍后重试。";
+      tokenMsgKind = "err";
+      renderTokenPanel();
+      return;
+    }
+    const ok = await deps.copyText(value.content);
+    if (reveal !== current) return;
+    const envTip = value.env && Object.keys(value.env).length > 0 ? " 别忘了在运行客户端的机器上设置下方环境变量。" : "";
+    tokenMsg = ok
+      ? `已复制 ${templateTargetLabel(value.target)}（${value.transport}）完整配置，包含真实 token，请妥善保管。${envTip}`.trim()
+      : "复制失败，请手动选中上方完整配置复制。";
+    tokenMsgKind = ok ? "ok" : "err";
+    renderTokenPanel();
+  }
+
+  async function copyRevealEnv(format: "ps" | "sh"): Promise<void> {
+    const current = reveal;
+    const env = current?.config?.env;
+    if (!current || !env || Object.keys(env).length === 0) return;
+    const entries = Object.entries(env);
+    const text =
+      format === "ps"
+        ? entries.map(([key, value]) => `$env:${key} = '${value.replace(/'/g, "''")}'`).join("\n")
+        : entries.map(([key, value]) => `export ${key}='${value.replace(/'/g, "'\\''")}'`).join("\n");
+    const ok = await deps.copyText(text);
+    if (reveal !== current) return;
+    tokenMsg = ok
+      ? `已复制${format === "ps" ? " PowerShell" : " Bash"}环境变量设置（含真实 token）。`
+      : "复制失败，请手动选中下方环境变量内容复制。";
+    tokenMsgKind = ok ? "ok" : "err";
+    renderTokenPanel();
   }
 
   function setTplContext(agent: AgentView | null, preferTarget: boolean, force = false): void {
@@ -2476,16 +2637,12 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     renderTemplates();
   }
 
-  async function useRevealForTemplates(): Promise<void> {
+  function useRevealForTemplates(): void {
     if (!reveal || !dialogOpen) return;
+    const target = reveal.target;
     setTplContext(reveal.agent, true, true);
+    tpl.pendingTarget = target;
     activateTab("templates", true, { preserveTemplateContext: true });
-    await ensureDirectory();
-    if (!dialogOpen || activeTab !== "templates" || !tpl.directory) return;
-    const ok = await loadTemplates();
-    if (ok && dialogOpen && activeTab === "templates" && activeTemplateToken()) {
-      await copyTemplate();
-    }
   }
 
   /* ------------------------------------------------------------ 审计 */
@@ -2755,15 +2912,9 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     listSeq += 1;
     dirSeq += 1;
     dirPromise = null;
-    if (reveal) {
-      const value = byId("agentsTokenValue");
-      value.textContent = "";
-    }
     reveal = null;
-    tokenVisible = true;
     tokenMsg = "";
     tokenMsgKind = "";
-    byId("agentsTokenPanel").hidden = true;
     agents = [];
     includeRevoked = false;
     input("agentsIncludeRevoked").checked = false;
@@ -2924,31 +3075,27 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
       addManualSessions();
     });
 
-    button("agentsTokenToggle").addEventListener("click", () => {
-      if (!reveal) return;
-      tokenVisible = !tokenVisible;
-      renderTokenPanel();
+    select("agentsRevealTarget").addEventListener("change", () => {
+      const value = select("agentsRevealTarget").value;
+      if (!reveal || !(TEMPLATE_TARGETS as readonly string[]).includes(value)) return;
+      reveal.target = value as TemplateTarget;
+      tokenMsg = "";
+      tokenMsgKind = "";
+      void loadRevealConfig(reveal);
     });
-    button("agentsTokenCopy").addEventListener("click", () => {
-      const current = reveal;
-      if (!current) return;
-      void deps.copyText(current.token).then((ok) => {
-        if (reveal !== current) return;
-        tokenMsg = ok ? "已复制 token 到剪贴板；请尽快保存到安全位置。" : "复制失败，请点击「显示」后手动选中上方 token 复制。";
-        tokenMsgKind = ok ? "ok" : "err";
-        renderTokenPanel();
-      });
-    });
+    button("agentsRevealCopy").addEventListener("click", () => void copyRevealConfig());
+    button("agentsRevealEnvPs").addEventListener("click", () => void copyRevealEnv("ps"));
+    button("agentsRevealEnvSh").addEventListener("click", () => void copyRevealEnv("sh"));
     button("agentsTokenDismiss").addEventListener("click", () => {
       const current = reveal;
       if (!current) return;
       clearReveal(true);
-      listMsg = { text: `已隐藏并清除连接「${current.agent.name}」的明文 token；之后只能通过轮换 token 获取新值。`, kind: "ok" };
+      listMsg = { text: `已隐藏并清除连接「${current.agent.name}」的明文与完整配置；之后只能通过轮换 token 获取新值。`, kind: "ok" };
       renderConnections();
       if (activeTab === "templates") renderTemplates();
       button("agentsNew").focus({ preventScroll: true });
     });
-    button("agentsTokenUseTpl").addEventListener("click", () => void useRevealForTemplates());
+    button("agentsTokenUseTpl").addEventListener("click", () => useRevealForTemplates());
 
     select("agentsTplTarget").addEventListener("change", () => {
       const value = select("agentsTplTarget").value;

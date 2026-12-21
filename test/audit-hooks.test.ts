@@ -909,7 +909,7 @@ describe("audit hooks — sessions, leases and tool calls", () => {
 });
 
 describe("GET /api/v1/audit query endpoint", () => {
-  function seedAudit(): AuditRecord[] {
+  async function seedAudit(): Promise<AuditRecord[]> {
     let tick = 1000;
     let seq = 0;
     const audit = new AuditLog(auditFile, { now: () => ++tick, newId: () => `seed-${++seq}` });
@@ -934,11 +934,13 @@ describe("GET /api/v1/audit query endpoint", () => {
       { ...base, action: "session.signal", sessionId: "s2", ok: false, status: 403, errorCode: "FORBIDDEN" },
       { ...base, action: "session.delete", sessionId: "s1", ok: false, status: 404, errorCode: "SESSION_NOT_FOUND" },
     ];
-    return inputs.map((i) => audit.record(i));
+    const records = inputs.map((i) => audit.record(i));
+    await audit.flush();
+    return records;
   }
 
   it("returns records newest-first with pagination and all documented filters", async () => {
-    const seeded = seedAudit();
+    const seeded = await seedAudit();
     const idsNewestFirst = seeded.map((r) => r.id).reverse();
 
     const all = await app.inject({ method: "GET", url: "/api/v1/audit", headers: OP });
@@ -993,7 +995,7 @@ describe("GET /api/v1/audit query endpoint", () => {
   });
 
   it("validates query parameters with 400 BAD_REQUEST", async () => {
-    const seeded = seedAudit();
+    const seeded = await seedAudit();
     const badQueries = [
       "limit=0",
       "limit=-1",
@@ -1026,7 +1028,7 @@ describe("GET /api/v1/audit query endpoint", () => {
   });
 
   it("restricts audit queries to operator role and permits operator-role AgentConnection or operator cookie", async () => {
-    seedAudit();
+    await seedAudit();
     for (const headers of [AG, VW]) {
       const res = await app.inject({ method: "GET", url: "/api/v1/audit", headers });
       expect(res.statusCode).toBe(403);
@@ -1064,7 +1066,7 @@ describe("GET /api/v1/audit query endpoint", () => {
   });
 
   it("tolerates corrupt tail/middle lines, survives restart and keeps new records after restart", async () => {
-    const seeded = seedAudit();
+    const seeded = await seedAudit();
     appendFileSync(auditFile, '{"partial": ', "utf8");
     const withCorrupt = await app.inject({ method: "GET", url: "/api/v1/audit", headers: OP });
     expect(withCorrupt.statusCode).toBe(200);

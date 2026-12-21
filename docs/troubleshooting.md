@@ -32,18 +32,17 @@ node dist/index.js ls         # 当前会话列表（含状态）
 ### 板子/设备没有输出
 
 - **波特率不对最常见**：先确认板子的调试波特率。改波特率用网页「会话设置」、PATCH 会话，或关闭后按正确波特率重建；重配会重开串口，日志继续写入同一会话。
-- **串口参数**：网页只发 8N1、无流控；设备要求其它数据位/校验/停止位/硬件流控时，用 HTTP `POST /sessions` 显式传 `dataBits` / `stopBits` / `parity` / `rtscts`，其余参数保持默认的串口可能收不到数据。
+- **串口参数**：网页、CLI（`--data-bits` / `--stop-bits` / `--parity` / `--rtscts`）、MCP `create_session`/`reconfigure_session` 与 HTTP `POST`/`PATCH /sessions` 均可设置 `dataBits` / `stopBits` / `parity` / `rtscts`；设备要求非 8N1 或硬件流控时请确认参数一致，否则可能收不到数据。已有会话可在网页「会话设置」里修改后保存（会重开串口）。
 - **试探是否还在响应**：`node dist/index.js send <id> "" --wait-prompt` 发一个空行，看是否返回提示符。注意 `prompt` 检测对串口不可靠，串口更建议看默认静默等待返回的数据，或用 `pattern` 匹配已知输出。
 - **查看是否有写入与系统事件**：用 `GET /sessions/:id/log`（包含 `out` / `in` / `sys`）；`sys` 事件可以告诉你串口是否经历过 `disconnected` / `reconnecting` / `connected`。网页终端和网页「导出日志」只呈现 `out` 方向，看不到 `sys` / `in`。
 - **是否打开了错的端口**：`ls --json` 或 `GET /sessions/:id` 检查 `params.path`、`params.baudRate`。
 
 ### 中文乱码
 
-当前会话输出**固定按 UTF-8 解码**：`defaults.encoding` 配置项、创建请求里的 `encoding` 字段尚未接通到会话（`StreamingDecoder` 虽已实现 GBK/binary，但未接入）。如果设备输出的是 GBK 等编码，网页/读取得到的中文可能显示为替换字符，原始字节仍完整保存在 journal 的 base64 `data` 中。
+会话输出编码由创建请求的 `encoding` 或 `defaults.encoding` 决定，支持 `utf8` / `gbk` / `binary`（例如设备输出 GBK 中文时创建 `{"kind":"serial","path":"COM11","encoding":"gbk"}`）。历史 `/log`、`/export` 仍按 UTF-8 解码 journal 原始字节；GBK 历史需离线按原始字节解码。
 
-- 优先把设备/终端侧输出切到 UTF-8。
-- 无法切换时，可以停服后或直接读取 `<dataDir>/sessions/<id>/journal.jsonl`，把每行 `data` 从 base64 还原成原始字节后按 GBK 解码做离线分析。这是临时办法，不是在线实时转码。
-- 不要把旧文档里“HTTP 创建传 `encoding:"gbk"`”当成本版本可用的办法。
+- 优先把设备/终端侧输出切到 UTF-8；无法切换时创建会话时指定 `encoding:"gbk"`。
+- 历史日志或导出内容乱码时，读取 `<dataDir>/sessions/<id>/journal.jsonl`，把每行 `data` 从 base64 还原成原始字节后按实际编码离线解码。
 
 ### 终端预设解析不对（如 `bash` 进了 WSL）
 
@@ -121,7 +120,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### 写入了但没等到 / 被策略拒绝 / 看不到事件
 
-- `timedOut:true` 不是失败：已收到的输出在 `chunks`，用返回 `cursor` 续读即可。等待期间租约由服务端续，无需客户端额外心跳；直连 REST/WS 客户端断开后等待结束并清理续租定时器。**注意**：经 HTTP MCP `/mcp` 调用 `write_session`/`wait_events` 时，外层 HTTP 断开目前不会取消内嵌等待，可能持续到 `timeoutMs` 且期间继续续租；HTTP MCP 调用方应设合理超时，掉线后需要立刻让出租约由 operator 执行 `release {force:true}` 或等待 TTL 过期。
+- `timedOut:true` 不是失败：已收到的输出在 `chunks`，用返回 `cursor` 续读即可。等待期间租约由服务端续，无需客户端额外心跳；直连 REST/WS 或经 HTTP MCP `/mcp` 的外层请求断开后，等待都会结束并清理续租定时器；需要立刻让出租约仍可由 operator 执行 `release {force:true}` 或等待 TTL 过期。
 - 租约被意外长期占用且不确定原 HTTP MCP 调用方是否还活着：用 operator 查询 `GET /sessions/:id/lease`，确认后可 `lease_session({action:"release",force:true})` / `POST .../release {"force":true}` 强制释放。强制释放不会取消已经在途的写入，但之后自动续租不会复活租约。
 - 写策略按**实时角色**判定：`AgentConnection` 被改成 `operator` 后立即豁免 `human-only`/`exclusive-lease` 要求，降为 `viewer` 则写入/信号直接 `403 FORBIDDEN`、读写工具可见性由 scope 决定。角色改动不轮换 token。
 - `GET /events` 默认 `timeoutMs=0` 立即返回；`wait_events` 默认 `timeoutMs=25000` 会挂起，`timedOut:true, events:[]` 表示期限到没匹配事件。每次用响应 `next` 作为下次 `since`；`since` 省略只看请求后的新事件，`since=0` 才回放当前缓冲。`kinds`/`sessionId` 写错会 400 或过滤为空。
@@ -154,7 +153,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 - 审计查询仅实时 operator；页签默认对非 operator 隐藏，直接 `GET /api/v1/audit` 也 403。确认当前 `/whoami` 的 `role`。
 - 只有契约覆盖的请求才写普通审计：agents 管理（含 list/get）、会话 create/delete/rename/reconfigure/reconnect/read/write/signal、租约四操作；模板、`/whoami`、`/events` 普通轮询、日志/导出、旧 MCP、设置等不写。MCP 工具调用通过 `x-ttyhub-mcp-tool` 额外记 `mcp.tool_call`（本地缺 id/未知工具未触达 REST 不记）。`/mcp` 外层 initialize/tools/list 不记。
-- `audit.jsonl` 默认在配置文件同目录（`~/.ttyhub/audit.jsonl`，`serve -c` 时为该文件同目录）；未传 `configFile`/`auditFile` 的嵌入式 `buildApp` 是纯内存。重启后文件仍在；手动损坏尾行会被跳过，新记录自动从新行开始。文件只增不减，必要时停服归档。
+- `audit.jsonl` 默认在配置文件同目录（`~/.ttyhub/audit.jsonl`，`serve -c` 时为该文件同目录）；未传 `configFile`/`auditFile` 的嵌入式 `buildApp` 是纯内存。重启后文件仍在；手动损坏尾行会被跳过，新记录自动从新行开始。当前文件超过 `limits.auditMaxBytes`（默认 10 MiB）时轮转为 `audit.jsonl.1` 并只保留 1 份旧备份；`GET /api/v1/audit` 会同时查询 `.1` 与当前文件。仍建议停服后定期归档。
 - 写入内容只记 `dataPreview`（前 200 个 Unicode 码点 + 是否截断）；token/请求头不会出现在审计，`ttyhub_ag_…` 字面量会被替换为 `[REDACTED_TOKEN]`。
 
 ## 网页控制台
@@ -167,7 +166,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### 终端不动了 / 不刷新
 
-网页的 WebSocket 断开后不会自动重新订阅。点该标签的「重新连接」：本地终端只重建订阅并回放快照，不重启进程；串口会关闭并重开一次端口。若服务已停止，先重新启动并创建会话。刚在会话设置里改了连接参数时，标签栏会显示「串口配置已更新」/「终端配置已更新」。
+网页的 WebSocket 断开后会自动按 500ms 起、上限 10 秒的指数退避重新订阅，状态栏会显示重连提示；也可点该标签的「重新连接」手动触发。手动重连本地终端只重建订阅并回放快照，不重启进程；串口会关闭并重开一次端口。若服务已停止，先重新启动并创建会话。刚在会话设置里改了连接参数时，标签栏会显示「串口配置已更新」/「终端配置已更新」。
 
 ### 添加会话看不到串口 / 串口列表没更新
 
@@ -195,7 +194,7 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 - `failed`：串口重配/手动重连失败，或终端重配启动新进程失败。检查设备连接、端口是否被占用、参数与 shell 路径后重试。串口重配失败时服务端已尝试用旧参数恢复原端口，恢复不了才 `failed`。
 - `closed`：终端进程已退出。`POST /reconnect`（网页「重新连接」）对本地终端**不会**重启进程；在「会话设置」里重新保存终端配置（可改回同样的 shell/cwd）会重启一个新终端进程，或直接删除后新建会话。
-- 串口**意外断开**时适配器会自动重连并记录 `sys` 事件，但列表里的 `state` 未必变成 `failed`/`reconnecting`；判断实际是否恢复可看 `/log` 里有没有 `connected`，或直接读/写试探。手动「重新连接」串口会强制关闭再重开一次。
+- 串口**意外断开**时适配器会按 `serial.reconnect` 配置自动重连，记录 `sys` 事件并更新会话 `state`（重连中 `reconnecting`、成功 `running`、关闭重连时 `failed`）；也可看 `/log` 里有没有 `connected`，或直接读/写试探。手动「重新连接」串口会强制关闭再重开一次。
 
 ### 保存会话设置后命令被中断
 
@@ -232,7 +231,7 @@ MCP 工具出错时返回 `isError: true` 的文本（例如 `ApiError: FORBIDDE
 
 ### 中文输出乱码
 
-同上文[中文乱码](#中文乱码)：会话输出当前固定 UTF-8 解码，`encoding` 未接通。
+同上文[中文乱码](#中文乱码)：创建会话时用 `encoding` 指定 `utf8` / `gbk` / `binary`；历史 `/log`、`/export` 仍按 UTF-8 解码。
 
 ## 构建与运行
 

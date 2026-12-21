@@ -5,11 +5,13 @@ import { Journal } from "../../core/journal";
 import type { SessionRegistry } from "../../core/registry";
 import type { Auth } from "../auth";
 import { canSeeSession } from "../policy";
+import type { SessionService } from "../service";
 
 export interface LogCtx {
   auth: Auth;
   config: AppConfig;
   registry: SessionRegistry;
+  sessions: SessionService;
 }
 
 const ID_RE = /^[a-z0-9]{1,24}$/i;
@@ -50,8 +52,9 @@ export function registerLogRoutes(app: FastifyInstance, ctx: LogCtx): void {
       if (typeof q.grep !== "string") throw new AppError("BAD_REQUEST", "grep must be a single string");
       grep = q.grep;
     }
-    const journal = new Journal(ctx.config.dataDir, id);
-    const rows = await journal.query(sinceSeq, limit, grep);
+    const rows = ctx.sessions.queryLog
+      ? await ctx.sessions.queryLog(id, sinceSeq, limit, grep)
+      : await new Journal(ctx.config.dataDir, id, { createDir: false }).query(sinceSeq, limit, grep);
     return {
       chunks: rows.map((r) => ({
         seq: r.seq,

@@ -26,7 +26,7 @@ CLI Server 让 AI 与多个智能体、人看同一条设备流。AI 有两类�
 - `role`：`viewer` 只读；`agent` 读写但 `AgentConnection` 只能删除自己创建的会话；`operator` 可管理连接、查看审计、生成含真实 token 的模板，并豁免 `writerPolicy`（谨慎授予）。**注意**：静态 `agent` token 仍是旧的全局权限，要严格隔离请给每个智能体独立连接。
 - 配额：`AgentConnection`（含 operator 角色连接）新建会话时统计该连接名下仍处于 `starting/running/reconnecting` 的会话数，达到 `limits.maxSessions` 返回 `429 AGENT_LIMIT_REACHED`；`closed/failed` 不占额；`reuse=true` 命中不占新额；静态 token 不受此限制。
 - 修改角色/范围/配额**不轮换 token**，下一个请求立即生效（已建立的 HTTP MCP 会话同样实时）；轮换后旧 token 立即失效；吊销后旧 token 得 `401 AGENT_REVOKED` 且已建立的 HTTP MCP 会话（含 GET SSE）立即关闭；已吊销记录保留、名称仍占用、不可 PATCH/rotate。吊销连接不会销毁它已创建的会话。
-- token 格式 `ttyhub_ag_` + 43 位 base64url（256 位熵），只存 sha256；`agents.json` 与当前配置文件同目录，原子写；列表/详情/PATCH/DELETE/审计均不含明文或哈希。`lastUsedAt` 在成功认证时更新并持久化。
+- token 格式 `ttyhub_ag_` + 43 位 base64url（256 位熵），只存 sha256；`agents.json` 与当前配置文件同目录，原子写；列表/详情/PATCH/DELETE/审计均不含明文或哈希。`lastUsedAt` 在成功认证时更新，首次立即持久化，之后 30 秒内的认证合并写盘。
 
 ## MCP Streamable HTTP 入口 `/mcp`
 
@@ -74,17 +74,17 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 
 | 工具 | 作用 | 关键参数（省略 `id` 时 stdio 用 `--session` 默认会话；HTTP 必须显式） |
 | --- | --- | --- |
-| `create_session` | 创建串口或终端会话 | `kind`（必填，`serial` / `shell`）；串口 `path`、`baudRate`、`name`、`reuse`；终端 `shell`、`args`、`cwd`、`cols`、`rows`、`name` |
+| `create_session` | 创建串口或终端会话 | `kind`（必填，`serial` / `shell`）；串口 `path`、`baudRate`、`dataBits?`（5/6/7/8）、`stopBits?`（1/2）、`parity?`（none/even/odd/mark/space）、`rtscts?`、`encoding?`（utf8/gbk/binary）、`writerPolicy?`（shared/exclusive-lease/human-only）、`name`、`reuse`；终端 `shell`、`args`、`cwd`、`cols`、`rows`、`encoding?`、`writerPolicy?`、`name` |
 | `list_ports` | 列出 broker 主机串口及占用 | 无 |
 | `list_sessions` | 列出**调用者可见**的会话，含 `id/state/head/next/createdBy/createdByConnectionId/createdAt/lastActivityAt/lastOutputAt/writerPolicy/lease` 等 | 无 |
 | `read_session` | 增量读或尾部读最近 N 行，返回 JSON 文本 | `id?`、`cursor?`（默认 0）、`silence?`、`pattern?`、`timeout?`（默认 25000）、`maxBytes?`、`stripAnsi?`（默认 false）、`tailLines?`（1–5000） |
-| `write_session` | 写入并可选等待输出 | `data`（必填）、`id?`、`mode?`（`line` 默认 / `raw`）、`waitPrompt?`、`pattern?`、`timeoutMs?`（默认 10000） |
+| `write_session` | 写入并可选等待输出 | `data`（必填）、`id?`、`mode?`（`line` 默认 / `raw`）、`waitPrompt?`、`pattern?`、`silence?`（毫秒，>0 生效）、`timeoutMs?`（默认 10000）、`cursor?`、`stripAnsi?`、`stripEcho?`（剔除 200ms 内以写入内容开头的回显，仅影响返回文本） |
 | `signal_session` | 发送 Ctrl-C（`0x03`）或 break（`0x00`） | `kind`（必填，`int` / `break`）、`id?` |
 | `close_session` | 关闭并销毁会话，释放设备 | `id?` |
 | `wait_events` | 事件长轮询 | `since?`、`kinds?`（事件名数组，见下）、`sessionId?`、`timeoutMs?`（默认 25000，REST 上限 30000）、`limit?`（默认 100，上限 500） |
 | `rename_session` | 改名（不重开设备/不重启进程） | `id?`、`name`（必填，trim 后 1–64 字符、无控制字符） |
 | `reconnect_session` | 手动重连：串口重开；终端只记 sys 事件不重启进程 | `id?` |
-| `reconfigure_session` | 重配连接参数或 `writerPolicy`；`path`/`baudRate` 重开串口，`shell`/`cwd` 重启终端 | `id?` + `path?`/`baudRate?`/`shell?`/`cwd?`/`writerPolicy?` 至少一项（不接受 `name`） |
+| `reconfigure_session` | 重配连接参数或 `writerPolicy`；串口字段重开串口，`shell`/`cwd`/`args` 重启终端 | `id?` + `path?`/`baudRate?`/`dataBits?`/`stopBits?`/`parity?`/`rtscts?`/`shell?`/`cwd?`/`args?`/`writerPolicy?` 至少一项（不接受 `name`） |
 | `read_log` | 查询磁盘历史日志（可跨重启/删除会话后仍可读，受范围约束） | `id?`、`sinceSeq?`（默认 1，≥0 整数）、`limit?`（默认 2000，REST 上限 10000）、`grep?`（区分大小写子串） |
 | `lease_session` | 会话租约：`claim`/`renew`/`release`/`status`；`force:true` 仅 operator 且仅用于 `release` | `id?`、`action`（必填）、`ttlMs?`（5000–300000，默认 30000）、`force?` |
 | `whoami` | 当前身份、角色、连接、scope、limits 与 capabilities | 无 |
@@ -99,7 +99,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 ### create_session / list_sessions / list_ports
 
 - `create_session` 返回新建会话的完整 `SessionView`，**新建的 `id` 由服务端随机生成，调用后请立即记住返回的 id，不要假设固定 id 或复用已关闭会话**。默认：串口 `baudRate=115200`；终端 `shell` 未传用配置 `shell.default`，`cwd` 缺省为默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，默认 broker 项目根下 `tmp_cli`），`cols=120`、`rows=30`。`reuse:true` 仅对 serial 的 `path` 生效，同一设备已有会话且调用者可见时直接返回已有会话（200），不占新配额；不可见时返回 `SESSION_EXISTS`。
-- 未通过 MCP 暴露的创建参数：串口 `dataBits`/`stopBits`/`parity`/`rtscts`、`encoding`、`writerPolicy`（需要时用 HTTP `POST /sessions`；`writerPolicy` 也可创建后用 `reconfigure_session` 设置）。
+- 创建时可直接传串口细参数 `dataBits`（5/6/7/8，默认 8）、`stopBits`（1/2，默认 1）、`parity`（none/even/odd/mark/space，默认 none）、`rtscts`（默认 false），以及 `encoding`（utf8/gbk/binary，省略取 `defaults.encoding`）和 `writerPolicy`（shared/exclusive-lease/human-only，省略取 `defaults.writerPolicy`）；已创建会话的 `writerPolicy` 仅 `operator` 可用 HTTP PATCH 或 `reconfigure_session` 修改。
 - `list_sessions {sessions:[...]}` 已按调用者 scope 过滤。`next` 可作为 `read_session` 只看新输出的初始 cursor。新时间字段：`createdAt`；`lastActivityAt` 最近任意 `out/in/sys` chunk 时间（读取/租约操作不更新）；`lastOutputAt` 最近 `out` 时间或 `null`。`writerPolicy` 为当前有效策略，`lease` 为当前租约快照或 `null`。
 - `list_ports` 返回 `{ports:[...]}`，`busy/sessionId` 只反映 CLI Server 自己的占用。
 
@@ -116,9 +116,9 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 
 ### write_session 与 signal_session：写策略和租约
 
-- `write_session`：`mode` 默认 `line`（追加行结束符并启用半行保护）；`raw` 原样写入。`waitPrompt:true` 等提示符；`pattern` 等输出匹配正则（两者同时给时 `pattern` 优先）；都没有则写完立即返回当前可读输出。`timeoutMs` 默认 10000；超时返回 `timedOut:true` 不报错。返回 `WriteView`：`written`（实际写入字节数，含半行保护补的 CR 与行结束符）、`chunks/cursor/dropped/more/matched/timedOut/state`。人类正在终端输入到一半时，`line` 写会先补回车，避免 `ps -ef` 与 `ls` 拼成 `ps -efls`。
+- `write_session`：`mode` 默认 `line`（追加行结束符并启用半行保护）；`raw` 原样写入。等待条件优先级：`pattern`（非空正则）> `waitPrompt:true`（提示符）> `silence`（>0 毫秒静默；0 等同不等待）；都不给则写完立即返回当前可读输出。`cursor` 可选 number/string，指定返回起始游标（默认从写入前最新 seq 起，只看本次写入后的输出）；`stripAnsi:true` 仅剥离返回文本中的 ANSI。`timeoutMs` 默认 10000；超时返回 `timedOut:true` 不报错。返回 `WriteView`：`written`（实际写入字节数，含半行保护补的 CR 与行结束符）、`chunks/cursor/dropped/more/matched/timedOut/state`。人类正在终端输入到一半时，`line` 写会先补回车，避免 `ps -ef` 与 `ls` 拼成 `ps -efls`。
 - `signal_session`：`int` 写 `0x03`，`break` 写 `0x00`（不是串口线路 BREAK）；返回 `{ok:true,seq}`。它和写入一样产生设备/进程输入，因此同样受写策略门禁。
-- **`writerPolicy`**（会话 `params.writerPolicy`，缺省取 `config.defaults.writerPolicy`，默认 `shared`；`reconfigure_session({writerPolicy})` 或 REST PATCH 可改并立即生效）：
+- **`writerPolicy`**（会话 `params.writerPolicy`，缺省取 `config.defaults.writerPolicy`，默认 `shared`；仅 `operator` 可通过 `reconfigure_session({writerPolicy})` 或 REST PATCH 修改，`agent` 修改返回 `403 FORBIDDEN`；修改后立即生效）：
 
 | 策略 | operator 角色（静态/cookie/operator 角色连接） | agent 角色（静态 agent、agent 角色 `AgentConnection`、agent 角色会话 token） |
 | --- | --- | --- |
@@ -126,13 +126,13 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 | `exclusive-lease` | 允许，无需租约、不续租也不抢占他人租约 | 必须持有该会话自己的活跃租约：没有/已过期 → `423 LEASE_REQUIRED`；被他人持有 → `423 LEASE_HELD`（detail 含 `holder`/`expiresAt`）；持有则允许 |
 | `human-only` | 允许 | 写入与信号一律 `403 WRITER_POLICY_DENIED`，不写入任何字节、无副作用 |
 
-- 角色实时判定：同一个 `AgentConnection` 被 PATCH 为 `operator` 后立即豁免策略并获管理权限，降回 `agent` 立即受限，降为 `viewer` 一律只读。被策略拒绝时不产生 `in` chunk、不改变半行保护。策略只约束字节写入（write/signal/WS input），不限制改名、重配、重连、关闭与租约管理。
+- 角色实时判定：同一个 `AgentConnection` 被 PATCH 为 `operator` 后立即豁免策略并获管理权限，降回 `agent` 立即受限，降为 `viewer` 一律只读。被策略拒绝时不产生 `in` chunk、不改变半行保护。策略只约束字节写入（write/signal/WS input），不限制改名、重配、重连、关闭与租约管理；`writerPolicy` 变更本身仅 operator 可做。
 - **租约**：默认 TTL 30000 ms，允许显式 `ttlMs` 5000–300000 的整数；同一会话仅一个活跃持有者，`owner` 为调用者 `actor`（`agent:<id>`、`static:agent` 等；同一连接的多个 MCP 会话共享 owner）。过期惰性判定，无过期事件。
   - `lease_session({action:"claim"})`：无租约/已过期则新建（默认 30s），发 `lease_claimed`；自己是持有者则延长（`claimedAt` 不变，不重发事件）；他人持有 → `423 LEASE_HELD`。
   - `renew`：必须自己持有且未过期，否则 `409 LEASE_NOT_HELD`；他人持有 `423 LEASE_HELD`。省略 `ttlMs` 沿用现有值。
   - `release`：自己持有则释放并发 `lease_released`（`reason:"released"`）；无活跃租约返回 `released:false`（幂等）；他人持有 → `423 LEASE_HELD`。`force:true` 只有实时 `operator` 角色能用（否则 `403 FORBIDDEN`），可释放任何人的租约并发 `lease_released`（`reason:"forced"`）。
   - `status`：任意有效身份可查（viewer 可读），返回 `{sessionId,writerPolicy,lease:LeaseRecord|null}`；claim/renew 返回同形 `lease` 非空；release 额外返回 `released`、`releasedOwner`、`lease:null`。
-  - **写等待期间自动续租**：写入（`write_session`/REST write/WS input）期间，若调用者当时已是该会话活跃租约的 owner，服务端每 1000 ms 自动把 `expiresAt` 延长 `now + 现有 ttlMs`，覆盖写入与 `waitFor` 等待直至请求完成/失败/客户端断开；完成后**不自动释放**显式租约。若期间被 operator 强制释放或过期，后续续租不会复活租约。operator 写入若自己恰为 active owner 也按其 TTL 续租，否则完全不触碰他人租约。**已知边界（low，未修复）**：直连 REST、WebSocket 与 stdio 的 REST 请求断开时会取消等待并停止续租；但经 Streamable HTTP `/mcp` 调用的工具，其外层 HTTP 请求断开目前不会取消内嵌的 REST 等待——写入等待可能继续到 `timeoutMs`（最长 120s）并按上述逻辑持续续租，`wait_events` 也可能继续挂到 `timeoutMs`（≤30s）。HTTP MCP 调用方应设置合理的 `timeoutMs`，掉线后如需立刻让出租约，请用 operator `release {force:true}` 或等待租约按 TTL 过期；不要误以为 HTTP MCP 外层断开已停止续租。
+  - **写等待期间自动续租**：写入（`write_session`/REST write/WS input）期间，若调用者当时已是该会话活跃租约的 owner，服务端每 1000 ms 自动把 `expiresAt` 延长 `now + 现有 ttlMs`，覆盖写入与 `waitFor` 等待直至请求完成/失败/客户端断开；完成后**不自动释放**显式租约。若期间被 operator 强制释放或过期，后续续租不会复活租约。operator 写入若自己恰为 active owner 也按其 TTL 续租，否则完全不触碰他人租约。直连 REST、WebSocket、stdio 的 REST 请求以及 Streamable HTTP `/mcp` 调用的工具，在外层请求断开后都会取消内嵌等待并停止续租。
   - 服务器重启后租约清空；会话被 DELETE/close_session 时清理活跃租约并发 `lease_released`（`reason:"session_closed"`）。
 
 ### wait_events 与事件类型
@@ -149,7 +149,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 
 - `rename_session` 只改名，发 `session_renamed`（名称实际变化时），不重开设备/不重启进程。REST PATCH 的 `name` 同样要求 trim 后 1–64 字符无控制字符。
 - `reconnect_session`：串口关闭并按当前参数重新打开；本地终端只记 `sys reconnect`，不重启进程、不会靠它复活已退出终端（可用 `reconfigure_session` 改 `shell`/`cwd` 重新启动或新建会话）；状态变化发 `session_state`。
-- `reconfigure_session`：`path`/`baudRate` 触发串口重开（失败保留原参数并尝试恢复原端口，错误仍返回给调用方）；`shell`/`cwd` 重启终端进程（正在执行的命令会被结束）；`writerPolicy` 立即生效且不清除现有租约。不接受 `name`；没有任何可重配字段报 `BAD_REQUEST`。成功发 `session_reconfigured`（`changes` 为实际生效字段，`writerPolicy` 为生效值）。重配不换会话 id，journal 延续。
+- `reconfigure_session`：`path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts` 触发串口重开（失败保留原参数并尝试恢复原端口，错误仍返回给调用方）；`shell`/`cwd`/`args` 重启终端进程（正在执行的命令会被结束）；`writerPolicy` 仅 operator 可设置，立即生效且不清除现有租约。不接受 `name`；没有任何可重配字段报 `BAD_REQUEST`。成功发 `session_reconfigured`（`changes` 为实际生效字段，`writerPolicy` 为生效值）。重配不换会话 id，journal 延续。
 - `read_log`：`GET /sessions/:id/log` 的映射，读磁盘 journal（含 `out/in/sys`，UTF-8 文本、不剥 ANSI、不转 GBK）；`grep` 是区分大小写子串不是正则；返回 `{chunks:[{seq,ts,dir,source,text}]}`；翻页用最后一条 `seq + 1` 作为 `sinceSeq`。会话删除或重启后仍可查，但范围规则仍生效：`owned` 的历史归属只在进程内记得，重启后用 all/selected 或 operator 查。
 - `whoami`：返回 `{actor, role, via, credentialKind, connectionId, connectionName, client, scope, sessionIds, limits, capabilities:{read,write,manageAgents,readAudit,renderRealTokenTemplates}}`。`actor` 规则：静态 token `static:<role>`；会话专属 `session-mcp:<sessionId>`；`AgentConnection` `agent:<id>`。`capabilities` 中管理/审计/真实模板均仅实时 `role==="operator"`；`write = role!=="viewer"`。
 
@@ -166,7 +166,7 @@ stdio 由客户端以子进程拉起，通过标准输入输出通信，不向 s
 | `quickstart` | 从 whoami/list_sessions 到读取、写入、建会话、领取租约的最短流程与示例 |
 | `sessions` | 会话列表/串口枚举/创建参数默认值、改名、重配、重连、关闭与权限规则 |
 | `reading` | `read_session` 两种模式（`tailLines` 最近行 / `cursor` 增量等待）、`stripAnsi`、超时与续读、`read_log` 磁盘历史与 `grep` |
-| `writing` | `write_session` 参数、等待提示符/`pattern` 用法、`signal_session`、`writerPolicy` 三态、写等待自动续租与 HTTP 外层断开边界 |
+| `writing` | `write_session` 参数、等待提示符/`pattern` 用法、`signal_session`、`writerPolicy` 三态、写等待自动续租与断开取消 |
 | `lease` | `claim/renew/release/status` 行为、TTL/owner、`force` 权限、失效与自动续租完整语义 |
 | `events` | `wait_events` 参数/默认值/上限、7 种事件、`since/next/dropped` 语义与接管新会话说明 |
 | `access` | `whoami` 字段、viewer/agent/operator 权限、all/owned/selected 范围、maxSessions 配额与凭据生效规则 |
@@ -365,8 +365,8 @@ stdio 则用 `"command"` + `"args"`（与 Claude Desktop 的 `mcpServers` 条目
 侧栏「智能体接入」是面向多智能体的管理面板（详见 [网页控制台](web-console.md#智能体接入面板)）：
 
 - **连接管理**（operator）：列表展示名称、`ag_…` id、客户端、角色、状态（有效/已吊销）、范围（selected 可展开 id）、配额与进行中会话数、最后使用/创建/更新/吊销时间；可新建、编辑（仅提交变化字段，不轮换 token）、轮换 token、吊销。勾选「显示已吊销」可查看保留的吊销记录。
-- **一次性明文**：新建/轮换成功后显示 token 面板，可显示/隐藏、复制、用此 token 生成并复制接入配置，或点「我已保存，隐藏并清除」。面板关闭、隐藏、轮换、吊销、刷新后明文不再可见，服务端也无法恢复。
-- **接入模板**：选择目标客户端（6 种）、transport（不支持的组合禁用）、服务端名称、broker 地址（当前页面地址 / 局域网自定义 origin）、可选单会话（仅 stdio）；显示文件位置、内容、说明、Codex HTTP 的 env 与复制按钮。占位符或一次性真实 token 两种模式。
+- **创建后直接显示完整配置**：新建或轮换成功后，顶部面板会自动按该连接的客户端类型生成并直接展示可复制的完整配置（含真实 token；Codex HTTP 同时展示环境变量），一键「复制完整配置」即可；面板内的「复制给哪个智能体工具」下拉可切换为其他工具并立即重新生成对应格式配置。也可复制 PowerShell/Bash 环境变量设置，或点「我已保存，隐藏并清除」。面板关闭、隐藏、轮换、吊销、刷新后明文不再可见，服务端也无法恢复。创建表单的默认视图只需名称与客户端类型，角色/会话范围/配额收在「高级设置」中。
+- **接入模板（高级选项）**：需要自定义 broker 地址（当前页面地址 / 局域网自定义 origin）、服务端名称或单会话（仅 stdio）时，可点创建结果里的「高级选项…」或切到「接入模板」；目标客户端与传输方式保持可见，其余可选参数折叠在高级选项内。显示文件位置、内容、说明、Codex HTTP 的 env 与复制按钮，支持占位符或一次性真实 token 两种模式。
 - **审计日志**（operator）：按时间从新到旧查看，支持结果/角色/动作/actor/会话筛选、分页加载更早记录与展开详情。
 - 非 operator 打开面板只有只读提示与占位符模板，不发送 `/agents`、`/audit` 请求；模板真实 token 请求会被服务端 `403` 拒绝。
 
@@ -423,5 +423,5 @@ curl -s "$BASE/sessions/<id>/export" -H "authorization: Bearer <agent-token>" -o
 - **一次写入拿结果**：本地终端用 `waitPrompt`；提示符识别不到或串口场景用 `pattern`（让命令输出结束标记）或先写再用 `read_session` 等静默。超时（`timedOut:true`）已收到的输出仍在 `chunks` 里，不要从头重读。
 - **独占与复用**：串口同一时刻只能有一个会话持有；需要复用已有会话传 `reuse:true`。多个智能体写同一终端时，给会话设 `writerPolicy:"exclusive-lease"`，写入前 `lease_session claim`、必要时 `renew`、完成 `release`；长等待由服务端自动续租，但请求结束后不会替你释放。`human-only` 只允许 operator 角色写入；operator 角色始终豁免写策略，能穿插输出或 force 释放租约，需要硬隔离时不要把 operator 角色发给不受信智能体。
 - **多智能体隔离**：给每个智能体单独 `AgentConnection`（通常 `scope:"owned"` 或 `selected`、`role:"agent"`、合适的 `maxSessions`），不要共享 token；需要全局管理时才用 operator 角色连接。共享 token 会共享 owner 租约、配额与审计 actor。
-- **HTTP 会话生命周期**：`Mcp-Session-Id` 只在当前 broker 进程有效。重启后重新 `initialize`；收到 `404 Session not found` 重新初始化；`401` 检查 token 是否被吊销/轮换。关闭客户端不需要手动 DELETE（进程退出会清理），若要立即释放协议层会话可发 `DELETE /mcp`。
-- **已知限制**：`/mcp` 无 TLS/OAuth/CORS，明文仅适合可信局域网；HTTP MCP 会话、事件缓冲、租约、会话本身不跨重启恢复，`AgentConnection` 与审计持久化；DSH 与 Claude Desktop 模板仅 stdio（其桥需要本机 Node/cli_server），Claude Code/Codex/Cursor/generic 有 HTTP 变体；Codex HTTP 通过环境变量提供 bearer；`writerPolicy` 只约束写入/信号，不限制改名/重配/关闭；观测/调试接口见 [排错](troubleshooting.md)。其余旧限制（`stripEcho` 未实现、会话输出固定 UTF-8、`--restore`/`idleTimeoutMs` 未实现等）见 [配置、数据与限制](configuration.md#已知限制)。
+- **HTTP 会话生命周期**：`Mcp-Session-Id` 只在当前 broker 进程有效。重启后重新 `initialize`；收到 `404 Session not found` 重新初始化；`401` 检查 token 是否被吊销/轮换。关闭客户端不需要手动 DELETE（空闲超过 10 分钟自动回收），若要立即释放协议层会话可发 `DELETE /mcp`。
+- **已知限制**：`/mcp` 无 TLS/OAuth/CORS，明文仅适合可信局域网；HTTP MCP 会话、事件缓冲、租约、会话本身不跨重启恢复，`AgentConnection` 与审计持久化；DSH 与 Claude Desktop 模板仅 stdio（其桥需要本机 Node/cli_server），Claude Code/Codex/Cursor/generic 有 HTTP 变体；Codex HTTP 通过环境变量提供 bearer；`writerPolicy` 只约束写入/信号，不限制改名/重配/关闭；观测/调试接口见 [排错](troubleshooting.md)。其余限制（历史 `/log`/`/export` 按 UTF-8 解码、日志与审计不自动轮转等）见 [配置、数据与限制](configuration.md#已知限制)。

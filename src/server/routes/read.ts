@@ -11,6 +11,7 @@ import type { Chunk, Matched, ReadPage, SessionState, Until } from "../../core/t
 import type { Auth } from "../auth";
 import { detectPrompt } from "../../core/prompt";
 import { assertSessionVisible } from "../policy";
+import { linkInjectAbort } from "../inject-abort";
 
 export interface ChunkView {
   seq: number;
@@ -252,6 +253,17 @@ export function matchUntil(
   return null;
 }
 
+function hasUntilCondition(until: Until | undefined): until is Until {
+  if (!until) return false;
+  return Boolean(
+    until.pattern ||
+      (typeof until.silence === "number" && until.silence > 0) ||
+      until.prompt ||
+      until.idle ||
+      typeof until.bytes === "number",
+  );
+}
+
 export async function waitFor(
   session: Session,
   cursor: number | string,
@@ -267,8 +279,14 @@ export async function waitFor(
   const maxBytes = Math.min(req.maxBytes ?? config.defaults.maxBytes, 4 * 1024 * 1024);
   const timeoutMs = Math.min(req.timeout ?? config.defaults.readTimeoutMs, 120000);
   const stripAnsi = req.stripAnsi === true;
+  const defaultSilence = config.defaults?.silenceMs;
+  const until: Until | undefined = hasUntilCondition(req.until)
+    ? req.until
+    : typeof defaultSilence === "number" && defaultSilence > 0
+      ? { silence: defaultSilence }
+      : req.until;
   // 在进入任何等待/订阅之前校验并预编译 pattern：非法正则作为 400 返回，不会进入输出回调。
-  const patternRe = compileUntilPattern(req.until);
+  const patternRe = compileUntilPattern(until);
 
   // 优先级：已有未读的「输出」才立即返回；只有自己写入的 in chunk 时必须继续等回显
   const immediate = session.read0(cursor, maxBytes, { split: false });
@@ -281,12 +299,12 @@ export async function waitFor(
       bytes += c.data.length;
     }
     const view = toView(session, immediate, stripAnsi);
-    view.matched = matchUntil(view.chunks, window, req.until, bytes, patternRe);
+    view.matched = matchUntil(view.chunks, window, until, bytes, patternRe);
     view.timedOut = false;
     return view;
   }
 
-  if (req.until?.idle) {
+  if (until?.idle) {
     const view = toView(session, immediate, stripAnsi);
     view.matched = { kind: "idle" };
     view.timedOut = false;
@@ -345,14 +363,14 @@ export async function waitFor(
         const matched = matchUntil(
           [{ seq: c.seq, ts: c.ts, dir: c.dir, source: c.source, text, binary: c.binary ?? false }],
           window,
-          req.until,
+          until,
           bytes,
           patternRe,
         );
         if (matched) return finish(matched, false);
-        if (req.until?.silence) {
+        if (until?.silence) {
           if (silenceTimer) clearTimeout(silenceTimer);
-          silenceTimer = setTimeout(() => finish({ kind: "silence", seq: c.seq }, false), req.until.silence);
+          silenceTimer = setTimeout(() => finish({ kind: "silence", seq: c.seq }, false), until.silence);
         }
       } catch (err) {
         // 订阅回调由 Session.append 同步触发：必须兜底，不能把异常抛回数据链路。
@@ -360,8 +378,8 @@ export async function waitFor(
       }
     });
 
-    if (req.until?.silence) {
-      silenceTimer = setTimeout(() => finish({ kind: "silence" }, false), req.until.silence);
+    if (until?.silence) {
+      silenceTimer = setTimeout(() => finish({ kind: "silence" }, false), until.silence);
     }
 
     hardTimer = setTimeout(() => finish(null, true), timeoutMs);
@@ -385,8 +403,10 @@ export function withRequestAbort<T>(
   };
   req.raw.once("aborted", onAborted);
   reply.raw.once("close", onClose);
+  const unlinkInject = linkInjectAbort(req, abort);
   return run(controller.signal).finally(() => {
     settled = true;
+    unlinkInject();
     req.raw.removeListener("aborted", onAborted);
     reply.raw.removeListener("close", onClose);
   });

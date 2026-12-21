@@ -11,7 +11,12 @@ const cfg = { tokens: { operator: "op", agent: "ag", viewer: "vw" } } as any;
 const enc = new TextEncoder();
 const H = { authorization: "Bearer op" };
 
-function fakeService(registry: SessionRegistry, writes: Uint8Array[]): SessionService {
+function fakeService(
+  registry: SessionRegistry,
+  writes: Uint8Array[],
+  resizes: Array<{ cols: number; rows: number }> = [],
+  resizeErrorRef: { error: Error | null } = { error: null },
+): SessionService {
   let n = 0;
   return {
     async create(input) {
@@ -30,6 +35,10 @@ function fakeService(registry: SessionRegistry, writes: Uint8Array[]): SessionSe
     async close(s: Session) {
       s.close();
       registry.remove(s.id);
+    },
+    resize(_s: Session, cols: number, rows: number) {
+      if (resizeErrorRef.error) throw resizeErrorRef.error;
+      resizes.push({ cols, rows });
     },
   };
 }
@@ -71,11 +80,15 @@ describe("websocket", () => {
   let port: number;
   let registry: SessionRegistry;
   let writes: Uint8Array[];
+  let resizes: Array<{ cols: number; rows: number }>;
+  let resizeErrorRef: { error: Error | null };
 
   beforeEach(async () => {
     writes = [];
+    resizes = [];
+    resizeErrorRef = { error: null };
     registry = new SessionRegistry({ ringBytes: 64 * 1024, maxSessions: 16, ringBytesTotal: 64 * 1024 * 1024 });
-    app = buildApp({ config: cfg, registry, sessions: fakeService(registry, writes) });
+    app = buildApp({ config: cfg, registry, sessions: fakeService(registry, writes, resizes, resizeErrorRef) });
     await app.listen({ port: 0, host: "127.0.0.1" });
     port = (app.server.address() as AddressInfo).port;
   });
@@ -152,5 +165,44 @@ describe("websocket", () => {
     expect(chunk.seq).toBe(2);
     expect(Buffer.from(chunk.data, "base64").toString()).toBe("b");
     c2.close();
+  });
+
+  it("初始快照返回最近 8KB 输出，而不是最旧输出", async () => {
+    const s = await newSession();
+    for (let i = 0; i < 20; i += 1) {
+      s.appendOut(enc.encode(String.fromCharCode(65 + i).repeat(1024)), "process");
+    }
+    const c = await connect(`/ws/sessions/${s.id}?token=op`);
+    const init = await c.next("init");
+    const snap = Buffer.from(init.snapshot, "base64").toString();
+    expect(snap.length).toBe(8192);
+    expect(snap.startsWith("M".repeat(1024))).toBe(true);
+    expect(snap.endsWith("T".repeat(1024))).toBe(true);
+    c.close();
+  });
+
+  it("viewer resize 被拒绝；非法尺寸与底层 resize 抛错只返回 error 且连接继续可用", async () => {
+    const s = await newSession();
+    const viewer = await connect(`/ws/sessions/${s.id}?token=vw`);
+    await viewer.next("init");
+    viewer.send({ type: "resize", cols: 100, rows: 30 });
+    expect((await viewer.next("error")).message).toMatch(/read-only/);
+
+    const op = await connect(`/ws/sessions/${s.id}?token=op`);
+    await op.next("init");
+    op.send({ type: "resize", cols: 0, rows: 0 });
+    expect((await op.next("error")).message).toMatch(/invalid resize dimensions/);
+    op.send({ type: "resize", cols: 100, rows: 40 });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(resizes).toEqual([{ cols: 100, rows: 40 }]);
+
+    // 即使底层 resize 抛错，也必须被消息处理捕获，不能变成未处理的 Promise rejection
+    resizeErrorRef.error = new Error("resize boom");
+    op.send({ type: "resize", cols: 80, rows: 24 });
+    expect((await op.next("error")).message).toContain("resize boom");
+    op.send({ type: "ping" });
+    expect((await op.next("pong")).type).toBe("pong");
+    viewer.close();
+    op.close();
   });
 });

@@ -80,6 +80,8 @@ export const AGENT_MAX_SESSIONS_UPPER = 64;
 export const AGENT_MAX_SELECTED_SESSIONS = 256;
 export const AGENT_TOKEN_PREFIX = "ttyhub_ag_";
 export const AGENT_NAME_MAX = 64;
+/** lastUsedAt 持久化最小间隔：首次认证立即落盘，之后的认证在间隔内只更新内存。 */
+export const AGENT_TOUCH_PERSIST_INTERVAL_MS = 30_000;
 
 const AGENT_ID_RE = /^ag_[0-9a-f]{12}$/;
 const SESSION_ID_RE = /^[a-z0-9]{1,24}$/i;
@@ -268,6 +270,7 @@ export class AgentConnectionStore {
   private readonly records = new Map<string, AgentConnection>();
   private byHash = new Map<string, string>();
   private readonly reservedHashes = new Set<string>();
+  private readonly lastTouchPersistAt = new Map<string, number>();
   private readonly listeners = new Set<(connectionId: string, reason: "revoked" | "rotated") => void>();
 
   constructor(file: string | null, opts?: AgentStoreOptions) {
@@ -582,14 +585,20 @@ export class AgentConnectionStore {
   }
 
   /**
-   * Record a successful authentication. Updates `lastUsedAt` (never `updatedAt`), persists immediately
-   * and suppresses persistence errors so authentication continues to work on a read-only disk.
+   * Record a successful authentication. Updates `lastUsedAt` (never `updatedAt`) in memory;
+   * persists immediately on first use and then at most once per interval to avoid a sync disk
+   * rewrite on every request. Persistence failures are suppressed so auth still works on a
+   * read-only disk.
    */
   touch(id: string): void {
     const current = this.records.get(id);
     if (!current || current.revokedAt !== null) return;
-    const updated: AgentConnection = { ...current, lastUsedAt: this.now() };
+    const now = this.now();
+    const updated: AgentConnection = { ...current, lastUsedAt: now };
     this.records.set(id, updated);
+    const lastPersist = this.lastTouchPersistAt.get(id);
+    if (lastPersist !== undefined && now - lastPersist < AGENT_TOUCH_PERSIST_INTERVAL_MS) return;
+    this.lastTouchPersistAt.set(id, now);
     try {
       this.persist(this.snapshot(updated));
     } catch {

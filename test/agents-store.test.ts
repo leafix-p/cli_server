@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_TOKEN_PREFIX,
+  AGENT_TOUCH_PERSIST_INTERVAL_MS,
   AgentConnectionStore,
   agentView,
   hashAgentToken,
@@ -375,6 +376,28 @@ describe("AgentConnectionStore token lifecycle", () => {
     // Other mutations still surface a plain Error (HTTP handler maps it to 500 INTERNAL).
     expect(() => store.create({ name: "third" })).toThrow();
     expect(store.list()).toHaveLength(1);
+  });
+
+  it("touch 首次立即落盘，间隔内只更新内存，超过间隔后再次持久化", () => {
+    const clock = { now: 1000 };
+    const store = new AgentConnectionStore(agentsFile, { now: () => clock.now });
+    const { agent } = store.create({ name: "throttled" });
+    clock.now = 2000;
+    store.touch(agent.id);
+    expect(store.get(agent.id)?.lastUsedAt).toBe(2000);
+    expect(readStored(agentsFile).agents.find((a) => a.id === agent.id)?.lastUsedAt).toBe(2000);
+
+    clock.now = 5000;
+    store.touch(agent.id);
+    expect(store.get(agent.id)?.lastUsedAt).toBe(5000);
+    expect(readStored(agentsFile).agents.find((a) => a.id === agent.id)?.lastUsedAt).toBe(2000);
+
+    clock.now = 2000 + AGENT_TOUCH_PERSIST_INTERVAL_MS;
+    store.touch(agent.id);
+    expect(store.get(agent.id)?.lastUsedAt).toBe(2000 + AGENT_TOUCH_PERSIST_INTERVAL_MS);
+    expect(readStored(agentsFile).agents.find((a) => a.id === agent.id)?.lastUsedAt).toBe(
+      2000 + AGENT_TOUCH_PERSIST_INTERVAL_MS,
+    );
   });
 });
 

@@ -9,6 +9,7 @@ import { roleAtLeast, type McpConnectionStore } from "../mcp-connections";
 import { resolveLanUrl } from "../network";
 import type { ReconfigureRequest, SessionService } from "../service";
 import { newToken } from "../../config";
+import { isEncoding } from "../../core/types";
 import { listShells } from "../../core/shells";
 import type { EventHub } from "../events";
 import {
@@ -162,9 +163,54 @@ function validateSessionName(value: unknown): string {
   return name;
 }
 
+const SERIAL_PARITIES = ["none", "even", "odd", "mark", "space"] as const;
+
+/** 串口细参数校验：非法类型或枚举返回 400，未提供返回 undefined。 */
+function parseSerialParams(body: Record<string, unknown>): {
+  dataBits?: 5 | 6 | 7 | 8;
+  stopBits?: 1 | 2;
+  parity?: "none" | "even" | "odd" | "mark" | "space";
+  rtscts?: boolean;
+} {
+  const out: ReturnType<typeof parseSerialParams> = {};
+  if (body.dataBits !== undefined) {
+    if (typeof body.dataBits !== "number" || ![5, 6, 7, 8].includes(body.dataBits)) {
+      throw new AppError("BAD_REQUEST", "dataBits must be 5, 6, 7, or 8");
+    }
+    out.dataBits = body.dataBits as 5 | 6 | 7 | 8;
+  }
+  if (body.stopBits !== undefined) {
+    if (body.stopBits !== 1 && body.stopBits !== 2) {
+      throw new AppError("BAD_REQUEST", "stopBits must be 1 or 2");
+    }
+    out.stopBits = body.stopBits;
+  }
+  if (body.parity !== undefined) {
+    if (typeof body.parity !== "string" || !(SERIAL_PARITIES as readonly string[]).includes(body.parity)) {
+      throw new AppError("BAD_REQUEST", "parity must be none, even, odd, mark, or space");
+    }
+    out.parity = body.parity as (typeof SERIAL_PARITIES)[number];
+  }
+  if (body.rtscts !== undefined) {
+    if (typeof body.rtscts !== "boolean") throw new AppError("BAD_REQUEST", "rtscts must be a boolean");
+    out.rtscts = body.rtscts;
+  }
+  return out;
+}
+
+function parseShellArgs(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new AppError("BAD_REQUEST", "args must be an array of strings");
+  }
+  return value as string[];
+}
+
 export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx): void {
   const { auth, registry, sessions, config, mcpConnections, events, leases } = ctx;
   const routeEmitsLifecycle = sessions.emitsSessionEvents !== true;
+  /** 已通过配额校验但尚未写入 registry 的创建请求（按连接计数），避免并发创建穿透 maxSessions。 */
+  const pendingCreates = new Map<string, number>();
 
   const lookupVisible = (identity: Identity, id: string): Session => {
     const session = registry.get(id);
@@ -211,6 +257,12 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     if (body.writerPolicy !== undefined && !isWriterPolicy(body.writerPolicy)) {
       throw new AppError("BAD_REQUEST", "writerPolicy must be shared, exclusive-lease, or human-only");
     }
+    const name = body.name === undefined ? undefined : validateSessionName(body.name);
+    if (body.encoding !== undefined && !isEncoding(body.encoding)) {
+      throw new AppError("BAD_REQUEST", "encoding must be utf8, gbk, or binary");
+    }
+    parseSerialParams(body);
+    parseShellArgs(body.args);
     const deviceKey = deviceKeyOf(body as { kind: string; path?: string; match?: unknown });
     const reuse = (req.query as Record<string, string>)?.reuse === "true";
     if (reuse && deviceKey) {
@@ -227,43 +279,56 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     }
 
     // 每连接配额（仅 AgentConnection，含 operator 角色连接），先于全局 registry 配额。
-    if (identity.credentialKind === "agent" && identity.connectionId !== null) {
+    // 计入在途创建，防止 shell 创建在等待默认目录时被并发请求穿透上限。
+    const quotaConnectionId =
+      identity.credentialKind === "agent" && identity.connectionId !== null ? identity.connectionId : null;
+    if (quotaConnectionId !== null) {
       const limit = identity.limits?.maxSessions ?? 8;
-      const active = liveSessionCountForConnection(registry, identity.connectionId);
-      if (active >= limit) {
+      const active = liveSessionCountForConnection(registry, quotaConnectionId);
+      const pending = pendingCreates.get(quotaConnectionId) ?? 0;
+      if (active + pending >= limit) {
         throw new AppError("AGENT_LIMIT_REACHED", `agent connection reached maxSessions ${limit}`, {
-          connectionId: identity.connectionId,
+          connectionId: quotaConnectionId,
           limit,
           active,
         });
       }
+      pendingCreates.set(quotaConnectionId, pending + 1);
     }
 
-    const owner = createdByFieldsFor(identity);
-    const session = await sessions.create({
-      kind,
-      name: body.name as string | undefined,
-      params: body,
-      createdBy: owner.createdBy,
-      createdByActor: owner.createdByActor,
-      createdByConnectionId: owner.createdByConnectionId,
-      deviceKey,
-    });
-    if (routeEmitsLifecycle) {
-      events.emit({
-        type: "session_created",
-        sessionId: session.id,
-        actor: identity.actor,
-        data: {
-          kind: session.kind,
-          name: session.name ?? null,
-          state: "running",
-          createdBy: session.createdBy,
-          createdByConnectionId: session.createdByConnectionId,
-        },
+    try {
+      const owner = createdByFieldsFor(identity);
+      const session = await sessions.create({
+        kind,
+        name,
+        params: body,
+        createdBy: owner.createdBy,
+        createdByActor: owner.createdByActor,
+        createdByConnectionId: owner.createdByConnectionId,
+        deviceKey,
       });
+      if (routeEmitsLifecycle) {
+        events.emit({
+          type: "session_created",
+          sessionId: session.id,
+          actor: identity.actor,
+          data: {
+            kind: session.kind,
+            name: session.name ?? null,
+            state: "running",
+            createdBy: session.createdBy,
+            createdByConnectionId: session.createdByConnectionId,
+          },
+        });
+      }
+      return reply.code(201).send(view(session, config, leases));
+    } finally {
+      if (quotaConnectionId !== null) {
+        const remaining = (pendingCreates.get(quotaConnectionId) ?? 1) - 1;
+        if (remaining > 0) pendingCreates.set(quotaConnectionId, remaining);
+        else pendingCreates.delete(quotaConnectionId);
+      }
     }
-    return reply.code(201).send(view(session, config, leases));
   });
 
   app.get("/sessions/:id", async (req: FastifyRequest) => {
@@ -343,6 +408,9 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
       if (!isWriterPolicy(body.writerPolicy)) {
         throw new AppError("BAD_REQUEST", "writerPolicy must be shared, exclusive-lease, or human-only");
       }
+      if (identity.role !== "operator") {
+        throw new AppError("FORBIDDEN", "only operator may change writerPolicy");
+      }
       newWriterPolicy = body.writerPolicy;
     }
 
@@ -368,6 +436,10 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
       if (typeof body.cwd !== "string") throw new AppError("BAD_REQUEST", "cwd must be a string");
       patch.cwd = body.cwd;
     }
+    const serialParams = parseSerialParams(body);
+    Object.assign(patch, serialParams);
+    const args = parseShellArgs(body.args);
+    if (args !== undefined) patch.args = args;
 
     const oldName = session.name ?? null;
     if (sessions.reconfigure) await sessions.reconfigure(session, patch, identity.actor);
@@ -388,14 +460,19 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
       });
     }
 
-    // changes 为实际生效字段名，按固定顺序：path, baudRate, shell, cwd, writerPolicy。
+    // changes 为实际生效字段名，按固定顺序：path, baudRate, dataBits, stopBits, parity, rtscts, shell, cwd, args, writerPolicy。
     const changes: string[] = [];
     if (session.kind === "serial") {
       if (patch.path !== undefined) changes.push("path");
       if (patch.baudRate !== undefined) changes.push("baudRate");
+      if (patch.dataBits !== undefined) changes.push("dataBits");
+      if (patch.stopBits !== undefined) changes.push("stopBits");
+      if (patch.parity !== undefined) changes.push("parity");
+      if (patch.rtscts !== undefined) changes.push("rtscts");
     } else {
       if (patch.shell !== undefined) changes.push("shell");
       if (patch.cwd !== undefined) changes.push("cwd");
+      if (patch.args !== undefined) changes.push("args");
     }
     if (newWriterPolicy !== undefined) changes.push("writerPolicy");
     if (changes.length > 0) {

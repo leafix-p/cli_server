@@ -90,15 +90,6 @@
       letter-spacing: -0.035em;
       color: var(--text);
     }
-    .tagline {
-      margin-top: 12px;
-      font-size: 13px;
-      line-height: 20px;
-      letter-spacing: 0.3em;
-      text-indent: 0.3em;
-      color: var(--text-2);
-      font-weight: 500;
-    }
     .progress-block {
       margin-top: 46px;
       width: 260px;
@@ -181,14 +172,13 @@
   <main>
     <img class="logo" src="../assets/icon.png" alt="" draggable="false" />
     <h1>CLI Server</h1>
-    <div class="tagline">独立桌面控制台</div>
     <div class="progress-block" role="status" aria-live="polite">
       <div class="status"><span class="spinner" aria-hidden="true"></span><span id="statusText">正在启动本地引擎…</span></div>
       <div class="bar" aria-hidden="true"></div>
     </div>
   </main>
   <footer>
-    <span id="versionText">桌面端</span>
+    <span id="versionText">CLI Server</span>
     <span class="dot" aria-hidden="true"></span>
     <span>无需浏览器 · 会话引擎随应用就绪</span>
   </footer>
@@ -200,7 +190,7 @@
       const label = q.get("label");
       if (label) document.getElementById("statusText").textContent = label;
       const version = q.get("version");
-      document.getElementById("versionText").textContent = version ? `CLI Server v${version} · 桌面端` : "CLI Server 桌面端";
+      document.getElementById("versionText").textContent = version ? `CLI Server v${version}` : "CLI Server";
     })();
   </script>
 </body>

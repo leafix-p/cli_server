@@ -9,7 +9,11 @@ const cfg = { tokens: { operator: "op", agent: "ag", viewer: "vw" } } as any;
 const enc = new TextEncoder();
 const H = { authorization: "Bearer ag" };
 
-function recordingService(registry: SessionRegistry, writes: Uint8Array[]): SessionService {
+function recordingService(
+  registry: SessionRegistry,
+  writes: Uint8Array[],
+  signalSources: Array<"human" | "agent"> = [],
+): SessionService {
   let n = 0;
   return {
     async create(input) {
@@ -25,7 +29,8 @@ function recordingService(registry: SessionRegistry, writes: Uint8Array[]): Sess
       writes.push(bytes);
       session.appendOut(enc.encode("ok\n"), "process");
     },
-    async signal(_s: Session, kind: string) {
+    async signal(_s: Session, kind: string, source?: "human" | "agent") {
+      signalSources.push(source ?? "agent");
       writes.push(new Uint8Array([kind === "int" ? 0x03 : 0x00]));
     },
     async close(s: Session) {
@@ -39,11 +44,13 @@ describe("write semantics", () => {
   let app: FastifyInstance;
   let registry: SessionRegistry;
   let writes: Uint8Array[];
+  let signalSources: Array<"human" | "agent">;
 
   beforeEach(async () => {
     writes = [];
+    signalSources = [];
     registry = new SessionRegistry({ ringBytes: 16 * 1024, maxSessions: 16, ringBytesTotal: 64 * 1024 * 1024 });
-    app = buildApp({ config: cfg, registry, sessions: recordingService(registry, writes) });
+    app = buildApp({ config: cfg, registry, sessions: recordingService(registry, writes, signalSources) });
     await app.ready();
   });
 
@@ -136,6 +143,25 @@ describe("write semantics", () => {
     });
     expect(r.statusCode).toBe(200);
     expect(writes.at(-1)?.[0]).toBe(0x03);
+  });
+
+  it("signal 区分 operator 与 agent 来源", async () => {
+    const s = await newSession();
+    const opRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${s.id}/signal`,
+      headers: { authorization: "Bearer op" },
+      payload: { kind: "int" },
+    });
+    expect(opRes.statusCode).toBe(200);
+    const agRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/sessions/${s.id}/signal`,
+      headers: H,
+      payload: { kind: "break" },
+    });
+    expect(agRes.statusCode).toBe(200);
+    expect(signalSources).toEqual(["human", "agent"]);
   });
 
   it("signal 非法 kind 返回 400，viewer 返回 403", async () => {

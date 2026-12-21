@@ -389,7 +389,7 @@
   async function init() {
     if (!api) {
       model = null;
-      showError("设置桥接不可用：请从 CLI Server 桌面端打开此窗口");
+      showError("设置桥接不可用：请从 CLI Server 打开此窗口");
       setSaveState("读取失败", "err");
       syncControls();
       return;

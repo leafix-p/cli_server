@@ -97,6 +97,27 @@ describe("Journal", () => {
     }
   });
 
+  it("超过 maxBytes 轮转为 .1，query/outText/readTail 覆盖备份与当前文件", async () => {
+    const probe = new Journal(dir, "probe");
+    probe.append(chunk(1, "line1\n"));
+    await probe.flush();
+    const lineBytes = Buffer.byteLength(readFileSync(probe.path, "utf8"), "utf8");
+    const j = new Journal(dir, "s-rot", { maxBytes: lineBytes * 2 + Math.ceil(lineBytes / 2) });
+    for (let i = 1; i <= 4; i++) {
+      j.append(chunk(i, `line${i}\n`));
+      await j.flush();
+    }
+    expect(existsSync(`${j.path}.1`)).toBe(true);
+    const rows = await j.query(1, 100);
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    const parts: string[] = [];
+    for await (const text of j.outText()) parts.push(text);
+    expect(parts.join("")).toBe("line1\nline2\nline3\nline4\n");
+    const tail = await j.readTail(1024 * 1024);
+    expect(tail.chunks.map((c) => c.seq)).toEqual([1, 2, 3, 4]);
+    expect(tail.lastSeq).toBe(4);
+  });
+
   it("flush 失败时保留缓冲，后续 flush 重试可完整落盘", async () => {
     const j = new Journal(dir, "s-retry");
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});

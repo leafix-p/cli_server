@@ -20,6 +20,15 @@ function makeClient(cfg: AppConfig, opts: { url?: string; token?: string; role?:
   });
 }
 
+/** 把 create/open 的串口细参数选项合并进创建请求体；未传的选项不进入 body。 */
+function withSerialOptions(body: Record<string, unknown>, opts: Record<string, unknown>): Record<string, unknown> {
+  if (opts.dataBits !== undefined) body.dataBits = Number(opts.dataBits);
+  if (opts.stopBits !== undefined) body.stopBits = Number(opts.stopBits);
+  if (opts.parity !== undefined) body.parity = opts.parity;
+  if (opts.rtscts === true) body.rtscts = true;
+  return body;
+}
+
 program
   .command("serve")
   .description("启动 broker")
@@ -64,6 +73,10 @@ program
   .argument("<kind>", "serial 或 shell")
   .argument("[port]", "串口名（serial 时必填）")
   .option("-b, --baud <n>", "波特率", "115200")
+  .option("--data-bits <n>", "串口数据位：5/6/7/8（默认 8）")
+  .option("--stop-bits <n>", "串口停止位：1/2（默认 1）")
+  .option("--parity <mode>", "串口校验：none/even/odd/mark/space（默认 none）")
+  .option("--rtscts", "启用串口硬件流控 RTS/CTS")
   .option("--name <name>", "会话别名")
   .option("--cwd <dir>", "shell 工作目录")
   .option("--shell <name>", "终端预设：powershell/pwsh/cmd/bash/wsl，或可执行路径")
@@ -74,7 +87,7 @@ program
     const client = makeClient(cfg, { url: opts.url });
     const body =
       kind === "serial"
-        ? { kind, path: port, baudRate: Number(opts.baud), name: opts.name }
+        ? withSerialOptions({ kind, path: port, baudRate: Number(opts.baud), name: opts.name }, opts)
         : { kind, name: opts.name, cwd: opts.cwd, shell: opts.shell, args: opts.arg };
     const s = await client.createSession(body);
     console.log(JSON.stringify(s));
@@ -129,6 +142,10 @@ program
   .description("打开串口并接入终端：open COM11 -b 115200")
   .argument("<port>", "串口名，如 COM11 或 /dev/ttyUSB0")
   .option("-b, --baud <n>", "波特率", "115200")
+  .option("--data-bits <n>", "串口数据位：5/6/7/8（默认 8）")
+  .option("--stop-bits <n>", "串口停止位：1/2（默认 1）")
+  .option("--parity <mode>", "串口校验：none/even/odd/mark/space（默认 none）")
+  .option("--rtscts", "启用串口硬件流控 RTS/CTS")
   .option("--name <name>", "会话别名")
   .option("--no-attach", "只创建会话，不进入终端")
   .option("--url <url>", "服务地址")
@@ -136,7 +153,7 @@ program
     const cfg = loadConfig();
     const client = makeClient(cfg, { url: opts.url });
     const session = await client.createSession(
-      { kind: "serial", path: port, baudRate: Number(opts.baud), name: opts.name },
+      withSerialOptions({ kind: "serial", path: port, baudRate: Number(opts.baud), name: opts.name }, opts),
       { reuse: true },
     );
     console.log(`会话 ${session.id} 已打开 ${port} @ ${opts.baud}`);

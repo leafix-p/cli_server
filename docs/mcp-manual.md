@@ -63,16 +63,14 @@ Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动�
 侧栏点 **「智能体接入」** → 新建连接：
 
 1. 填唯一的**名称**（如 `builder-1`，trim 后 1–64 字符，不区分大小写；已吊销的名称也占位）。
-2. 选**客户端类型**（generic / dsh / claude-desktop / claude-code / codex / cursor，仅作标识与模板推荐，默认 generic）。
-3. 选**角色**：一般选 `agent`；只读巡检选 `viewer`；仅可信的管理智能体用 `operator`。
-4. 选**范围 scope**：`owned`（默认，只能看到/操作该连接自己创建的会话）、`selected`（显式勾选若干会话，且自己新建的会话也自动可见）、`all`（全部会话）。
-5. 按需设置 **maxSessions**（同时存活的自建会话上限，默认 8，范围 1–64）。
+2. 选**客户端类型**（generic / dsh / claude-desktop / claude-code / codex / cursor，创建后会按该类型直接生成完整配置）。
+3. 需要时展开**高级设置**：选角色（一般选 `agent`；只读巡检选 `viewer`；仅可信的管理智能体用 `operator`）、范围 scope（`owned` 默认仅自建 / `selected` 自建+指定 / `all` 全部）与 **maxSessions**（默认 8，范围 1–64）。
 
-创建成功后，**明文 token 只在此时显示一次**：立即复制保存，或直接点「用此 token 生成并复制接入配置」。关闭/隐藏/刷新面板后服务端无法恢复明文，只能再次轮换 token。
+创建成功后，页面顶部会**直接显示可复制给智能体的完整配置**（包含一次性明文 token；Codex HTTP 还会显示环境变量），点「复制完整配置」即可；如需换成给另一个工具使用，可在「复制给哪个智能体工具」下拉中切换，配置会立即按所选工具重新生成。**明文 token 只在此时显示一次**，关闭/隐藏/刷新面板后服务端无法恢复，只能再次轮换 token。需要自定义 broker 地址、服务名或限定单会话时，再点「高级选项…」进入接入模板页。
 
 ### 第 5 步：粘贴客户端配置并验证
 
-在「智能体接入 → 接入模板」选择目标客户端与 transport（或创建后直接用一次性 token 生成真实配置），复制到对应客户端配置并重启/重载客户端。各客户端的逐项说明见 [第 4 节](#4-客户端配置逐项说明)。
+把第 4 步复制的完整配置粘贴到对应客户端配置（Codex HTTP 还需在客户端机器设置环境变量），重启/重载客户端。各客户端的逐项说明见 [第 4 节](#4-客户端配置逐项说明)。
 
 验证时，在已接好的客户端对话里说：
 
@@ -120,10 +118,10 @@ Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动�
 用 operator 登录后可见完整管理能力：
 
 - **连接列表**：名称、`ag_…` id、客户端、角色、状态（有效/已吊销）、范围、配额与进行中会话数、最后使用/创建/更新时间；可勾选显示已吊销记录。
-- **新建/编辑**：编辑只提交变化字段，不会换 token。
-- **一次性明文 token**：新建或轮换后显示，可显隐、复制；「用此 token 生成并复制接入配置」会把真实 token 填入所选客户端模板。点「我已保存，隐藏并清除」、关闭面板、轮换、吊销或刷新后明文不再可见。
+- **新建/编辑**：新建默认只需名称与客户端类型，角色/范围/配额在「高级设置」中；编辑只提交变化字段，不会换 token。
+- **创建后直接显示完整配置**：新建或轮换成功后，顶部面板自动生成并展示当前客户端可直接使用的完整配置（含真实 token；Codex HTTP 同时显示环境变量），可一键复制完整配置，也可用「复制给哪个智能体工具」下拉切换到其他工具并重新生成配置，或复制 PowerShell/Bash 环境变量设置。点「我已保存，隐藏并清除」、关闭面板、轮换、吊销或刷新后明文与配置不再可见。
 - **轮换/吊销**：轮换立即让旧 token 失效；吊销立即让旧 token 与已建立的 HTTP MCP 会话失效（含打开的 SSE），旧客户端配置需换新 token 重新接入。吊销不会销毁该连接已创建的会话。已吊销记录保留、不可再编辑或轮换。
-- **接入模板**：6 种目标客户端、stdio/HTTP 适用矩阵、服务器名、broker 地址（当前页面地址或局域网自定义 origin）、仅 stdio 可选的默认会话；占位符与一次性真实 token 两种模式。
+- **接入模板（高级选项）**：需要调整 6 种目标客户端、stdio/HTTP、服务器名、broker 地址（当前页面地址或局域网自定义 origin）或仅 stdio 的默认会话时使用；这些可选参数折叠在高级选项中，支持占位符与一次性真实 token 两种模式。
 - **审计日志**：按动作/身份/会话/结果筛选、分页加载更早记录、展开详情。
 
 `viewer`/`agent` 登录打开面板只有只读提示与占位符模板，不会发送 `/agents`、`/audit` 请求；含真实 token 的模板只有实时 `role === "operator"` 可以请求。
@@ -186,10 +184,10 @@ curl -s "$BASE/whoami" -H "authorization: Bearer <AGENT_TOKEN>"
 ### 4.2 最省事：让网页生成完整配置
 
 1. 以 operator 登录网页 →「智能体接入」。
-2. 新建连接（或轮换已有连接）拿到一次性明文 token。
-3. 在模板区选择目标客户端、传输方式、服务器名（默认 `ttyhub`）与 broker 地址：支持 HTTP 的客户端（通用 / Claude Code / Codex / Cursor）**默认就是 Streamable HTTP**——远端/Linux 机器无需 Node 或 cli_server，也不会生成 Windows 路径；DSH / Claude Desktop 仅 stdio。地址「当前访问地址」使用页面 origin；给远端客户端用请选「局域网 / 自定义地址」，**输入框留空即自动使用当前设备的局域网 IP**。
-4. 点「用此 token 生成并复制接入配置」；Codex HTTP 会把 token 单独放进 env 区，分别复制环境变量设置命令。
-5. 粘贴到客户端对应配置，重载客户端。
+2. 新建连接（或轮换已有连接），选择客户端类型；创建后顶部会直接显示完整配置。
+3. 默认配置已按目标客户端选择传输方式：支持 HTTP 的客户端（通用 / Claude Code / Codex / Cursor）**默认就是 Streamable HTTP**——远端/Linux 机器无需 Node 或 cli_server，也不会生成 Windows 路径；DSH / Claude Desktop 仅 stdio。回环页面会自动优先使用当前设备局域网 IP。需要改地址、服务名或限定单会话时，点「高级选项…」展开模板页高级选项（也可手动选当前访问地址或自定义 origin）。
+4. 点「复制完整配置」；Codex HTTP 会把 token 单独放进环境变量区，再复制 PowerShell/Bash 环境变量设置命令。
+5. 粘贴到客户端对应配置并设置环境变量，重载客户端。
 
 **远端连接失败的常见原因与地址规则**：
 
@@ -439,12 +437,12 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 | `list_ports` | 列出 broker 主机的串口与占用 `busy/sessionId` | 无 |
 | `list_sessions` | 列出调用者可见会话（id、state、next、活动时间、writerPolicy、lease 等） | 无 |
 | `read_session` | 增量读取或取最近 N 行 | `id?`、`cursor?`（默认 0）、`silence?`、`pattern?`、`timeout?`、`maxBytes?`、`stripAnsi?`、`tailLines?`（1–5000） |
-| `write_session` | 写入并可选等待输出 | `data`（必填）、`id?`、`mode?`（line 默认/raw）、`waitPrompt?`、`pattern?`、`timeoutMs?`（默认 10000） |
+| `write_session` | 写入并可选等待输出 | `data`（必填）、`id?`、`mode?`（line 默认/raw）、`waitPrompt?`、`pattern?`、`silence?`（>0 毫秒）、`timeoutMs?`（默认 10000）、`cursor?`、`stripAnsi?`、`stripEcho?` |
 | `signal_session` | 发送 Ctrl-C（`int`）或 `break`（0x00） | `kind`（必填）、`id?` |
-| `create_session` | 创建串口或终端会话 | `kind`（必填 serial/shell）、`path`、`baudRate`、`name`、`reuse`、`shell`、`args`、`cwd`、`cols`、`rows` |
+| `create_session` | 创建串口或终端会话 | `kind`（必填 serial/shell）、`path`、`baudRate`、`dataBits?`、`stopBits?`、`parity?`、`rtscts?`、`encoding?`、`writerPolicy?`、`name`、`reuse`、`shell`、`args`、`cwd`、`cols`、`rows` |
 | `rename_session` | 改名（不重开设备/不重启进程） | `id?`、`name`（必填，trim 后 1–64 字符无控制字符） |
 | `reconnect_session` | 串口重开；终端只记 sys 事件不重启进程 | `id?` |
-| `reconfigure_session` | 重配串口/终端参数或 `writerPolicy` | `id?` + `path?`/`baudRate?`/`shell?`/`cwd?`/`writerPolicy?` 至少一项 |
+| `reconfigure_session` | 重配串口/终端参数或 `writerPolicy` | `id?` + `path?`/`baudRate?`/`dataBits?`/`stopBits?`/`parity?`/`rtscts?`/`shell?`/`cwd?`/`args?`/`writerPolicy?` 至少一项 |
 | `close_session` | 关闭并销毁会话（释放设备与租约） | `id?` |
 | `wait_events` | 长轮询协作事件 | `since?`、`kinds?`、`sessionId?`、`timeoutMs?`、`limit?` |
 | `read_log` | 读取磁盘 journal 历史，可 grep | `id?`、`sinceSeq?`、`limit?`、`grep?` |
@@ -502,7 +500,7 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 { "id": "<终端会话id>", "data": "ls -l", "mode": "line", "waitPrompt": true, "timeoutMs": 10000 }
 ```
 
-串口或提示符识别不可靠时用 `pattern`（等输出匹配正则），或先写后用 `read_session` 等静默：
+串口或提示符识别不可靠时用 `pattern`（等输出匹配正则）或 `silence`（等输出静默指定毫秒），也可先写后用 `read_session` 等静默：
 
 ```jsonc
 // write_session：写入后等到输出出现 __OK__ 标记
@@ -514,7 +512,8 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 { "id": "<会话id>", "data": "help", "mode": "line" }
 ```
 
-- `mode:"line"`（默认）追加配置的行结束符并启用半行保护（人类在终端输入到一半时先补回车，避免两条命令粘连）；`mode:"raw"` 原样发送。`waitPrompt` 与 `pattern` 同时给时 `pattern` 优先。
+- `mode:"line"`（默认）追加配置的行结束符并启用半行保护（人类在终端输入到一半时先补回车，避免两条命令粘连）；`mode:"raw"` 原样发送。等待条件优先级：`pattern`（非空正则）> `waitPrompt:true` > `silence`（>0 毫秒；0 等同不等待）。
+- `cursor` 可选 number/string，指定本次返回从哪个游标开始（默认只看本次写入后的新输出）；`stripAnsi:true` 仅剥离返回文本中的 ANSI（不改存储）；`stripEcho:true` 剔除 200ms 内以本次写入内容开头的回显。
 - `timeoutMs` 默认 10000；超时返回 `timedOut:true`，已收到的输出仍在 `chunks`，不要从头重读。返回还含 `written`（实际写入字节数）与 `cursor`。
 - 发送信号：`{ "id": "<会话id>", "kind": "int" }` 发 Ctrl-C（0x03）；`kind:"break"` 发 0x00（不是串口线路 BREAK）。写入与信号同样受 `writerPolicy` 约束（见第 6 节）。
 
@@ -533,7 +532,7 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 - `shell` 可省略（用 broker 配置的默认终端：Windows 为 powershell，Linux 为 bash），也可填预设 `powershell/pwsh/cmd/bash/wsl` 或可执行路径；`args` 传启动参数，`cols/rows` 省略为 120/30。
 - `reuse:true` 仅对串口 `path` 生效：同一设备已有会话且调用者可见时复用并返回已有会话，不占新配额；终端每次新建。
 - 返回的会话 JSON 包含新 `id`。**创建成功后立即记住返回的 `id`**，不要假设 id 固定、不要复用已关闭会话；之后显式传 `id` 操作它；新会话不会变成 stdio 默认会话。
-- 仅创建参数需要更细粒度（串口 `dataBits/stopBits/parity/rtscts` 等）时用 HTTP `POST /api/v1/sessions`。
+- 串口细参数可直接在创建时传：`dataBits`（5/6/7/8，默认 8）、`stopBits`（1/2，默认 1）、`parity`（none/even/odd/mark/space，默认 none）、`rtscts`（默认 false）；`encoding`（utf8/gbk/binary）与创建时 `writerPolicy`（shared/exclusive-lease/human-only）同样可直接传。
 
 ```jsonc
 // 改名：只改显示名
@@ -560,7 +559,7 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 { "id": "<会话id>" }
 ```
 
-`reconfigure_session` 的 `path`/`baudRate` 会重开串口；`shell`/`cwd` 会重启终端进程；`writerPolicy` 立即生效且不清除现有租约；不接受 `name`（用 `rename_session`）。`close_session` 的权限：agent 角色只能关闭自己创建的会话，operator 可关闭任意会话；关闭不会删除磁盘 journal，历史仍可用 `read_log` 查询（受范围约束）。
+`reconfigure_session` 的 `path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts` 会重开串口；`shell`/`cwd`/`args` 会重启终端进程；`writerPolicy` 立即生效且不清除现有租约；不接受 `name`（用 `rename_session`）。`close_session` 的权限：agent 角色只能关闭自己创建的会话，operator 可关闭任意会话；关闭不会删除磁盘 journal，历史仍可用 `read_log` 查询（受范围约束）。
 
 ### 5.5 事件长轮询：发现新会话与状态变化
 
@@ -761,16 +760,16 @@ operator 清理掉线持有者的租约：
 
 ### 8.2 已知限制（使用前请知悉）
 
-1. **HTTP `/mcp` 外层断开不取消内嵌等待（LOW-1，未修复）**：直连 REST/WS/stdio 的等待在客户端断开时可以取消；但经 `/mcp` 调用 `write_session` 且客户端在等待中断开时，服务端内嵌等待可能继续到 `timeoutMs`（最长 120 秒），期间若调用者是租约持有者仍会按原逻辑每 1 秒续租；`wait_events` 也可能继续到 `timeoutMs`（≤30 秒）。因此给 HTTP MCP 客户端设置合理的 `timeoutMs`；掉线后若要立即让出租约，由 operator 调 `lease_session {action:"release", force:true}` 或等 TTL 过期。它不影响权限隔离或数据完整性。
+1. **HTTP `/mcp` 外层断开取消等待（已实现）**：直连 REST/WS/stdio 以及经 Streamable HTTP `/mcp` 内嵌的 `write_session`/`wait_events`，在客户端断开或外层请求取消后会取消内嵌等待并停止续租（HTTP 通过内部 `x-ttyhub-abort-id` 关联 inject 请求）。请求正常完成后仍不会自动释放显式租约；掉线后若要立即让出租约，由 operator 调 `lease_session {action:"release", force:true}` 或等 TTL 过期。
 2. **进程内状态不持久化**：会话本身、ring 缓冲、租约、事件缓冲/游标、HTTP MCP 会话、`owned` 归属历史只在当前 broker 进程内存在，重启 `serve` 后清空（客户端需重新初始化，租约需重新 claim）。持久化的只有配置/静态 token、`agents.json`、`audit.jsonl` 与各会话的磁盘 journal（`read_log` 可查历史）。
 3. **operator 不是硬隔离**：`operator` 角色（含 operator 角色连接）豁免 `writerPolicy`，可关闭任意会话、管理连接、看审计、`force` 释放租约。请只给可信智能体；普通智能体使用 `agent` 或 `viewer`。静态 `agent` token 仍是旧的全局权限，要隔离请用独立 `AgentConnection`。
 4. **模板与实际第三方客户端**：模板只生成文本并做格式校验；不自动安装/改写客户端配置。DSH 与 Claude Desktop 只提供 stdio 模板；stdio 模板里的 `command`/入口/`cwd` 取自 broker 进程真实路径，只适用于能访问这些路径且装有 Node 的机器。Codex HTTP 的真实 token 只放环境变量。各客户端配置字段可能随版本变化，以客户端文档为准。
 5. **传输安全**：`/mcp` 与 REST 为明文，无内置 TLS/OAuth/CORS/DCR；默认监听 `0.0.0.0`。只建议本机或可信局域网使用；对外请加 TLS 反代与来源限制，并绑 `127.0.0.1`（如仅本机）。token 就是凭据。
 6. **租约与写策略的边界**：`exclusive-lease`/`human-only` 只约束 agent 角色的写入/信号；不限制改名、重配、重连/关闭与租约管理。`shared` 下服务端只保证单次写入原子串行，不阻止多个智能体交叉输入；需要协作请显式使用 `exclusive-lease`。自动续租为 1 秒节拍最佳努力；过期无事件（懒判定）。
-7. **`/mcp` 会话**：无空闲超时；重启 broker、轮换或吊销凭据都需要客户端重新初始化；未做 `initialize` 速率限制，运维应在网络层限制来源。GET SSE 仅协议兼容，broker 不推送资源通知，协作事件用 `wait_events`。
-8. **审计**：`audit.jsonl` 只追加不轮转/不清空，长期运行会增长；`dataPreview` 含写入内容前约 200 码点，可能敏感；追加失败可能缺条，损坏行跳过不修复。请保护并归档审计文件。
+7. **`/mcp` 会话**：默认空闲 10 分钟回收；重启 broker、轮换或吊销凭据都需要客户端重新初始化；同一凭据默认每分钟最多 600 次请求（`limits.mcpRequestsPerMinute`，`0` 关闭）。GET SSE 仅协议兼容，broker 不推送资源通知，协作事件用 `wait_events`。
+8. **审计**：`audit.jsonl` 按 `limits.auditMaxBytes`（默认 10 MiB）轮转为 `audit.jsonl.1` 并只保留 1 份备份（`0` 关闭），没有按时间清理；异步写盘失败可能缺条，损坏行跳过不修复；`dataPreview` 含写入内容前约 200 码点，可能敏感。请保护并归档审计文件。
 9. **旧单会话 MCP 与会话专属 token**：只存在内存，随会话删除或 serve 重启失效；不含范围/配额/持久化/HTTP 模板。静态 token 轮换后仍需重启 serve 才生效。
-10. **其他既有边界**：会话输出解码固定 UTF-8（`stripEcho`、会话级 GBK、`--restore`、`idleTimeoutMs` 等未实现）；串口硬件与真实第三方桌面客户端未纳入自动化端到端验证，详见 [配置、数据与限制的已知限制](configuration.md#已知限制) 与 [最终验收报告 §6](superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)。
+10. **其他边界**：历史 `/log`、`/export` 仍按 UTF-8 解码原始字节；`stripEcho`、会话输出编码、`--restore`、`idleTimeoutMs`、串口重连配置、journal/audit 按大小轮转（保留 1 份 `.1`）均已实现。串口硬件与真实第三方桌面客户端未纳入自动化端到端验证，详见 [配置、数据与限制的已知限制](configuration.md#已知限制) 与 [最终验收报告 §6](superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)。
 
 ### 8.3 上线前的快速检查清单
 

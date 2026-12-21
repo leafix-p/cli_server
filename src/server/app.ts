@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { NetworkInterfaceInfo } from "node:os";
 import path from "node:path";
@@ -34,6 +35,7 @@ import type { RestInvoker } from "../mcp/local-api";
 import type { PortLister } from "../core/ports";
 import { LockManager } from "../core/locks";
 import { registerWs } from "./ws";
+import { registerInjectSignal, unregisterInjectSignal } from "./inject-abort";
 
 export interface AppDeps {
   registry?: SessionRegistry;
@@ -51,6 +53,8 @@ export interface AppDeps {
   auditFile?: string | null;
   /** 启动时从 dataDir/sessions.json 与 journal 恢复上次退出前仍活跃的会话（serve --restore / 桌面内嵌引擎）。 */
   restore?: boolean;
+  /** HTTP MCP 空闲会话回收时长；省略用默认值，测试可注入更短值。 */
+  mcpSessionIdleMs?: number;
 }
 
 export function resolveAgentsFile(deps: Pick<AppDeps, "agentsFile" | "configFile">): string | null {
@@ -79,16 +83,33 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
   setRuntimeDefaultWorkdir(config.workspace.defaultDir);
   const registry = deps.registry ?? ensureRegistry(config);
   const events = new EventHub();
+  const mcpConnections = new McpConnectionStore();
+  const leases = new LeaseManager();
   const sessions = deps.sessions ?? new DefaultSessionService(registry, config, events);
+  if (sessions instanceof DefaultSessionService) {
+    sessions.setClosedListener((sessionId, reason) => {
+      if (reason === "idle") {
+        const activeLease = leases.status(sessionId);
+        if (activeLease) {
+          events.emit({
+            type: "lease_released",
+            sessionId,
+            actor: "system:idle",
+            data: { owner: activeLease.owner, reason: "session_closed" },
+          });
+        }
+      }
+      mcpConnections.remove(sessionId);
+      leases.remove(sessionId);
+    });
+  }
   const agents = new AgentConnectionStore(resolveAgentsFile(deps), {
     staticTokens: [config.tokens.operator, config.tokens.agent, config.tokens.viewer],
   });
-  const audit = new AuditLog(resolveAuditFile(deps));
-  const mcpConnections = new McpConnectionStore();
+  const audit = new AuditLog(resolveAuditFile(deps), { maxBytes: config.limits?.auditMaxBytes });
   const auth = new Auth(config, { mcpConnections, agents });
   const settings = new SettingsService(config, deps.configFile);
   const locks = new LockManager();
-  const leases = new LeaseManager();
   // 未选择工作目录时终端与目录选择器都使用默认工作目录（可被配置覆盖，失效时回退），启动时确保存在并缓存可用结果。
   ensureDefaultWorkdirFor(config.workspace.defaultDir);
 
@@ -123,7 +144,7 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
       });
       registerReadRoutes(api as unknown as FastifyInstance, { auth, registry, config });
       registerWriteRoutes(api as unknown as FastifyInstance, { auth, registry, sessions, config, locks, leases });
-      registerLogRoutes(api as unknown as FastifyInstance, { auth, registry, config });
+      registerLogRoutes(api as unknown as FastifyInstance, { auth, registry, config, sessions });
       registerPortRoutes(api as unknown as FastifyInstance, { auth, registry, lister: deps.portLister });
       registerFsRoutes(api as unknown as FastifyInstance, { auth, config });
       registerSettingsRoutes(api as unknown as FastifyInstance, { auth, settings });
@@ -146,8 +167,9 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
   }
 
   app.addHook("onClose", async () => {
-    // 退出前把会话元数据与 journal 缓冲落盘；下次 --restore 可恢复会话并续接 seq。
+    // 退出前把会话元数据、journal 与审计缓冲落盘；下次 --restore 可恢复会话并续接 seq。
     await sessions.shutdown?.();
+    await audit.close();
     events.close();
   });
 
@@ -159,19 +181,28 @@ export function buildApp(deps: AppDeps = {}): FastifyInstance {
     const headers: Record<string, string> = { authorization: `Bearer ${input.token}` };
     if (input.body !== undefined) headers["content-type"] = "application/json";
     if (input.mcpTool) headers["x-ttyhub-mcp-tool"] = input.mcpTool;
-    const res = await app.inject({
-      method: input.method,
-      url: `/api/v1${input.path}`,
-      headers,
-      ...(input.body !== undefined ? { payload: input.body as never } : {}),
-    });
-    return {
-      statusCode: res.statusCode,
-      body: res.body,
-      json: () => res.json(),
-    };
+    const abortId = input.signal ? randomUUID() : null;
+    if (abortId && input.signal) {
+      headers["x-ttyhub-abort-id"] = abortId;
+      registerInjectSignal(abortId, input.signal);
+    }
+    try {
+      const res = await app.inject({
+        method: input.method,
+        url: `/api/v1${input.path}`,
+        headers,
+        ...(input.body !== undefined ? { payload: input.body as never } : {}),
+      });
+      return {
+        statusCode: res.statusCode,
+        body: res.body,
+        json: () => res.json(),
+      };
+    } finally {
+      if (abortId) unregisterInjectSignal(abortId);
+    }
   };
-  registerMcpHttp(app, { auth, config, agents, audit, invokeRest });
+  registerMcpHttp(app, { auth, config, agents, audit, invokeRest, sessionIdleMs: deps.mcpSessionIdleMs });
 
   app.addHook("onRequest", async (req: FastifyRequest) => {
     const url = req.url.split("?")[0] ?? "";

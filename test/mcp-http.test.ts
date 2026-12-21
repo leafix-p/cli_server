@@ -59,7 +59,14 @@ const apps: FastifyInstance[] = [];
 const clients: Client[] = [];
 const dirs: string[] = [];
 
-async function createBroker(extra: { bind?: string; lanInterfaces?: NodeJS.Dict<NetworkInterfaceInfo[]> } = {}): Promise<Broker> {
+async function createBroker(
+  extra: {
+    bind?: string;
+    lanInterfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+    mcpSessionIdleMs?: number;
+    mcpRequestsPerMinute?: number;
+  } = {},
+): Promise<Broker> {
   const dir = mkdtempSync(path.join(os.tmpdir(), "ttyhub-mcp-http-"));
   dirs.push(dir);
   const registry = new SessionRegistry({ ringBytes: 1024 * 1024, maxSessions: 32, ringBytesTotal: 64 * 1024 * 1024 });
@@ -72,13 +79,19 @@ async function createBroker(extra: { bind?: string; lanInterfaces?: NodeJS.Dict<
       port: 0,
       dataDir: path.join(dir, "data"),
       tokens: { operator: OP, agent: AG, viewer: VW },
-      limits: { maxSessions: 32, ringBytesTotal: 64 * 1024 * 1024, idleTimeoutMs: 0 },
+      limits: {
+        maxSessions: 32,
+        ringBytesTotal: 64 * 1024 * 1024,
+        idleTimeoutMs: 0,
+        ...(extra.mcpRequestsPerMinute !== undefined ? { mcpRequestsPerMinute: extra.mcpRequestsPerMinute } : {}),
+      },
     },
     registry,
     sessions,
     agentsFile,
     auditFile,
     lanInterfaces: extra.lanInterfaces,
+    mcpSessionIdleMs: extra.mcpSessionIdleMs,
   });
   apps.push(app);
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -913,7 +926,11 @@ describe("Streamable HTTP MCP：工具经内嵌 REST 的协作语义（写策略
     const id = created.id as string;
     expect(created.writerPolicy).toBe("shared");
 
-    const reconfigured = parseToolJson(await callTool(ca.client, "reconfigure_session", { id, writerPolicy: "exclusive-lease" }));
+    // 只有 operator 能修改 writerPolicy，避免 agent 自行解除 human-only
+    const deniedReconfig: any = await callTool(ca.client, "reconfigure_session", { id, writerPolicy: "exclusive-lease" });
+    expect(deniedReconfig.isError).toBe(true);
+    expect(toolText(deniedReconfig)).toContain("ApiError: FORBIDDEN");
+    const reconfigured = parseToolJson(await callTool(cops.client, "reconfigure_session", { id, writerPolicy: "exclusive-lease" }));
     expect(reconfigured.writerPolicy).toBe("exclusive-lease");
     expect(reconfigured.id).toBe(id);
 
@@ -1309,5 +1326,70 @@ describe("模板 REST 接口 /api/v1/mcp/templates", () => {
     const noneCat: any = await (await noLan.api("GET", "/mcp/templates", VW)).json();
     expect(noneCat.network.lan).toMatchObject({ available: false, url: null, addresses: [] });
     expect(noneCat.network.lan.reason).toContain("未检测到可用的局域网 IPv4 地址");
+  });
+});
+
+describe("Streamable HTTP MCP：限流与空闲会话回收", () => {
+  it("同一凭据超过每分钟请求上限返回 429 Retry-After，其他凭据不受影响", async () => {
+    const broker = await createBroker({ mcpRequestsPerMinute: 2 });
+    const init = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(OP),
+      body: JSON.stringify(initBody(1)),
+    });
+    expect(init.status).toBe(200);
+    await init.json();
+    const sid = init.headers.get("mcp-session-id")!;
+    const notify = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(OP, { "mcp-session-id": sid }),
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    expect(notify.status).toBe(202);
+    await notify.text();
+    const limited = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(OP, { "mcp-session-id": sid }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect((await limited.json()).error.message).toBe("Too Many Requests");
+    // 另一凭据（静态 agent）独立计数
+    const otherInit = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(AG),
+      body: JSON.stringify(initBody(1)),
+    });
+    expect(otherInit.status).toBe(200);
+    await otherInit.json();
+  });
+
+  it("长期无请求的 MCP 会话被回收，之后携带旧 session id 返回 404", async () => {
+    const broker = await createBroker({ mcpSessionIdleMs: 80 });
+    const init = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers: mcpHeaders(OP),
+      body: JSON.stringify(initBody(1)),
+    });
+    expect(init.status).toBe(200);
+    const sid = init.headers.get("mcp-session-id");
+    expect(sid).toBeTruthy();
+    const headers = mcpHeaders(OP, { "mcp-session-id": sid! });
+    const before = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    expect(before.status).toBe(200);
+
+    // idle 80ms + 扫描间隔 40ms，等足够时间确保已回收
+    await new Promise((r) => setTimeout(r, 300));
+    const after = await fetch(`${broker.baseUrl}/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+    });
+    expect(after.status).toBe(404);
   });
 });

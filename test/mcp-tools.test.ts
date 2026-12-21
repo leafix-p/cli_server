@@ -178,8 +178,17 @@ describe("MCP 工具声明", () => {
     const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema as any]));
     expect(byName.create_session.required).toEqual(["kind"]);
     expect(byName.create_session.properties.kind.enum).toEqual(["serial", "shell"]);
+    expect(byName.create_session.properties.dataBits.enum).toEqual([5, 6, 7, 8]);
+    expect(byName.create_session.properties.stopBits.enum).toEqual([1, 2]);
+    expect(byName.create_session.properties.parity.enum).toEqual(["none", "even", "odd", "mark", "space"]);
+    expect(byName.create_session.properties.rtscts.type).toBe("boolean");
+    expect(byName.create_session.properties.encoding.enum).toEqual(["utf8", "gbk", "binary"]);
+    expect(byName.create_session.properties.writerPolicy.enum).toEqual(["shared", "exclusive-lease", "human-only"]);
     expect(byName.write_session.required).toEqual(["data"]);
     expect(byName.write_session.properties.mode.enum).toEqual(["line", "raw"]);
+    expect(byName.write_session.properties.cursor.type).toEqual(["number", "string"]);
+    expect(byName.write_session.properties.silence.type).toBe("number");
+    expect(byName.write_session.properties.stripAnsi.type).toBe("boolean");
     expect(byName.signal_session.required).toEqual(["kind"]);
     expect(byName.signal_session.properties.kind.enum).toEqual(["int", "break"]);
     expect(byName.read_session.properties.tailLines.type).toBe("number");
@@ -199,6 +208,11 @@ describe("MCP 工具声明", () => {
       "exclusive-lease",
       "human-only",
     ]);
+    expect(byName.reconfigure_session.properties.dataBits.enum).toEqual([5, 6, 7, 8]);
+    expect(byName.reconfigure_session.properties.stopBits.enum).toEqual([1, 2]);
+    expect(byName.reconfigure_session.properties.parity.enum).toEqual(["none", "even", "odd", "mark", "space"]);
+    expect(byName.reconfigure_session.properties.rtscts.type).toBe("boolean");
+    expect(byName.reconfigure_session.properties.args.items.type).toBe("string");
     expect(byName.reconfigure_session.properties.name).toBeUndefined();
     expect(byName.lease_session.required).toEqual(["action"]);
     expect(byName.lease_session.properties.action.enum).toEqual(["claim", "renew", "release", "status"]);
@@ -272,6 +286,42 @@ describe("MCP 工具：create_session / 发现与概览", () => {
     ]);
   });
 
+  it("create_session 透传串口细参数、encoding 与 writerPolicy", async () => {
+    const { client, calls } = fakeClient();
+    const res = await callTool(client, "create_session", {
+      id: "ignored",
+      kind: "serial",
+      path: "COM4",
+      baudRate: 9600,
+      dataBits: 7,
+      stopBits: 2,
+      parity: "even",
+      rtscts: true,
+      encoding: "gbk",
+      writerPolicy: "exclusive-lease",
+    });
+    expect(res.isError).toBeUndefined();
+    expect(calls[0]).toEqual({
+      method: "createSession",
+      args: [
+        {
+          kind: "serial",
+          path: "COM4",
+          baudRate: 9600,
+          dataBits: 7,
+          stopBits: 2,
+          parity: "even",
+          rtscts: true,
+          encoding: "gbk",
+          writerPolicy: "exclusive-lease",
+        },
+        { reuse: false },
+      ],
+    });
+    await callTool(client, "create_session", { kind: "shell", encoding: "utf8", writerPolicy: "shared" });
+    expect(calls[1]?.args[0]).toEqual({ kind: "shell", encoding: "utf8", writerPolicy: "shared" });
+  });
+
   it("create_session 校验 kind 与字段类型", async () => {
     for (const args of [
       {},
@@ -281,6 +331,13 @@ describe("MCP 工具：create_session / 发现与概览", () => {
       { kind: "shell", args: "ls" },
       { kind: "shell", reuse: "yes" },
       { kind: "shell", cols: Number.NaN },
+      { kind: "serial", path: "COM1", dataBits: 9 },
+      { kind: "serial", path: "COM1", dataBits: "8" },
+      { kind: "serial", path: "COM1", stopBits: 3 },
+      { kind: "serial", path: "COM1", parity: "bad" },
+      { kind: "serial", path: "COM1", rtscts: "yes" },
+      { kind: "shell", encoding: "utf16" },
+      { kind: "shell", writerPolicy: "exclusive" },
     ]) {
       const { client, calls } = fakeClient();
       const res = await callTool(client, "create_session", args as Record<string, unknown>);
@@ -417,6 +474,44 @@ describe("MCP 工具：write_session / signal_session / close_session", () => {
     expect((calls[3]?.args[1] as any).waitFor).toEqual({ prompt: true });
   });
 
+  it("write_session stripEcho 透传，非布尔值被拒", async () => {
+    const { client, calls } = fakeClient();
+    await callTool(client, "write_session", { id: "s1", data: "ls", stripEcho: true });
+    expect((calls[0]?.args[1] as any).stripEcho).toBe(true);
+    await callTool(client, "write_session", { id: "s1", data: "ls", stripEcho: false });
+    expect((calls[1]?.args[1] as any).stripEcho).toBe(false);
+    const bad = await callTool(client, "write_session", { id: "s1", data: "ls", stripEcho: "yes" });
+    expectBadRequest(bad);
+  });
+
+  it("write_session 支持 cursor、silence 等待与 stripAnsi，且 pattern > waitPrompt > silence", async () => {
+    const { client, calls } = fakeClient();
+    await callTool(client, "write_session", {
+      id: "s1",
+      data: "status",
+      cursor: "12",
+      silence: 300,
+      stripAnsi: true,
+    });
+    expect(calls[0]?.args[1]).toEqual({
+      data: "status",
+      mode: "line",
+      timeoutMs: 10000,
+      waitFor: { silence: 300 },
+      cursor: "12",
+      stripAnsi: true,
+    });
+    await callTool(client, "write_session", { id: "s1", data: "x", cursor: 7, silence: 300, pattern: "ok" });
+    expect((calls[1]?.args[1] as any).waitFor).toEqual({ pattern: "ok" });
+    expect((calls[1]?.args[1] as any).cursor).toBe(7);
+    await callTool(client, "write_session", { id: "s1", data: "x", silence: 300, waitPrompt: true });
+    expect((calls[2]?.args[1] as any).waitFor).toEqual({ prompt: true });
+    // silence=0 等同不等待，不发送 waitFor
+    await callTool(client, "write_session", { id: "s1", data: "x", silence: 0, stripAnsi: false });
+    expect("waitFor" in (calls[3]!.args[1] as object)).toBe(false);
+    expect((calls[3]?.args[1] as any).stripAnsi).toBe(false);
+  });
+
   it("write_session 参数校验", async () => {
     for (const args of [
       { id: "s1" },
@@ -425,6 +520,12 @@ describe("MCP 工具：write_session / signal_session / close_session", () => {
       { id: "s1", data: "x", waitPrompt: "yes" },
       { id: "s1", data: "x", pattern: 5 },
       { id: "s1", data: "x", timeoutMs: "1000" },
+      { id: "s1", data: "x", stripEcho: 1 },
+      { id: "s1", data: "x", silence: -1 },
+      { id: "s1", data: "x", silence: "100" },
+      { id: "s1", data: "x", stripAnsi: "yes" },
+      { id: "s1", data: "x", cursor: { bad: true } },
+      { id: "s1", data: "x", cursor: Number.NaN },
     ]) {
       const { client, calls } = fakeClient();
       const res = await callTool(client, "write_session", args as Record<string, unknown>);
@@ -565,6 +666,18 @@ describe("MCP 工具：rename / reconnect / reconfigure", () => {
     expect(calls[2]?.args).toEqual(["s1", { baudRate: 115200 }]);
     await callTool(client, "reconfigure_session", { id: "s1", path: "COM9" });
     expect(calls[3]?.args).toEqual(["s1", { path: "COM9" }]);
+    await callTool(client, "reconfigure_session", {
+      id: "s1",
+      dataBits: 7,
+      stopBits: 2,
+      parity: "odd",
+      rtscts: true,
+      args: ["-NoLogo"],
+    });
+    expect(calls[4]?.args).toEqual([
+      "s1",
+      { dataBits: 7, stopBits: 2, parity: "odd", rtscts: true, args: ["-NoLogo"] },
+    ]);
   });
 
   it("reconfigure_session 拒绝 name、空字段、非法枚举与范围", async () => {
@@ -579,6 +692,12 @@ describe("MCP 工具：rename / reconnect / reconfigure", () => {
       { id: "s1", baudRate: -9600 },
       { id: "s1", baudRate: 1.5 },
       { id: "s1", baudRate: "9600" },
+      { id: "s1", dataBits: 9 },
+      { id: "s1", stopBits: 3 },
+      { id: "s1", parity: "bad" },
+      { id: "s1", rtscts: "yes" },
+      { id: "s1", args: "ls" },
+      { id: "s1", args: ["ok", 2] },
       { id: "s1", shell: 1 },
       { id: "s1", cwd: 1 },
       { id: "s1", writerPolicy: "exclusive" },
@@ -783,6 +902,9 @@ describe("MCP 工具：get_usage 用法查询（本地、无副作用）", () =>
     expect(write).toContain("line（默认）");
     expect(write).toContain("pattern 优先");
     expect(write).toContain("writerPolicy");
+    expect(write).toContain("silence");
+    expect(write).toContain("stripAnsi");
+    expect(write).toContain("cursor");
     const lease = textOf(await callTool(client, "get_usage", { tool: "lease_session" }));
     expect(lease).toContain("5000–300000");
     expect(lease).toContain("LEASE_HELD");
@@ -797,6 +919,9 @@ describe("MCP 工具：get_usage 用法查询（本地、无副作用）", () =>
     expect(create).toContain("tmp_cli");
     expect(create).toContain("默认 120");
     expect(create).toContain("默认 30");
+    expect(create).toContain("dataBits");
+    expect(create).toContain("writerPolicy");
+    expect(create).toContain("encoding");
     const who = textOf(await callTool(client, "get_usage", { tool: "whoami" }));
     expect(who).toContain("无参数");
   });

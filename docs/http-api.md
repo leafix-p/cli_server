@@ -122,7 +122,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | `writerPolicy` | 当前有效写策略：`shared` / `exclusive-lease` / `human-only`（`params.writerPolicy` 合法时取它，否则取 `config.defaults.writerPolicy`） |
 | `lease` | 当前活跃租约快照或 `null`（过期即 `null`），字段见「写策略与租约」 |
 
-状态流转：创建时 `starting`，适配器打开/进程启动成功变为 `running`；手动重连或串口重配过程中为 `reconnecting`，成功后回到 `running`，失败为 `failed`（终端重配失败也置 `failed`）；正常关闭或终端进程退出为 `closed`。串口意外断开时适配器会自动重连并记 `sys` 事件，但这不会自动改变这里的 `state`，详见 [已知限制](configuration.md#已知限制)。
+状态流转：创建时 `starting`，适配器打开/进程启动成功变为 `running`；手动重连、串口重配或串口意外断开自动重连过程中为 `reconnecting`，成功后回到 `running`，失败或 `serial.reconnect.enabled=false` 时为 `failed`（终端重配失败也置 `failed`）；正常关闭、终端进程退出或空闲超时回收为 `closed`。串口自动重连同时记录 `sys` 事件并广播 `session_state`。
 
 ## 接口全表
 
@@ -218,7 +218,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 
 - 创建默认：`client="generic"`、`role="agent"`、`scope="owned"`、`sessionIds=[]`、`limits.maxSessions=8`。`sessionIds` 只在最终 `scope="selected"` 时允许非空且必填；改成 `all|owned` 自动清空；同次请求显式传非空 `sessionIds` 但最终 scope 非 selected →400。
 - cookie operator 调用非 GET 必须带 `X-CSRF-Token`；Bearer operator 免 CSRF。管理操作写审计（见「审计」），不含 token/tokenHash。
-- **token 与失效**：token 格式 `ttyhub_ag_` + 43 位 base64url（32 字节随机，256 位熵），只保存 `sha256` 小写十六进制；明文只在上面两个响应与 operator 请求的真实 token 模板中出现。成功用 active 连接 token 认证会更新 `lastUsedAt` 并立即持久化（不改 `updatedAt`）。轮换后旧 token 立即 `401 UNAUTHORIZED`；吊销后 `401 AGENT_REVOKED`；两者都立即关闭该连接的 HTTP MCP 会话。修改角色/范围/配额不轮换 token，已建立的 HTTP MCP 会话下一请求即按新值执行。吊销不销毁该连接已创建的会话。
+- **token 与失效**：token 格式 `ttyhub_ag_` + 43 位 base64url（32 字节随机，256 位熵），只保存 `sha256` 小写十六进制；明文只在上面两个响应与 operator 请求的真实 token 模板中出现。成功用 active 连接 token 认证会更新 `lastUsedAt`（不改 `updatedAt`），首次使用立即持久化，之后同一连接 30 秒内的认证只更新内存、合并写盘。轮换后旧 token 立即 `401 UNAUTHORIZED`；吊销后 `401 AGENT_REVOKED`；两者都立即关闭该连接的 HTTP MCP 会话。修改角色/范围/配额不轮换 token，已建立的 HTTP MCP 会话下一请求即按新值执行。吊销不销毁该连接已创建的会话。
 - **持久化**：`agents.json` 与当前配置文件同目录（`serve -c <path>` 时为该文件同目录，默认 `~/.ttyhub/agents.json`），格式 `{"version":1,"agents":[...含tokenHash...]}`，写临时文件后 rename 原子替换；缺文件视为空且读取不创建文件；内容损坏或版本不对时启动失败（不会当空文件覆盖）。`buildApp` 未传 `configFile`/`agentsFile` 时纯内存。`lastUsedAt` 持久化失败忽略；其它变更持久化失败返回 500 且内存不变。
 
 ## 事件长轮询：`GET /api/v1/events`
@@ -246,19 +246,19 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | --- | --- | --- |
 | `session_created` | 创建成功并置 `running` 后（创建失败不发） | `{ kind, name, state:"running", createdBy, createdByConnectionId }` |
 | `session_state` | 创建完成后每次实际 `state` 变化（`reconnecting/running/failed/closed` 等） | `{ from, to }` |
-| `session_closed` | 每个会话实例恰一次：DELETE/close_session → `deleted`；shell 进程自行退出 → `process_exit`（先自行退出后再 DELETE 不重发） | `{ reason: "deleted"\|"process_exit" }` |
+| `session_closed` | 每个会话实例恰一次：DELETE/close_session → `deleted`；shell 进程自行退出 → `process_exit`；`limits.idleTimeoutMs` 自动回收 → `idle`（先自行退出后再 DELETE 不重发） | `{ reason: "deleted"\|"process_exit"\|"idle" }` |
 | `session_renamed` | 名称实际变化 | `{ oldName, newName }` |
-| `session_reconfigured` | 实际应用 `path/baudRate/shell/cwd` 或设置了 `writerPolicy`（只改名不发此事件） | `{ changes: string[], writerPolicy }` |
+| `session_reconfigured` | 实际应用 `path/baudRate/dataBits/stopBits/parity/rtscts/shell/cwd/args` 或设置了 `writerPolicy`（只改名不发此事件） | `{ changes: string[], writerPolicy }` |
 | `lease_claimed` | 租约从无/过期变为活跃的新 claim（同 owner 延长不重发） | `{ owner, role, ttlMs, expiresAt }` |
 | `lease_released` | 显式 release、operator force、DELETE 清理活跃租约 | `{ owner, reason: "released"\|"forced"\|"session_closed" }` |
 
-`session_state` 与 `session_closed` 的 actor：由请求触发时为调用者 actor，进程自行退出为 `null`。租约过期不自动发事件。事件只提供元数据，不包含终端输出正文；`GET /events` 本身不写普通审计，作为 MCP `wait_events` 工具调用时由 `mcp.tool_call` 覆盖。
+`session_state` 与 `session_closed` 的 actor：由请求触发时为调用者 actor，进程自行退出为 `null`，空闲自动回收为 `system:idle`。租约过期不自动发事件。事件只提供元数据，不包含终端输出正文；`GET /events` 本身不写普通审计，作为 MCP `wait_events` 工具调用时由 `mcp.tool_call` 覆盖。
 
 ## 写策略与租约
 
 ### `writerPolicy`
 
-有效策略取 `session.params.writerPolicy`（合法枚举时），否则 `config.defaults.writerPolicy`（默认 `shared`）。`POST /sessions` 或 `PATCH /sessions/:id` 提供非法值返回 `400 BAD_REQUEST`；PATCH 修改后立即生效并存回 `params.writerPolicy`，不清除已有租约；发 `session_reconfigured`（`changes` 含 `writerPolicy`）。
+有效策略取 `session.params.writerPolicy`（合法枚举时），否则 `config.defaults.writerPolicy`（默认 `shared`）。`POST /sessions` 或 `PATCH /sessions/:id` 提供非法值返回 `400 BAD_REQUEST`；已创建会话的 `writerPolicy` 仅 `operator` 可通过 PATCH 修改（`agent` 返回 `403 FORBIDDEN`），修改后立即生效并存回 `params.writerPolicy`，不清除已有租约；发 `session_reconfigured`（`changes` 含 `writerPolicy`）。
 
 身份按**实时 `identity.role`** 分类：`operator` 角色（静态/cookie/operator 角色 `AgentConnection`）一律豁免；`agent` 角色（静态 `agent`、agent 角色 `AgentConnection`、agent 角色会话专属 token）受限；`viewer` 先被 `403 FORBIDDEN` 拒绝。`AgentConnection` 被 PATCH 改角色后下一请求立即改变分类；请求体写入的 `source` 仍为旧规则：`role==="agent"` → `agent`，否则 `human`。
 
@@ -284,12 +284,12 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | `POST /sessions/:id/lease/release` | operator/agent；`force:true` 仅 operator | `{ force?: boolean }` | `200 { sessionId, writerPolicy, lease:null, released:boolean, releasedOwner:string\|null }`；实际释放发 `lease_released`（reason `released` 或 `forced`） | 423 `LEASE_HELD`（他人持有且未 force）、403（非 operator force）、400 |
 
 - claim 同 owner 对 active 租约再次调用只延长：`claimedAt` 保持、`ttlMs` 可更新、不发新事件；过期后再 claim 视为新租约并重发 `lease_claimed`。release 无活跃租约幂等成功 `released:false, releasedOwner:null`；他人持有且非 force `423 LEASE_HELD`；operator `force:true` 释放任何活跃持有者并记 `forced`。`force:false` 等同普通 release，非 boolean →400。
-- **写等待期间自动续租**：`POST /sessions/:id/write` 进入写入路径时若调用者已是该会话活跃租约 owner（不论策略），服务端每 1000 ms 执行一次「仅当当前 active 且 owner 仍为自己」的续租（延长到 `now + 现有 ttlMs`），覆盖写入与 `waitFor` 等待直到请求完成/失败/客户端断开，`finally` 清除定时器。请求结束**不自动释放**租约。若期间租约被 operator force 释放或过期，后续 tick 不会复活它。operator 写入若自己不是 owner 不续租、不触碰他人租约。`signal`/WS 写入同样走续租包装（耗时短）。**HTTP MCP 已知边界**：以上断开取消适用于直连 REST/WS；经 Streamable HTTP `/mcp` 内嵌调用 `write_session` 时，外层 HTTP 断开目前不会取消内层 REST 等待（可能持续到 `timeoutMs` 且期间继续续租），掉线后可用 operator `release {force:true}` 或等 TTL 过期。
+- **写等待期间自动续租**：`POST /sessions/:id/write` 进入写入路径时若调用者已是该会话活跃租约 owner（不论策略），服务端每 1000 ms 执行一次「仅当当前 active 且 owner 仍为自己」的续租（延长到 `now + 现有 ttlMs`），覆盖写入与 `waitFor` 等待直到请求完成/失败/客户端断开，`finally` 清除定时器。请求结束**不自动释放**租约。若期间租约被 operator force 释放或过期，后续 tick 不会复活它。operator 写入若自己不是 owner 不续租、不触碰他人租约。`signal`/WS 写入同样走续租包装（耗时短）。经 Streamable HTTP `/mcp` 内嵌调用 `write_session`/`wait_events` 时，外层 HTTP 断开也会取消内层 REST 等待并停止续租。
 - 会话 `DELETE`/`close_session` 会清掉该会话租约；若有活跃持有者，先发 `lease_released {owner:原owner, reason:"session_closed"}`（actor 为删除者），之后发关闭事件。进程退出但未删除会话时租约只按 TTL 过期。
 
 ## 审计：`GET /api/v1/audit`
 
-追加式 JSONL，仅 operator 可查询（实时 `role==="operator"`，含 operator 角色 `AgentConnection`）；非 operator `403 FORBIDDEN`。文件位置与 `agents.json` 同规则：`AppDeps.auditFile` 显式优先，`null` 纯内存，否则与当前配置文件同目录的 `audit.jsonl`，无 `configFile` 时纯内存。每行一条 `AuditRecord`：
+追加式 JSONL，仅 operator 可查询（实时 `role==="operator"`，含 operator 角色 `AgentConnection`）；非 operator `403 FORBIDDEN`。文件位置与 `agents.json` 同规则：`AppDeps.auditFile` 显式优先，`null` 纯内存，否则与当前配置文件同目录的 `audit.jsonl`，无 `configFile` 时纯内存。当前文件超过 `limits.auditMaxBytes`（默认 10 MiB，`0` 关闭）时轮转为 `audit.jsonl.1`（只保留 1 份备份），查询与分页按顺序覆盖 `.1` 和当前文件。每行一条 `AuditRecord`：
 
 ```ts
 interface AuditRecord {
@@ -311,11 +311,11 @@ interface AuditRecord {
 }
 ```
 
-动作：`agents.list/create/get/update/revoke/rotate_token`；`session.create/delete/rename/reconfigure/reconnect/read/write/signal`；`lease.status/claim/renew/release`；以及经由 MCP 工具调用产生的 `mcp.tool_call`。`PATCH /sessions/:id` 只含 `name` 记 `session.rename`，含 `path/baudRate/shell/cwd/writerPolicy` 记 `session.reconfigure`。`session.write.detail = { mode, dataBytes, dataPreview, dataTruncated }`：`dataBytes` 为原始字符串 UTF-8 字节数；`dataPreview` 为前 200 个 Unicode 码点，超长时追加 `…` 且 `dataTruncated:true`，否则为完整内容；不记录组合后的写入字节。`agents.create` 成功 detail 含 `agentId/name/role/scope/client/maxSessions`；失败只含可用的 name；`agents.update` 记 `agentId/fields`；rotate 只记 `agentId`。所有失败请求（含认证失败 actor=null）也记录，`ok:false`、`errorCode` 为业务码或 `INTERNAL`/`BAD_REQUEST`。
+动作：`agents.list/create/get/update/revoke/rotate_token`；`session.create/delete/rename/reconfigure/reconnect/read/write/signal`；`lease.status/claim/renew/release`；以及经由 MCP 工具调用产生的 `mcp.tool_call`。`PATCH /sessions/:id` 只含 `name` 记 `session.rename`，含 `path/baudRate/dataBits/stopBits/parity/rtscts/shell/cwd/args/writerPolicy` 记 `session.reconfigure`。`session.write.detail = { mode, dataBytes, dataPreview, dataTruncated }`：`dataBytes` 为原始字符串 UTF-8 字节数；`dataPreview` 为前 200 个 Unicode 码点，超长时追加 `…` 且 `dataTruncated:true`，否则为完整内容；不记录组合后的写入字节。`agents.create` 成功 detail 含 `agentId/name/role/scope/client/maxSessions`；失败只含可用的 name；`agents.update` 记 `agentId/fields`；rotate 只记 `agentId`。所有失败请求（含认证失败 actor=null）也记录，`ok:false`、`errorCode` 为业务码或 `INTERNAL`/`BAD_REQUEST`。
 
 `mcp.tool_call`：任何已认证 `/api/v1/*` 请求带 `x-ttyhub-mcp-tool: <tool>`（`^[a-z0-9_]{1,64}$`）时，在该请求的普通动作记录（若有）之外额外追加一条 `action:"mcp.tool_call"`，`detail:{ tool, restAction, restStatus }`，`sessionId` 取普通动作的会话 id（无则 null）。stdio `ApiClient` 与 HTTP MCP 内嵌客户端都会带该头。因此一次 `write_session` 可产生 `session.write` + `mcp.tool_call` 两条；`list_ports`/`whoami`/`wait_events`/`read_log` 等没有普通动作的请求仍产生 `mcp.tool_call`。工具在本地校验阶段就失败（如缺 id、未知工具）未触达 REST 时无审计。
 
-**脱敏与排除**：绝不记录 `Authorization`/cookie/请求头原文、静态或连接 token、`tokenHash`、模板内容；`detail` 递归把键名 `token`、`tokenHash`、`authorization`、`cookie`、`password`、`secret` 的值替换为 `"[REDACTED]"`，字符串中出现 `ttyhub_ag_…` 片段替换为 `"[REDACTED_TOKEN]"`。`detail.dataPreview` 按上文保留写入内容前 200 码点，仍可能含敏感业务内容，请保护审计文件。不写审计：`/health`、`/login`、`GET /audit` 自身、`GET|POST /mcp/templates`、`GET /whoami`、`GET /events`（仅 MCP 头产生 `mcp.tool_call`）、`/settings`、`/ports`、`/shells`、`/fs/*`、`/sessions/:id/log`、`/sessions/:id/export`、`/sessions/:id/mcp`、`/ws/*` 以及 `/mcp` 外层 HTTP 请求本身。追加采用同步 append + 自动补换行（若旧文件末尾损坏缺换行）；追加失败静默忽略，不影响业务响应。无轮转/容量上限。
+**脱敏与排除**：绝不记录 `Authorization`/cookie/请求头原文、静态或连接 token、`tokenHash`、模板内容；`detail` 递归把键名 `token`、`tokenHash`、`authorization`、`cookie`、`password`、`secret` 的值替换为 `"[REDACTED]"`，字符串中出现 `ttyhub_ag_…` 片段替换为 `"[REDACTED_TOKEN]"`。`detail.dataPreview` 按上文保留写入内容前 200 码点，仍可能含敏感业务内容，请保护审计文件。不写审计：`/health`、`/login`、`GET /audit` 自身、`GET|POST /mcp/templates`、`GET /whoami`、`GET /events`（仅 MCP 头产生 `mcp.tool_call`）、`/settings`、`/ports`、`/shells`、`/fs/*`、`/sessions/:id/log`、`/sessions/:id/export`、`/sessions/:id/mcp`、`/ws/*` 以及 `/mcp` 外层 HTTP 请求本身。追加采用异步缓冲落盘（请求响应发出前等待本请求记录落盘，不阻塞事件循环）+ 自动补换行（若旧文件末尾损坏缺换行）；写盘失败静默忽略并记日志，不影响业务响应。达到 `limits.auditMaxBytes` 时轮转为 `.1` 并只保留 1 份备份。
 
 查询参数（空字符串等同省略）：`limit` 默认 100（整数 ≥1，>500 截到 500）；`cursor` 上一页 `next`（记录 id，返回更旧记录；未知 id →400）；`actor`、`action`、`sessionId` 精确匹配；`role` = `operator|agent|viewer`；`ok` = `"true"|"false"`；`since`/`until` 为 epoch ms 数值且**均含边界**。响应 `200 { records: AuditRecord[], next: string | null }`，按文件顺序**从新到旧**分页；`next` 非空表示还有更旧的匹配记录。读取时逐行解析，跳过空行、损坏的尾行/中间行与缺必要字段的行（不重写文件）；文件不存在/空返回 `{records:[],next:null}`。
 
@@ -333,7 +333,7 @@ interface AuditRecord {
 | 字段 | 类型 | 适用 | 说明 |
 | --- | --- | --- | --- |
 | `kind` | `"serial"` \| `"shell"` | 必填 | 会话类型 |
-| `name` | string | 两者 | 可选会话名称 |
+| `name` | string | 两者 | 可选会话名称；规则同改名（trim 后 1–64 字符且不含控制字符，否则 400） |
 | `path` | string | serial 必填 | 串口设备节点，如 `COM11`、`/dev/ttyUSB0` |
 | `baudRate` | number | serial | 波特率，默认 115200 |
 | `dataBits` | number | serial | 默认 8（5–8） |
@@ -344,6 +344,7 @@ interface AuditRecord {
 | `args` | string[] | shell | 追加传给 shell 的参数 |
 | `cwd` | string | shell | 工作目录；未传或为空串时使用默认工作目录（`workspace.defaultDir` / `TTYHUB_WORKDIR`，均未设置时为 `<项目根>/tmp_cli`，自动创建），显式路径原样使用 |
 | `cols` / `rows` | number | shell | PTY 初始列/行数，默认 120 / 30 |
+| `encoding` | string | 两者 | 可选：`utf8` / `gbk` / `binary`，缺省用 `defaults.encoding`；其他值 `400 BAD_REQUEST` |
 | `writerPolicy` | string | 两者 | 可选：`shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`；写入 `params.writerPolicy` 并立即生效 |
 
 - **所有权**：新会话记录 `createdBy`（旧规则 `role==="agent" ? "agent" : "operator"`）、`createdByActor`（创建者 actor）与 `createdByConnectionId`（`AgentConnection` 的 id，否则 `null`）。`GET /sessions`、会话详情及各操作对 `AgentConnection` 按 scope 限制（不可见 `403 SESSION_OUT_OF_SCOPE`）。
@@ -351,7 +352,7 @@ interface AuditRecord {
 - 串口打开失败会被映射为 `PORT_BUSY`（409）或 `PORT_NOT_FOUND`（404）；创建失败不会在列表中留下残留会话。
 - 终端预设解析失败或进程启动失败返回错误；`shell.default` 默认 Windows 为 `powershell`、Linux 为 `bash`。
 - **配额**：全局：会话数达到 `config.limits.maxSessions`（默认 16），或按当前会话数估算的 ring 内存超出 `limits.ringBytesTotal`，返回 `429 QUOTA_EXCEEDED`。每连接：`AgentConnection`（含 operator 角色）的活跃（`starting/running/reconnecting`）自建会话达到 `limits.maxSessions`（默认 8）→ `429 AGENT_LIMIT_REACHED`（先于全局检查，`detail:{connectionId,limit,active}`）；`closed/failed` 不占额。
-- `params` 保存创建参数；`encoding`、`match` 等未接入的字段不会生效（见 [已知限制](configuration.md#已知限制)）。
+- `params` 保存创建参数；`encoding` 会接入会话流式解码；`match` 等未接入字段不会生效（见 [已知限制](configuration.md#已知限制)）。
 
 ```bash
 # 终端会话，带工作目录与启动参数
@@ -359,7 +360,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions \
   -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
   -d '{"kind":"shell","shell":"pwsh","args":["-NoProfile"],"cwd":"D:/work/demo","name":"构建"}'
 
-# 串口，非 8N1 参数只能通过本接口传入
+# 串口，显式指定非 8N1 参数
 curl -s -X POST http://127.0.0.1:8848/api/v1/sessions \
   -H "authorization: Bearer $TOKEN" -H "content-type: application/json" \
   -d '{"kind":"serial","path":"COM11","baudRate":115200,"dataBits":8,"stopBits":1,"parity":"none","rtscts":false}'
@@ -397,17 +398,22 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions \
 | `name` | string | 改名，去首尾空格后 1–64 字符且不含控制字符（否则 400），随时生效，只记元数据与 `sys` 事件；名称实际变化发 `session_renamed` |
 | `path` | string | serial：新端口，不能为空且会被 trim；空字符串报 `BAD_REQUEST` |
 | `baudRate` | number | serial：新波特率，必须是正安全整数，否则 `BAD_REQUEST` |
+| `dataBits` | number | serial：数据位 5/6/7/8，否则 `BAD_REQUEST` |
+| `stopBits` | number | serial：停止位 1/2，否则 `BAD_REQUEST` |
+| `parity` | string | serial：`none` / `even` / `odd` / `mark` / `space`，否则 `BAD_REQUEST` |
+| `rtscts` | boolean | serial：硬件流控，非布尔值 `BAD_REQUEST` |
 | `shell` | string | shell：新的终端预设或可执行路径 |
 | `cwd` | string | shell：新的工作目录 |
-| `writerPolicy` | string | `shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`。写入 `params.writerPolicy` 并**立即实际生效**（见「写策略与租约」），不清除已有租约；发 `session_reconfigured`（`changes` 含 `writerPolicy`） |
+| `args` | string[] | shell：新的启动参数数组；非字符串数组 `BAD_REQUEST` |
+| `writerPolicy` | string | `shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`；仅 `operator` 可修改，`agent` 调用返回 `403 FORBIDDEN`。写入 `params.writerPolicy` 并**立即实际生效**（见「写策略与租约」），不清除已有租约；发 `session_reconfigured`（`changes` 含 `writerPolicy`） |
 
-只处理与当前会话类型匹配的连接参数字段（serial 看 `path`/`baudRate`，shell 看 `shell`/`cwd`），其他字段忽略。**是否重开/重启只看字段有没有出现在请求体里，不看数值是否变化**：只发 `name` 不会重开；带了 `path` 或 `baudRate` 就会重开串口（即使和当前值相同），带了 `shell` 或 `cwd` 就会重启终端。调用方应只发送真正要改的字段（网页的会话设置就是这样做的）。
+只处理与当前会话类型匹配的连接参数字段（serial 看 `path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts`，shell 看 `shell`/`cwd`/`args`），其他字段忽略。**是否重开/重启只看字段有没有出现在请求体里，不看数值是否变化**：只发 `name` 不会重开；带了任一 serial 连接字段就会重开串口（即使和当前值相同），带了 `shell`/`cwd`/`args` 任一字段就会重启终端。调用方应只发送真正要改的字段（网页的会话设置就是这样做的）。
 
 - **只改名称**：不重开设备，不重启进程。
-- **改串口连接参数**（`path` 或 `baudRate` 至少一个）：先校验新端口未被其他会话占用（被占用 → `409 SESSION_EXISTS`，`detail.existingId`，原参数不变）；记 `sys` 事件 `reconfigure`，状态 `reconnecting`，关闭旧端口，按新参数打开。成功后更新 `params` 并把设备占用映射重绑到新端口，状态 `running`。**失败时**保留原参数，并按旧参数尝试重新打开原端口：恢复成功状态回 `running`，恢复失败置 `failed`；无论恢复与否都把新参数导致的错误返回给调用方。
-- **改终端配置**（`shell` 或 `cwd`）：记 `sys` 事件 `reconfigure`，关闭旧 PTY（等待退出，最多约 2 秒）并用新配置启动新进程；正在运行的命令会被结束。成功后更新 `params` 并回 `running`；启动失败置 `failed` 并返回错误（没有旧进程回退）。
+- **改串口连接参数**（`path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts` 任一出现）：先校验新端口未被其他会话占用（被占用 → `409 SESSION_EXISTS`，`detail.existingId`，原参数不变）；记 `sys` 事件 `reconfigure`，状态 `reconnecting`，关闭旧端口，按新参数打开。成功后更新 `params` 并把设备占用映射重绑到新端口，状态 `running`。**失败时**保留原参数，并按旧参数尝试重新打开原端口：恢复成功状态回 `running`，恢复失败置 `failed`；无论恢复与否都把新参数导致的错误返回给调用方。
+- **改终端配置**（`shell`/`cwd`/`args` 任一出现）：记 `sys` 事件 `reconfigure`，关闭旧 PTY（等待退出，最多约 2 秒）并用新配置启动新进程；正在运行的命令会被结束。成功后更新 `params` 并回 `running`；启动失败置 `failed` 并返回错误（没有旧进程回退）。
 - 重配不会换会话 id，journal 继续写入同一会话，历史日志保留。
-- 成功应用连接参数重配发 `session_reconfigured`（`changes` 为实际生效的 `path/baudRate/shell/cwd` 子集，按该顺序，并带当前有效 `writerPolicy`）；只改名不发 `session_reconfigured`；同时改名+重配两者都发。`PATCH` 对 `AgentConnection` 需要会话可见且非 viewer。
+- 成功应用连接参数重配发 `session_reconfigured`（`changes` 为实际生效的 `path/baudRate/dataBits/stopBits/parity/rtscts/shell/cwd/args` 子集，按该顺序，并带当前有效 `writerPolicy`）；只改名不发 `session_reconfigured`；同时改名+重配两者都发。`PATCH` 对 `AgentConnection` 需要会话可见且非 viewer。
 
 ```bash
 curl -s -X PATCH http://127.0.0.1:8848/api/v1/sessions/<id> \
@@ -533,6 +539,7 @@ GET 形式不支持 `bytes`、`idle`、`prompt` 条件；需要这些或复杂�
 | `timeoutMs` | number(ms) | `defaults.readTimeoutMs`（25000） | 等待上限，服务端上限 120000（CLI `send` 与 MCP `write_session` 各自默认 10000） |
 | `maxBytes` | number | `defaults.maxBytes` | 单次返回字节上限（上限 4 MiB） |
 | `stripAnsi` | boolean | `false` | 只影响返回 `text` |
+| `stripEcho` | boolean | `false` | 为 `true` 时，若写入后 200ms 内到达的首段输出以本次写入内容开头，会从返回文本剔除该回显及紧跟的一个换行；只影响返回视图，不改 ring/journal 存储；非布尔值返回 `400 BAD_REQUEST` |
 
 写入流程与保护：
 
@@ -542,7 +549,7 @@ GET 形式不支持 `bytes`、`idle`、`prompt` 条件；需要这些或复杂�
 - 写入数据会作为 `in` chunk 进入 ring 并写进 journal，然后送到串口或 PTY。
 - 收到 `waitFor` 时按与 `read` 相同的语义等待（已有未读 `out` 会立即返回，不等待；`pattern` 匹配等待期间的新输出）；不收到则写完立即返回。
 - **写策略/租约门禁**：在取得写锁和写入任何字节之前调用统一门禁（见「写策略与租约」）。`exclusive-lease` 下 agent 角色没有自己的活跃租约 `423 LEASE_REQUIRED`、他人持有 `423 LEASE_HELD`；`human-only` 下 agent 角色 `403 WRITER_POLICY_DENIED`；`operator` 角色始终豁免。被拒时无 `in` chunk、无半行保护副作用、不返回 `written`。`viewer` 先被 `403 FORBIDDEN` 拒绝。
-- **等待期间续租**：若调用者是该会话活跃租约 owner，写入与等待期间每 1000 ms 自动续租；不自动释放；直连 REST 客户端断开时取消等待并清理续租定时器（返回已收到的部分或连接关闭）。经 HTTP Streamable `/mcp` 内嵌调用时外层断开不会传入内层，见「写策略与租约」的已知边界。
+- **等待期间续租**：若调用者是该会话活跃租约 owner，写入与等待期间每 1000 ms 自动续租；不自动释放；直连 REST 或经 HTTP Streamable `/mcp` 外层断开都会取消等待并清理续租定时器（返回已收到的部分或连接关闭）。
 
 响应字段：`written`（实际写入的字节数，包含半行保护补的回车与行结束符），以及读取视图的 `chunks`、`cursor`、`dropped`、`more`、`matched`、`timedOut`、`state`。无 `waitFor` 时 `matched: null, timedOut: false`。`waitFor` 超时返回 `timedOut:true` 不报错，已收到数据在 `chunks`。
 
@@ -708,12 +715,12 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 | type | 字段 | 说明 |
 | --- | --- | --- |
 | `input` | `data`（base64 编码的原始输入字节；网页把键入的文本按 UTF-8 编码） | 向会话写入。`viewer` 发送会被拒绝并收到 `error: "viewer is read-only"`（不写入任何字节）。受 `writerPolicy` 门禁：`human-only` 下 agent 角色写被拒（回 `error` 含 `WRITER_POLICY_DENIED`）；`exclusive-lease` 下 agent 角色需持有自己的活跃租约；operator 角色豁免。`agent` 角色的写入记 `source: "agent"`，其余记 `human`；同时标记“人类正在输入”以供半行保护。成功回 `ack` |
-| `resize` | `cols`、`rows` | 调整终端窗口大小；只对 shell 会话的 PTY 生效，串口会话忽略 |
+| `resize` | `cols`、`rows` | 调整终端窗口大小；仅 operator/agent 可用（viewer 回 `error`），`cols`/`rows` 必须为 1–2000 / 1–1000 的整数；只对 shell 会话的 PTY 生效，串口会话忽略；非法值返回 `error: "invalid resize dimensions"`，不会断开连接 |
 | `ping` | — | 心跳，服务端回 `pong` |
 
 - 无法解析为 JSON 的消息忽略并返回 `error: "invalid json"`；未知 `type` 忽略。
 - WebSocket 只推最近约 8 KB 的 `out` 快照和连接后的新块，不提供完整历史回放。完整历史用 `GET /log`，完整输出下载用 `GET /export`。
-- 浏览器端订阅断开后不会自动重连，需要点网页上的「重新连接」（或重新打开标签）。
+- 浏览器端订阅断开后会自动按 500ms 起、上限 10 秒的指数退避重连；重连成功回放快照前会清屏，也可点网页上的「重新连接」手动触发（或重新打开标签）。
 
 ## 配额与资源限制
 
@@ -729,4 +736,4 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 | 事件缓冲 | 1000 条 | 进程内 FIFO；淘汰后 `GET /events` 以 `dropped:{from,to}` 标注；不持久化 |
 | 事件长轮询 | 默认 0，上限 30000 ms | `timeoutMs` 超过 30000 截到上限；`limit` 默认 100，上限 500 |
 | 租约 TTL | 默认 30000 ms，范围 5000–300000 ms | 进程内、过期惰性判定；写等待每 1000 ms 自动续租；`maxSessions` 等不跨重启 |
-| MCP HTTP 会话 | 内存态、无空闲超时 | 每会话独立 Server+Transport；DELETE、吊销、轮换或 broker 关闭时销毁；请求体同样受 1 MiB 限制 |
+| MCP HTTP 会话 | 内存态、默认空闲 10 分钟回收 | 每会话独立 Server+Transport；DELETE、吊销、轮换、空闲超时或 broker 关闭时销毁；请求体同样受 1 MiB 限制；单凭据默认每 60 秒最多 600 次请求（`limits.mcpRequestsPerMinute`，超限 429 `Retry-After: 60`） |

@@ -187,11 +187,32 @@ export class EmbeddedEngine extends EventEmitter {
     return { node, entry };
   }
 
+  /** 复用模式缓存前重新确认本机已有 broker 仍存活且 operator token 仍有效。 */
+  private async reusedEndpointHealthy(endpoint: EngineEndpoint): Promise<boolean> {
+    const token = operatorTokenFrom(readBrokerConfig(this.configPath));
+    if (token) this.secrets = [token];
+    if (!token) return false;
+    if ((await fetchHealth(endpoint.port, 900)) !== "ttyhub") return false;
+    return verifyToken(endpoint.port, token);
+  }
+
   /** 启动或复用内嵌引擎。并发调用共享同一次启动。 */
   async start(options: EngineStartOptions): Promise<EngineEndpoint> {
-    if (this.endpoint) return this.endpoint;
     if (this.starting) return this.starting;
     this.stopping = false;
+    if (this.endpoint) {
+      const existing = this.endpoint;
+      if (existing.mode === "spawned") return existing;
+      const checkToken = this.startToken;
+      const healthy = await this.reusedEndpointHealthy(existing);
+      if (this.stopping || this.startToken !== checkToken) throw new EngineError("本地引擎启动已取消");
+      if (healthy) return existing;
+      if (this.endpoint === existing) {
+        this.endpoint = null;
+        this.appendLog("sys", `复用的本机服务 ${existing.url} 已不可用，重新探测或启动内嵌引擎`);
+      }
+      if (this.starting) return this.starting;
+    }
     const token = ++this.startToken;
     const run = this.doStart(options, token).finally(() => {
       if (this.starting === run) this.starting = null;

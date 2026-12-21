@@ -185,7 +185,11 @@ export function assertPackageInputs({ repoRoot, desktopDir, stage }) {
   assertVersionConsistency({ desktopDir });
   assertFresh({
     label: "Web 控制台产物",
-    sources: [path.join(repoRoot, "web"), path.join(repoRoot, "vite.config.ts")],
+    sources: [
+      path.join(repoRoot, "web"),
+      path.join(repoRoot, "vite.config.ts"),
+      path.join(desktopDir, "shared", "connections-core.js"),
+    ],
     buildFile: path.join(repoRoot, "public", "index.html"),
     hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
   });
@@ -225,7 +229,11 @@ export function assertInstallerInputs({ repoRoot, desktopDir, prepackagedDir }) 
   assertVersionConsistency({ desktopDir });
   assertFresh({
     label: "Web 控制台产物",
-    sources: [path.join(repoRoot, "web"), path.join(repoRoot, "vite.config.ts")],
+    sources: [
+      path.join(repoRoot, "web"),
+      path.join(repoRoot, "vite.config.ts"),
+      path.join(desktopDir, "shared", "connections-core.js"),
+    ],
     buildFile: path.join(repoRoot, "public", "index.html"),
     hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
   });

@@ -1,15 +1,7 @@
 import { randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, openSync, promises as fsp, readSync } from "node:fs";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Role } from "../config";
 import { AppError } from "../core/errors";
@@ -66,7 +58,13 @@ export interface AuditQuery {
 export interface AuditLogOptions {
   now?: () => number;
   newId?: () => string;
+  /** 单文件大小上限；超出后把当前文件轮转成 `.1`（保留 1 份备份）；0 表示不轮转。 */
+  maxBytes?: number;
 }
+
+export const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
+const AUDIT_FLUSH_MS = 50;
+const AUDIT_FLUSH_BATCH = 100;
 
 const SENSITIVE_KEYS = new Set(["token", "tokenhash", "authorization", "cookie", "password", "secret"]);
 const AGENT_TOKEN_FRAGMENT = /ttyhub_ag_[A-Za-z0-9_-]*/g;
@@ -143,12 +141,20 @@ export class AuditLog {
   private readonly file: string | null;
   private readonly now: () => number;
   private readonly newId: () => string;
+  private readonly maxBytes: number;
   private readonly memory: AuditRecord[] = [];
+  private pending: AuditRecord[] = [];
+  private inflight: AuditRecord[] = [];
+  private flushTimer: NodeJS.Timeout | null = null;
+  private flushChain: Promise<void> = Promise.resolve();
 
   constructor(file: string | null, opts?: AuditLogOptions) {
     this.file = file ?? null;
     this.now = opts?.now ?? Date.now;
     this.newId = opts?.newId ?? randomUUID;
+    const max = opts?.maxBytes;
+    this.maxBytes =
+      typeof max === "number" && Number.isFinite(max) && max >= 0 ? Math.floor(max) : DEFAULT_AUDIT_MAX_BYTES;
   }
 
   record(input: AuditInput): AuditRecord {
@@ -172,92 +178,194 @@ export class AuditLog {
     if (this.file === null) {
       this.memory.push(rec);
     } else {
-      this.append(rec);
+      this.queue(rec);
     }
     return cloneRecord(rec);
   }
 
-  private append(rec: AuditRecord): void {
-    const file = this.file as string;
-    try {
-      mkdirSync(path.dirname(file), { recursive: true });
-      let prefix = "";
-      try {
-        const st = statSync(file);
-        if (st.isFile() && st.size > 0) {
-          const fd = openSync(file, "r");
-          try {
-            const byte = Buffer.alloc(1);
-            readSync(fd, byte, 0, 1, st.size - 1);
-            if (byte[0] !== 0x0a) prefix = "\n";
-          } finally {
-            closeSync(fd);
-          }
-        }
-      } catch {
-        /* missing/unreadable file: append will create or fail silently below */
-      }
-      appendFileSync(file, `${prefix}${JSON.stringify(rec)}\n`, "utf8");
-    } catch {
-      /* audit append failures must never affect business responses */
+  private queue(rec: AuditRecord): void {
+    this.pending.push(rec);
+    if (this.pending.length >= AUDIT_FLUSH_BATCH) {
+      this.flushInBackground();
+    } else if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        this.flushInBackground();
+      }, AUDIT_FLUSH_MS);
+      this.flushTimer.unref?.();
     }
   }
 
-  private loadFileRecords(): AuditRecord[] {
-    const file = this.file as string;
-    if (!existsSync(file)) return [];
-    let text: string;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch {
-      return [];
+  private flushInBackground(): void {
+    void this.flush();
+  }
+
+  /** 等待缓冲中的审计记录异步落盘；写盘失败只记录日志，不影响业务请求。 */
+  flush(): Promise<void> {
+    const run = this.flushChain.then(
+      () => this.flushNow(),
+      () => this.flushNow(),
+    );
+    this.flushChain = run;
+    return run;
+  }
+
+  private async flushNow(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
     }
-    const out: AuditRecord[] = [];
-    for (const line of text.split("\n")) {
-      if (line.trim().length === 0) continue;
+    if (this.pending.length === 0) return;
+    const batch = this.pending;
+    this.pending = [];
+    this.inflight = batch;
+    const file = this.file as string;
+    try {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      let prefix = "";
+      let size = 0;
+      try {
+        const st = await fsp.stat(file);
+        if (st.isFile() && st.size > 0) {
+          size = st.size;
+          const handle = await fsp.open(file, "r");
+          try {
+            const byte = Buffer.alloc(1);
+            await handle.read(byte, 0, 1, st.size - 1);
+            if (byte[0] !== 0x0a) prefix = "\n";
+          } finally {
+            await handle.close().catch(() => {});
+          }
+        }
+      } catch {
+        /* missing/unreadable file: appendFile will create or fail silently below */
+      }
+      let payload = `${batch.map((rec) => JSON.stringify(rec)).join("\n")}\n`;
+      const payloadBytes = Buffer.byteLength(payload);
+      if (this.maxBytes > 0 && size > 0 && size + Buffer.byteLength(prefix) + payloadBytes > this.maxBytes) {
+        const backup = `${file}.1`;
+        try {
+          await fsp.unlink(backup).catch(() => {});
+          await fsp.rename(file, backup);
+          prefix = "";
+          size = 0;
+        } catch (err) {
+          // 轮转失败时继续追加到当前文件，避免丢日志。
+          console.error(`[audit] rotate failed: ${(err as Error)?.message ?? err}`);
+        }
+      }
+      await fsp.appendFile(file, `${prefix}${payload}`, "utf8");
+    } catch (err) {
+      // 写盘失败静默丢弃本批，不向调用方抛错，不影响业务响应。
+      console.error(`[audit] flush failed: ${(err as Error)?.message ?? err}`);
+    } finally {
+      if (this.inflight === batch) this.inflight = [];
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    await this.flush();
+  }
+
+  /** 逐行流式读取单个审计文件，只保留解析后的有效记录，不把整文件读入内存。 */
+  private *readAuditFile(file: string): Generator<AuditRecord> {
+    if (!existsSync(file)) return;
+    let fd: number;
+    try {
+      fd = openSync(file, "r");
+    } catch {
+      return;
+    }
+    const chunk = Buffer.alloc(64 * 1024);
+    const decoder = new StringDecoder("utf8");
+    let pending = "";
+    const parseLine = (line: string): AuditRecord | null => {
+      if (line.trim().length === 0) return null;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        continue;
+        return null;
       }
-      if (isValidRecord(parsed)) out.push(parsed);
+      return isValidRecord(parsed) ? parsed : null;
+    };
+    try {
+      for (;;) {
+        let bytes = 0;
+        try {
+          bytes = readSync(fd, chunk, 0, chunk.length, null);
+        } catch {
+          return;
+        }
+        if (bytes <= 0) break;
+        pending += decoder.write(chunk.subarray(0, bytes));
+        let nl = pending.indexOf("\n");
+        while (nl >= 0) {
+          const line = pending.slice(0, nl);
+          pending = pending.slice(nl + 1);
+          const rec = parseLine(line);
+          if (rec) yield rec;
+          nl = pending.indexOf("\n");
+        }
+      }
+      pending += decoder.end();
+      const tail = parseLine(pending);
+      if (tail) yield tail;
+    } finally {
+      closeSync(fd);
     }
-    return out;
+  }
+
+  /** 旧备份 `.1` → 当前文件 → 正在写盘批次 → 内存待写批次，保持时间顺序。 */
+  private *fileRecords(): Generator<AuditRecord> {
+    const file = this.file as string;
+    yield* this.readAuditFile(`${file}.1`);
+    yield* this.readAuditFile(file);
+    yield* this.inflight;
+    yield* this.pending;
   }
 
   query(q: AuditQuery = {}): { records: AuditRecord[]; next: string | null } {
-    const all = this.file === null ? this.memory : this.loadFileRecords();
-
-    let upper = all.length;
-    if (q.cursor !== undefined) {
-      const index = all.findIndex((r) => r.id === q.cursor);
-      if (index < 0) throw new AppError("BAD_REQUEST", `unknown audit cursor: ${q.cursor}`);
-      upper = index;
-    }
-
     let limit = q.limit === undefined ? 100 : q.limit;
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
       throw new AppError("BAD_REQUEST", "limit must be a positive integer");
     }
     if (limit > 500) limit = 500;
 
-    const matched: AuditRecord[] = [];
-    for (let i = 0; i < upper; i++) {
-      const r = all[i] as AuditRecord;
-      if (q.actor !== undefined && r.actor !== q.actor) continue;
-      if (q.role !== undefined && r.role !== q.role) continue;
-      if (q.action !== undefined && r.action !== q.action) continue;
-      if (q.sessionId !== undefined && r.sessionId !== q.sessionId) continue;
-      if (q.ok !== undefined && r.ok !== q.ok) continue;
-      if (q.since !== undefined && !(r.ts >= q.since)) continue;
-      if (q.until !== undefined && !(r.ts <= q.until)) continue;
-      matched.push(r);
+    const matches = (r: AuditRecord): boolean => {
+      if (q.actor !== undefined && r.actor !== q.actor) return false;
+      if (q.role !== undefined && r.role !== q.role) return false;
+      if (q.action !== undefined && r.action !== q.action) return false;
+      if (q.sessionId !== undefined && r.sessionId !== q.sessionId) return false;
+      if (q.ok !== undefined && r.ok !== q.ok) return false;
+      if (q.since !== undefined && !(r.ts >= q.since)) return false;
+      if (q.until !== undefined && !(r.ts <= q.until)) return false;
+      return true;
+    };
+
+    // 只保留游标之前（更旧）的最新 limit+1 条匹配记录；文件按从旧到新顺序流式扫描。
+    const source: Iterable<AuditRecord> = this.file === null ? this.memory : this.fileRecords();
+    const recent: AuditRecord[] = [];
+    let cursorFound = q.cursor === undefined;
+    for (const r of source) {
+      if (q.cursor !== undefined) {
+        if (r.id === q.cursor) {
+          cursorFound = true;
+          break;
+        }
+      }
+      if (!matches(r)) continue;
+      recent.push(r);
+      if (recent.length > limit + 1) recent.shift();
     }
-    // Newest first. `matched` is a fresh array; reversing it does not mutate stored records.
-    matched.reverse();
-    const page = matched.slice(0, limit);
-    const next = matched.length > limit ? (page[page.length - 1] as AuditRecord).id : null;
+    if (!cursorFound) throw new AppError("BAD_REQUEST", `unknown audit cursor: ${q.cursor}`);
+    const hasMore = recent.length > limit;
+    const page = (hasMore ? recent.slice(recent.length - limit) : recent).reverse();
+    const next = hasMore ? (page[page.length - 1] as AuditRecord).id : null;
     return { records: page.map(cloneRecord), next };
   }
 }
@@ -266,7 +374,18 @@ export class AuditLog {
 // Request audit hooks
 // ---------------------------------------------------------------------------
 
-const RECONFIG_FIELDS = ["path", "baudRate", "shell", "cwd", "writerPolicy"] as const;
+const RECONFIG_FIELDS = [
+  "path",
+  "baudRate",
+  "dataBits",
+  "stopBits",
+  "parity",
+  "rtscts",
+  "shell",
+  "cwd",
+  "args",
+  "writerPolicy",
+] as const;
 const TOOL_HEADER_RE = /^[a-z0-9_]{1,64}$/;
 const AUDIT_EXCLUDED_MCP_PATHS = new Set([
   "/api/v1/audit",
@@ -280,17 +399,6 @@ interface RouteAuditInfo {
   sessionId: string | null;
   detail: Record<string, unknown>;
 }
-
-interface CapturedRequest {
-  method: string;
-  path: string;
-  status: number;
-  errorCode: string | null;
-  route: RouteAuditInfo | null;
-  tool: string | null;
-}
-
-const captured = new WeakMap<FastifyRequest, CapturedRequest>();
 
 function parseJsonObject(payload: string | null): Record<string, unknown> | null {
   if (!payload) return null;
@@ -494,26 +602,6 @@ export function registerAuditHooks(app: FastifyInstance, deps: { audit: AuditLog
       const route = buildRouteInfo(req, method, relPath, status, responseBody);
       const rawTool = req.headers["x-ttyhub-mcp-tool"];
       const tool = typeof rawTool === "string" && TOOL_HEADER_RE.test(rawTool) ? rawTool : null;
-      captured.set(req, { method, path: pathOnly, status, errorCode, route, tool });
-    } catch {
-      /* never interfere with the response */
-    }
-    return payload;
-  });
-
-  app.addHook("onResponse", async (req, reply) => {
-    try {
-      const info = captured.get(req);
-      captured.delete(req);
-      const url = req.url ?? "";
-      const qIndex = url.indexOf("?");
-      const pathOnly = qIndex >= 0 ? url.slice(0, qIndex) : url;
-      if (!pathOnly.startsWith("/api/v1/")) return;
-      const method = req.method.toUpperCase();
-      const status = info?.status ?? reply.statusCode;
-      const errorCode = info?.errorCode ?? deriveErrorCode(status, null);
-      const route = info?.route ?? null;
-      const tool = info?.tool ?? null;
       const identity = auth.identity(req);
 
       const common = {
@@ -560,9 +648,12 @@ export function registerAuditHooks(app: FastifyInstance, deps: { audit: AuditLog
           },
         });
       }
+      // 响应发出前等待异步写盘完成：不阻塞事件循环，同时保证调用方拿到响应时记录已落盘。
+      await audit.flush();
     } catch (err) {
-      // Swallow everything: auditing must never break request completion.
+      // Swallow everything: auditing must never break or delay request completion.
       void hookErrorMessage(err);
     }
+    return payload;
   });
 }

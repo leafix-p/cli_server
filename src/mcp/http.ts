@@ -18,7 +18,11 @@ export interface McpHttpDeps {
   agents: AgentConnectionStore;
   audit: AuditLog;
   invokeRest: RestInvoker;
+  /** 空闲 MCP 会话回收时长；测试可注入更短值，默认 10 分钟。 */
+  sessionIdleMs?: number;
 }
+
+export const MCP_SESSION_IDLE_MS = 10 * 60 * 1000;
 
 type RawWithAuth = IncomingMessage & { auth?: AuthInfo };
 
@@ -30,6 +34,8 @@ interface McpSessionRecord {
   sessionId?: string;
   closed: boolean;
   initialized: boolean;
+  lastSeenAt: number;
+  activeRequests: number;
 }
 
 const MCP_PATH = "/mcp";
@@ -116,13 +122,13 @@ function sendAuthFailure(reply: FastifyReply, err: unknown): void {
     .send({ code: "UNAUTHORIZED", message: "missing or invalid bearer token" });
 }
 
-function attachAuth(request: FastifyRequest, identity: Identity, token: string): void {
+function attachAuth(request: FastifyRequest, identity: Identity, token: string, abortSignal?: AbortSignal): void {
   const raw = request.raw as RawWithAuth;
   raw.auth = {
     token,
     clientId: identity.actor,
     scopes: [identity.role],
-    extra: { identity },
+    extra: { identity, ...(abortSignal ? { abortSignal } : {}) },
   };
 }
 
@@ -138,10 +144,40 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
 
   const sessions = new Map<string, McpSessionRecord>();
   const allRecords = new Set<McpSessionRecord>();
+  const configuredLimit = deps.config.limits?.mcpRequestsPerMinute;
+  const rateLimit =
+    typeof configuredLimit === "number" && Number.isFinite(configuredLimit)
+      ? Math.max(0, Math.floor(configuredLimit))
+      : 600;
+  const rateBuckets = new Map<string, { windowStart: number; count: number }>();
+  const RATE_WINDOW_MS = 60_000;
+
+  function allowMcpRequest(tokenHash: string): boolean {
+    if (rateLimit <= 0) return true;
+    const now = Date.now();
+    const bucket = rateBuckets.get(tokenHash);
+    if (!bucket || now - bucket.windowStart >= RATE_WINDOW_MS) {
+      if (rateBuckets.size > 256) {
+        for (const [key, rec] of rateBuckets) {
+          if (now - rec.windowStart >= RATE_WINDOW_MS) rateBuckets.delete(key);
+        }
+      }
+      rateBuckets.set(tokenHash, { windowStart: now, count: 1 });
+      return true;
+    }
+    if (bucket.count >= rateLimit) return false;
+    bucket.count += 1;
+    return true;
+  }
 
   const apiFor = (toolName: string, extra: McpRequestInfo): ToolApi => {
     const token = extra.authInfo?.token ?? "";
-    return createLocalApiClient(invokeRest, token, toolName);
+    const extraInfo = extra.authInfo?.extra as { abortSignal?: AbortSignal } | undefined;
+    const signals: AbortSignal[] = [];
+    if (extra.signal) signals.push(extra.signal);
+    if (extraInfo?.abortSignal) signals.push(extraInfo.abortSignal);
+    const signal = signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+    return createLocalApiClient(invokeRest, token, toolName, signal);
   };
 
   async function closeRecord(record: McpSessionRecord): Promise<void> {
@@ -176,7 +212,16 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
       sendAuthFailure(reply, new AppError("UNAUTHORIZED", "missing or invalid bearer token"));
       return null;
     }
-    return { identity, token, tokenHash: sha256Hex(token) };
+    const tokenHash = sha256Hex(token);
+    if (!allowMcpRequest(tokenHash)) {
+      reply
+        .code(429)
+        .header("retry-after", "60")
+        .header("content-type", "application/json; charset=utf-8")
+        .send({ jsonrpc: "2.0", error: { code: -32000, message: "Too Many Requests" }, id: null });
+      return null;
+    }
+    return { identity, token, tokenHash };
   }
 
   function lookupSession(
@@ -199,6 +244,7 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
       sendJsonRpcError(reply, 404, -32001, "Session not found");
       return null;
     }
+    record.lastSeenAt = Date.now();
     return record;
   }
 
@@ -209,16 +255,44 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
     authed: Authed,
     body: { value: unknown } | undefined,
   ): Promise<void> {
-    attachAuth(req, authed.identity, authed.token);
+    // 外层 HTTP 断开时中止该请求内嵌的 REST 等待与租约续租。
+    const controller = new AbortController();
+    const abort = () => {
+      if (!controller.signal.aborted) controller.abort(new Error("client disconnected"));
+    };
+    const onClose = () => {
+      if (!reply.raw.writableEnded) abort();
+    };
+    req.raw.once("aborted", abort);
+    reply.raw.once("close", onClose);
+    attachAuth(req, authed.identity, authed.token, controller.signal);
     reply.hijack();
     // 不 await：GET SSE 可能长挂、tools/call wait_events 最长 ~30s；路由处理函数立即返回后
     // Fastify 不会阻塞 app.close()，由 onClose / 吊销监听关闭 transport 并结束这些流。
-    const pending = body
-      ? record.transport.handleRequest(req.raw, reply.raw, body.value)
-      : record.transport.handleRequest(req.raw, reply.raw);
-    void Promise.resolve(pending).catch(() => {
-      sendRawJsonRpcError(reply.raw, 500, -32603, "Internal error");
-    });
+    record.activeRequests += 1;
+    let pending: Promise<unknown>;
+    try {
+      pending = Promise.resolve(
+        body
+          ? record.transport.handleRequest(req.raw, reply.raw, body.value)
+          : record.transport.handleRequest(req.raw, reply.raw),
+      );
+    } catch (err) {
+      record.activeRequests -= 1;
+      req.raw.removeListener("aborted", abort);
+      reply.raw.removeListener("close", onClose);
+      throw err;
+    }
+    void pending
+      .catch(() => {
+        sendRawJsonRpcError(reply.raw, 500, -32603, "Internal error");
+      })
+      .finally(() => {
+        req.raw.removeListener("aborted", abort);
+        reply.raw.removeListener("close", onClose);
+        record.activeRequests = Math.max(0, record.activeRequests - 1);
+        record.lastSeenAt = Date.now();
+      });
   }
 
   app.post(MCP_PATH, async (req: FastifyRequest, reply: FastifyReply) => {
@@ -244,6 +318,8 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
       connectionId: authed.identity.connectionId,
       closed: false,
       initialized: false,
+      lastSeenAt: Date.now(),
+      activeRequests: 0,
     };
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
@@ -271,9 +347,18 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
     record.server = server;
     allRecords.add(record);
 
+    const controller = new AbortController();
+    const abort = () => {
+      if (!controller.signal.aborted) controller.abort(new Error("client disconnected"));
+    };
+    const onClose = () => {
+      if (!reply.raw.writableEnded) abort();
+    };
+    req.raw.once("aborted", abort);
+    reply.raw.once("close", onClose);
     try {
       await server.connect(transport);
-      attachAuth(req, authed.identity, authed.token);
+      attachAuth(req, authed.identity, authed.token, controller.signal);
       reply.hijack();
       try {
         await transport.handleRequest(req.raw, reply.raw, req.body);
@@ -286,6 +371,9 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
       sendRawJsonRpcError(reply.raw, 500, -32603, "Internal error");
       await closeRecord(record);
       return;
+    } finally {
+      req.raw.removeListener("aborted", abort);
+      reply.raw.removeListener("close", onClose);
     }
 
     // 初始化未成功（如 406/400 或客户端中止）：销毁临时 transport/server，避免泄漏。
@@ -323,8 +411,23 @@ export function registerMcpHttp(app: FastifyInstance, deps: McpHttpDeps): void {
     }
   });
 
+  const idleMs =
+    typeof deps.sessionIdleMs === "number" && Number.isFinite(deps.sessionIdleMs) && deps.sessionIdleMs > 0
+      ? deps.sessionIdleMs
+      : MCP_SESSION_IDLE_MS;
+  const sweepMs = Math.max(20, Math.min(60_000, Math.floor(idleMs / 2)));
+  const sweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const record of [...allRecords]) {
+      if (record.closed || record.activeRequests > 0) continue;
+      if (now - record.lastSeenAt >= idleMs) void closeRecord(record);
+    }
+  }, sweepMs);
+  sweepTimer.unref?.();
+
   async function closeAll(): Promise<void> {
     unsubscribe();
+    clearInterval(sweepTimer);
     const records = [...allRecords];
     await Promise.all(records.map((record) => closeRecord(record)));
     sessions.clear();

@@ -21,6 +21,7 @@ export interface ToolResult {
 export type ToolApi = ApiClient;
 
 export interface McpRequestInfo {
+  signal?: AbortSignal;
   authInfo?: { token?: string; extra?: Record<string, unknown> };
 }
 
@@ -47,10 +48,10 @@ export const MCP_INSTRUCTIONS = `TTYHub 是终端与串口会话 broker 的 MCP 
 【常用工具与参数】
 - list_sessions({})：列出可见会话（id/state/next/writerPolicy/lease/活动时间）；list_ports({})：列出串口及占用。
 - read_session({id, tailLines?, stripAnsi?, cursor?, silence?, pattern?, timeout?, maxBytes?})：tailLines(1–5000) 立即返回最近 N 行并忽略 cursor/等待；否则增量读（cursor 默认 0 读历史，只看新输出用 next；silence 默认 800；timeout 默认 25000；maxBytes 默认 256KiB；stripAnsi:true 去颜色）。more:true 时用返回 cursor 续读。
-- write_session({id, data, mode?, waitPrompt?, pattern?, timeoutMs?})：data 必填；mode 默认 line（line 自动加行结束符/半行保护，raw 原样）；waitPrompt:true 等提示符；pattern 为正则且优先于 waitPrompt；timeoutMs 默认 10000；两者都不给则写完即返回。串口或提示符不稳用 pattern，或写后 read_session 等静默。
+- write_session({id, data, mode?, waitPrompt?, pattern?, silence?, timeoutMs?, cursor?, stripAnsi?, stripEcho?})：data 必填；mode 默认 line（line 自动加行结束符/半行保护，raw 原样）；等待优先级 pattern（正则）> waitPrompt:true > silence（毫秒，>0 生效）；timeoutMs 默认 10000；都不给则写完即返回；stripAnsi 仅剥返回文本，stripEcho 剔除回显；cursor 指定返回游标（默认只看写入后新输出）。串口或提示符不稳用 pattern 或 silence。
 - signal_session({id, kind})：kind="int" 发 Ctrl-C；kind="break" 发 0x00。
-- create_session({kind, path?, baudRate?, shell?, args?, cwd?, name?, reuse?, cols?, rows?})：kind 必填 "shell"|"serial"；串口先 list_ports，path 必填，baudRate 默认 115200，reuse:true 只对同串口复用；终端 shell 省略用服务端默认，cwd 省略用服务端默认工作目录（默认 tmp_cli），cols/rows 默认 120/30。返回会话 JSON（含新 id）。
-- rename_session({id, name})：name trim 后 1–64 字符无控制字符。reconfigure_session({id, path?, baudRate?, shell?, cwd?, writerPolicy?})：至少一项；writerPolicy 取 shared|exclusive-lease|human-only（立即生效）。reconnect_session({id})：串口重开，终端只记事件不重启。close_session({id})：销毁会话并释放设备/租约。
+- create_session({kind, path?, baudRate?, dataBits?, stopBits?, parity?, rtscts?, encoding?, writerPolicy?, shell?, args?, cwd?, name?, reuse?, cols?, rows?})：kind 必填 "shell"|"serial"；串口先 list_ports，path 必填，baudRate 默认 115200，可带串口细参数/encoding/writerPolicy，reuse:true 只对同串口复用；终端 shell 省略用服务端默认，cwd 省略用服务端默认工作目录（默认 tmp_cli），cols/rows 默认 120/30。返回会话 JSON（含新 id）。
+- rename_session({id, name})：name trim 后 1–64 字符无控制字符。reconfigure_session({id, path?, baudRate?, dataBits?, stopBits?, parity?, rtscts?, shell?, cwd?, args?, writerPolicy?})：至少一项；串口细参数/args 重开会话连接，writerPolicy 取 shared|exclusive-lease|human-only（立即生效）。reconnect_session({id})：串口重开，终端只记事件不重启。close_session({id})：销毁会话并释放设备/租约。
 - wait_events({since?, kinds?, sessionId?, timeoutMs?, limit?})：长轮询协作事件（session_created/session_closed/session_state/session_renamed/session_reconfigured/lease_claimed/lease_released）。since 省略只看新事件，显式 since 返回 id>since；把 next 作为下次 since。timeoutMs 默认 25000、上限 30000；limit 默认 100、上限 500。
 - read_log({id, sinceSeq?, limit?, grep?})：读磁盘历史；grep 是区分大小写字面子串；sinceSeq 默认 1；limit 默认 2000（上限 10000）。
 - lease_session({id, action, ttlMs?, force?})：action="claim"|"renew"|"release"|"status"；ttlMs 5000–300000（默认 30000）。exclusive-lease 下 agent 写/信号前先 claim，完成后 release；human-only 禁止 agent 写/信号；operator 豁免。写等待期间自动续租，结束后不自动释放；force:true 仅 operator 且仅用于 release。
@@ -73,7 +74,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "create_session",
     description:
-      "创建一个串口或终端会话（需要会话时先调用；创建成功后立即记住返回的 id，不要假设固定 id，也不要复用已关闭会话）。串口：{kind:\"serial\", path:\"COM11\", baudRate:115200}，串口名可先用 list_ports 查；终端：{kind:\"shell\", shell:\"powershell|pwsh|cmd|bash|wsl\"}。reuse:true 时仅对同一串口复用已打开会话，命中返回已有会话。返回增强 SessionView（含 id/state/writerPolicy/lease 等）",
+      "创建一个串口或终端会话（需要会话时先调用；创建成功后立即记住返回的 id，不要假设固定 id，也不要复用已关闭会话）。串口：{kind:\"serial\", path:\"COM11\", baudRate:115200, dataBits?:8, stopBits?:1, parity?:\"none\", rtscts?:false, encoding?:\"utf8\", writerPolicy?:\"shared\"}，串口名可先用 list_ports 查；终端：{kind:\"shell\", shell:\"powershell|pwsh|cmd|bash|wsl\", args?}。reuse:true 时仅对同一串口复用已打开会话，命中返回已有会话。返回增强 SessionView（含 id/state/writerPolicy/lease 等）",
     inputSchema: {
       type: "object",
       required: ["kind"],
@@ -81,6 +82,20 @@ export const TOOLS: ToolDef[] = [
         kind: { type: "string", enum: ["serial", "shell"] },
         path: { type: "string", description: "串口设备路径（kind=serial 时必填；先用 list_ports 查端口名）" },
         baudRate: { type: "number", description: "串口波特率，默认 115200" },
+        dataBits: { type: "number", enum: [5, 6, 7, 8], description: "串口数据位，可选 5/6/7/8，默认 8" },
+        stopBits: { type: "number", enum: [1, 2], description: "串口停止位，可选 1/2，默认 1" },
+        parity: {
+          type: "string",
+          enum: ["none", "even", "odd", "mark", "space"],
+          description: "串口校验位，默认 none",
+        },
+        rtscts: { type: "boolean", description: "串口硬件流控（RTS/CTS），默认 false" },
+        encoding: { type: "string", enum: ["utf8", "gbk", "binary"], description: "会话输出文本编码，默认取服务端 defaults.encoding（未设置时 utf8）" },
+        writerPolicy: {
+          type: "string",
+          enum: ["shared", "exclusive-lease", "human-only"],
+          description: "会话写策略，默认取服务端 defaults.writerPolicy（未设置时 shared）；创建后仅 operator 可修改",
+        },
         name: { type: "string", description: "会话显示名（可选）" },
         reuse: { type: "boolean", description: "仅对串口 path 生效：同一设备已有会话时直接复用而不是报 409" },
         cwd: { type: "string", description: "终端工作目录；缺省使用服务端默认工作目录（workspace.defaultDir / TTYHUB_WORKDIR，未设置时为 broker 项目根下 tmp_cli）" },
@@ -136,8 +151,18 @@ export const TOOLS: ToolDef[] = [
         data: { type: "string", description: "要写入的字符串（必填）" },
         mode: { type: "string", enum: ["line", "raw"], description: "line（默认）追加行结束符并启用半行保护；raw 原样写入" },
         waitPrompt: { type: "boolean", description: "true 时等到终端提示符出现再返回；适合本地终端" },
-        pattern: { type: "string", description: "等到输出匹配该正则再返回；与 waitPrompt 同时给出时 pattern 优先" },
+        pattern: { type: "string", description: "等到输出匹配该正则再返回；与 waitPrompt/silence 同时给出时 pattern 优先" },
+        silence: { type: "number", description: "等输出静默该毫秒数再返回（仅 >0 生效；pattern > waitPrompt > silence；0 等同不等待）" },
         timeoutMs: { type: "number", description: "等待上限（毫秒），默认 10000；超时返回 timedOut:true，已收输出仍在 chunks" },
+        cursor: {
+          type: ["number", "string"],
+          description: "本次返回从该游标开始读（默认从写入前最新 seq 起，即只看本次写入后的输出）",
+        },
+        stripAnsi: { type: "boolean", description: "true 时仅剥离返回文本中的 ANSI（默认 false，不改存储）" },
+        stripEcho: {
+          type: "boolean",
+          description: "true 时从返回文本中剔除 200ms 内以本次写入内容开头的回显（不改存储）",
+        },
       },
     },
   },
@@ -201,15 +226,24 @@ export const TOOLS: ToolDef[] = [
   {
     name: "reconfigure_session",
     description:
-      "重配会话连接参数或写策略（不改变会话 id；改名请用 rename_session）：至少提供 path（serial 非空）、baudRate（serial 正整数）、shell（shell）、cwd（shell）、writerPolicy（shared|exclusive-lease|human-only）之一；返回更新后的 SessionView。省略 id 时用启动参数 --session 指定的默认会话",
+      "重配会话连接参数或写策略（不改变会话 id；改名请用 rename_session）：至少提供 path（serial 非空）、baudRate（serial 正整数）、dataBits（serial 5/6/7/8）、stopBits（serial 1/2）、parity（serial none/even/odd/mark/space）、rtscts（serial 布尔）、shell（shell）、cwd（shell）、args（shell 字符串数组）、writerPolicy（shared|exclusive-lease|human-only）之一；返回更新后的 SessionView。省略 id 时用启动参数 --session 指定的默认会话",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: ID_DESCRIPTION },
         path: { type: "string", description: "serial 设备路径，非空" },
         baudRate: { type: "number", description: "serial 波特率，正整数" },
+        dataBits: { type: "number", enum: [5, 6, 7, 8], description: "serial 数据位，5/6/7/8" },
+        stopBits: { type: "number", enum: [1, 2], description: "serial 停止位，1/2" },
+        parity: {
+          type: "string",
+          enum: ["none", "even", "odd", "mark", "space"],
+          description: "serial 校验位",
+        },
+        rtscts: { type: "boolean", description: "serial 硬件流控 RTS/CTS" },
         shell: { type: "string", description: "shell 预设或可执行路径" },
         cwd: { type: "string", description: "shell 工作目录" },
+        args: { type: "array", items: { type: "string" }, description: "shell 启动参数（重启终端生效）" },
         writerPolicy: {
           type: "string",
           enum: ["shared", "exclusive-lease", "human-only"],
@@ -375,8 +409,41 @@ export async function callTool(
         const cols = optFiniteNumber(a, "cols");
         const rows = optFiniteNumber(a, "rows");
         const reuse = optBoolean(a, "reuse");
+        const dataBits = a.dataBits;
+        if (dataBits !== undefined && (typeof dataBits !== "number" || ![5, 6, 7, 8].includes(dataBits))) {
+          badRequest("dataBits must be 5, 6, 7, or 8");
+        }
+        const stopBits = a.stopBits;
+        if (stopBits !== undefined && stopBits !== 1 && stopBits !== 2) badRequest("stopBits must be 1 or 2");
+        const parity = a.parity;
+        if (
+          parity !== undefined &&
+          (typeof parity !== "string" || !["none", "even", "odd", "mark", "space"].includes(parity))
+        ) {
+          badRequest("parity must be none, even, odd, mark, or space");
+        }
+        const rtscts = optBoolean(a, "rtscts");
+        const encoding = a.encoding;
+        if (encoding !== undefined && encoding !== "utf8" && encoding !== "gbk" && encoding !== "binary") {
+          badRequest("encoding must be utf8, gbk, or binary");
+        }
+        const writerPolicy = a.writerPolicy;
+        if (
+          writerPolicy !== undefined &&
+          writerPolicy !== "shared" &&
+          writerPolicy !== "exclusive-lease" &&
+          writerPolicy !== "human-only"
+        ) {
+          badRequest("writerPolicy must be shared, exclusive-lease, or human-only");
+        }
         if (path !== undefined) body.path = path;
         if (baudRate !== undefined) body.baudRate = baudRate;
+        if (dataBits !== undefined) body.dataBits = dataBits;
+        if (stopBits !== undefined) body.stopBits = stopBits;
+        if (parity !== undefined) body.parity = parity;
+        if (rtscts !== undefined) body.rtscts = rtscts;
+        if (encoding !== undefined) body.encoding = encoding;
+        if (writerPolicy !== undefined) body.writerPolicy = writerPolicy;
         if (sessionName !== undefined) body.name = sessionName;
         if (cwd !== undefined) body.cwd = cwd;
         if (shell !== undefined) body.shell = shell;
@@ -435,14 +502,34 @@ export async function callTool(
         }
         const waitPrompt = optBoolean(a, "waitPrompt");
         const pattern = optString(a, "pattern");
+        const silence = optFiniteNumber(a, "silence");
+        if (silence !== undefined && silence < 0) badRequest("silence must be a non-negative number");
         const timeoutMs = optFiniteNumber(a, "timeoutMs");
-        const waitFor = pattern ? { pattern } : waitPrompt === true ? { prompt: true } : undefined;
+        const stripEcho = optBoolean(a, "stripEcho");
+        const stripAnsi = optBoolean(a, "stripAnsi");
+        const cursor = a.cursor;
+        if (
+          cursor !== undefined &&
+          !(typeof cursor === "string" || (typeof cursor === "number" && Number.isFinite(cursor)))
+        ) {
+          badRequest("cursor must be a number or string");
+        }
+        const waitFor = pattern
+          ? { pattern }
+          : waitPrompt === true
+            ? { prompt: true }
+            : silence !== undefined && silence > 0
+              ? { silence }
+              : undefined;
         const body: Record<string, unknown> = {
           data: a.data,
           mode,
           timeoutMs: timeoutMs ?? 10000,
         };
         if (waitFor !== undefined) body.waitFor = waitFor;
+        if (cursor !== undefined) body.cursor = cursor;
+        if (stripAnsi !== undefined) body.stripAnsi = stripAnsi;
+        if (stripEcho !== undefined) body.stripEcho = stripEcho;
         return { content: textContent(await api.write(id, body)) };
       }
       case "signal_session": {
@@ -521,10 +608,37 @@ export async function callTool(
           }
           body.baudRate = a.baudRate;
         }
+        if (a.dataBits !== undefined) {
+          if (typeof a.dataBits !== "number" || ![5, 6, 7, 8].includes(a.dataBits)) {
+            badRequest("dataBits must be 5, 6, 7, or 8");
+          }
+          body.dataBits = a.dataBits;
+        }
+        if (a.stopBits !== undefined) {
+          if (a.stopBits !== 1 && a.stopBits !== 2) badRequest("stopBits must be 1 or 2");
+          body.stopBits = a.stopBits;
+        }
+        if (a.parity !== undefined) {
+          if (
+            typeof a.parity !== "string" ||
+            !["none", "even", "odd", "mark", "space"].includes(a.parity)
+          ) {
+            badRequest("parity must be none, even, odd, mark, or space");
+          }
+          body.parity = a.parity;
+        }
+        const rtscts = optBoolean(a, "rtscts");
+        if (rtscts !== undefined) body.rtscts = rtscts;
         const shell = optString(a, "shell");
         if (shell !== undefined) body.shell = shell;
         const cwd = optString(a, "cwd");
         if (cwd !== undefined) body.cwd = cwd;
+        if (a.args !== undefined) {
+          if (!Array.isArray(a.args) || a.args.some((x) => typeof x !== "string")) {
+            badRequest("args must be an array of strings");
+          }
+          body.args = a.args;
+        }
         if (a.writerPolicy !== undefined) {
           if (a.writerPolicy !== "shared" && a.writerPolicy !== "exclusive-lease" && a.writerPolicy !== "human-only") {
             badRequest("writerPolicy must be shared, exclusive-lease, or human-only");
@@ -532,7 +646,7 @@ export async function callTool(
           body.writerPolicy = a.writerPolicy;
         }
         if (Object.keys(body).length === 0) {
-          badRequest("at least one of path, baudRate, shell, cwd, writerPolicy is required");
+          badRequest("at least one of path, baudRate, dataBits, stopBits, parity, rtscts, shell, cwd, args, writerPolicy is required");
         }
         return { content: textContent(await api.patchSession(id, body)) };
       }

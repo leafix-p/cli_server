@@ -234,12 +234,14 @@ describe("AuditLog redaction", () => {
 });
 
 describe("AuditLog file mode", () => {
-  it("appends JSONL, creates directories on first write, survives restart and never rewrites the file", () => {
+  it("appends JSONL, creates directories on first write, survives restart and never rewrites the file", async () => {
     const file = path.join(tmpDir, "nested", "dir", "audit.jsonl");
     const audit = new AuditLog(file, { now: () => 100, newId: (() => { let i = 0; return () => `id-${++i}`; })() });
     expect(existsSync(file)).toBe(false);
     const r1 = audit.record(input({ detail: { token: "ttyhub_ag_LEAK", normal: "ok" } }));
     audit.record(input({ action: "agents.revoke" }));
+    expect(existsSync(file)).toBe(false);
+    await audit.flush();
     expect(existsSync(file)).toBe(true);
     const text = readFileSync(file, "utf8");
     expect(text.endsWith("\n")).toBe(true);
@@ -255,14 +257,16 @@ describe("AuditLog file mode", () => {
     expect(another.query().records).toHaveLength(2);
   });
 
-  it("prepends a newline before appending when the existing tail is corrupt without newline", () => {
+  it("prepends a newline before appending when the existing tail is corrupt without newline", async () => {
     const file = path.join(tmpDir, "audit.jsonl");
     const audit = new AuditLog(file);
     audit.record(input({ action: "first" }));
+    await audit.flush();
     // Simulate a partially written/corrupt tail line without a trailing newline.
     const before = readFileSync(file, "utf8");
     writeFileSync(file, `${before}{"broken": `, "utf8");
     const rec = audit.record(input({ action: "second" }));
+    await audit.flush();
     const text = readFileSync(file, "utf8");
     expect(text).toContain('{"broken": \n{');
     const parsed = audit.query();
@@ -272,10 +276,11 @@ describe("AuditLog file mode", () => {
     expect(readFileSync(file, "utf8")).toContain('{"broken": ');
   });
 
-  it("tolerates corrupt/blank/invalid-shape lines in the middle and at the end", () => {
+  it("tolerates corrupt/blank/invalid-shape lines in the middle and at the end", async () => {
     const file = path.join(tmpDir, "audit.jsonl");
     const audit = new AuditLog(file, { now: () => 42 });
     const good1 = audit.record(input({ action: "good-1" }));
+    await audit.flush();
     const raw = [
       JSON.stringify(good1),
       "",
@@ -291,6 +296,7 @@ describe("AuditLog file mode", () => {
     ].join("\n");
     writeFileSync(file, `${raw}\n`, "utf8");
     const good2 = audit.record(input({ action: "good-2" }));
+    await audit.flush();
     expect(good2.id).not.toBe(good1.id);
     const page = audit.query();
     // good2 appended after invalid tail - since file already ended with newline no extra needed.
@@ -301,7 +307,7 @@ describe("AuditLog file mode", () => {
     expect(readFileSync(file, "utf8")).toContain("\u0000\u0001");
   });
 
-  it("returns empty results for missing or empty files and ignores append failures without throwing", () => {
+  it("returns empty results for missing or empty files and ignores append failures without throwing", async () => {
     const missing = new AuditLog(path.join(tmpDir, "missing.jsonl"));
     expect(missing.query()).toEqual({ records: [], next: null });
     const empty = path.join(tmpDir, "empty.jsonl");
@@ -313,6 +319,7 @@ describe("AuditLog file mode", () => {
     writeFileSync(blocker, "x", "utf8");
     const failing = new AuditLog(path.join(blocker, "audit.jsonl"));
     expect(() => failing.record(input({ action: "lost" }))).not.toThrow();
+    await expect(failing.flush()).resolves.toBeUndefined();
     expect(failing.query()).toEqual({ records: [], next: null });
   });
 
@@ -330,7 +337,20 @@ describe("AuditLog file mode", () => {
     expect(() => audit.query({ cursor: "nope" })).toThrowError(AppError);
   });
 
-  it("memory mode and file mode do not leak sensitive detail through JSONL", () => {
+  it("streams records larger than the 64KB read chunk without dropping them", async () => {
+    const file = path.join(tmpDir, "large.jsonl");
+    const audit = new AuditLog(file);
+    const long = audit.record(input({ action: "big", detail: { blob: "x".repeat(70 * 1024) } }));
+    audit.record(input({ action: "tail" }));
+    await audit.flush();
+    const page = audit.query({ action: "big", limit: 10 });
+    expect(page.records).toHaveLength(1);
+    expect(page.records[0]?.id).toBe(long.id);
+    expect((page.records[0]?.detail?.blob as string).length).toBe(70 * 1024);
+    expect(audit.query({ limit: 10 }).records[0]?.action).toBe("tail");
+  });
+
+  it("memory mode and file mode do not leak sensitive detail through JSONL", async () => {
     const file = path.join(tmpDir, "audit.jsonl");
     const audit = new AuditLog(file);
     audit.record(
@@ -341,11 +361,40 @@ describe("AuditLog file mode", () => {
         },
       }),
     );
+    await audit.flush();
     const raw = readFileSync(file, "utf8");
     expect(raw).not.toContain("SUPERSECRET");
     expect(raw).not.toContain("Bearer op");
     expect(raw).not.toContain("ttyhub_session=op");
     expect(raw).toContain("[REDACTED_TOKEN]");
     expect(raw).toContain("[REDACTED]");
+  });
+
+  it("rotates to .1 at maxBytes and still queries/paginates across both files", async () => {
+    const opts = () => {
+      let i = 0;
+      return { now: () => 100, newId: () => `rec-${String(++i).padStart(2, "0")}` };
+    };
+    const probe = path.join(tmpDir, "line-size.jsonl");
+    const probeAudit = new AuditLog(probe, opts());
+    probeAudit.record(input({ action: "r0", detail: { i: 0 } }));
+    await probeAudit.flush();
+    const lineBytes = Buffer.byteLength(readFileSync(probe, "utf8"), "utf8");
+    const file = path.join(tmpDir, "rotate.jsonl");
+    const audit = new AuditLog(file, { ...opts(), maxBytes: lineBytes * 3 + Math.ceil(lineBytes / 2) });
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      ids.push(audit.record(input({ action: `r${i}`, detail: { i } })).id);
+      await audit.flush();
+    }
+    expect(existsSync(`${file}.1`)).toBe(true);
+    const all = audit.query({ limit: 10 });
+    expect(all.records.map((r) => r.detail?.i)).toEqual([3, 2, 1, 0]);
+    const first = audit.query({ limit: 2 });
+    expect(first.records.map((r) => r.id)).toEqual([ids[3], ids[2]]);
+    expect(first.next).toBe(ids[2]);
+    const second = audit.query({ limit: 2, cursor: first.next as string });
+    expect(second.records.map((r) => r.id)).toEqual([ids[1], ids[0]]);
+    expect(second.next).toBeNull();
   });
 });

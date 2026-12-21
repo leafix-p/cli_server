@@ -62,8 +62,8 @@ const TOOL_NOTES: Record<string, string[]> = {
   create_session: [
     "返回的新 id 由服务端随机生成：立即记住返回的 id，不要假设固定 id，不要复用已关闭会话。",
     "shell：cwd 缺省为空时使用服务端默认工作目录（workspace.defaultDir / TTYHUB_WORKDIR，未设置时落到 broker 项目根下 tmp_cli）；cols 默认 120、rows 默认 30；shell 省略用服务端默认终端（Windows 为 powershell，Linux 为 bash）。",
-    "serial：path 必填（先 list_ports）；baudRate 未传默认 115200；reuse:true 仅对同一 path 的已有串口会话生效，命中返回已有会话；终端每次新建。",
-    "串口细参数 dataBits/stopBits/parity/rtscts、encoding 与创建时的 writerPolicy 未通过 MCP 暴露：可先创建再 reconfigure_session 设 writerPolicy，或改用 HTTP POST /api/v1/sessions。",
+    "serial：path 必填（先 list_ports）；baudRate 未传默认 115200；可传 dataBits(5/6/7/8，默认 8)、stopBits(1/2，默认 1)、parity(none/even/odd/mark/space，默认 none)、rtscts(默认 false)；reuse:true 仅对同一 path 的已有串口会话生效，命中返回已有会话；终端每次新建。",
+    "encoding 可选 utf8/gbk/binary（省略用服务端 defaults.encoding，未设置时 utf8）；writerPolicy 可选 shared/exclusive-lease/human-only（省略用服务端 defaults.writerPolicy，未设置时 shared；创建后修改策略仅 operator 可做）。",
   ],
   list_ports: ["只列出 broker 主机检测到的串口及 CLI Server 自身占用；打开串口前先调用。"],
   list_sessions: [
@@ -78,9 +78,11 @@ const TOOL_NOTES: Record<string, string[]> = {
     "返回 more:true 时立即用返回的 cursor 续读；dropped:{from,to} 表示该区间已被 ring 淘汰，从返回 cursor 继续或改用 read_log。",
   ],
   write_session: [
-    "mode 默认 line（追加配置的行结束符并启用半行保护）；raw 原样写入。waitPrompt 与 pattern 同时给出时 pattern 优先；两者都不给则写完立即返回当前可读输出。",
+    "mode 默认 line（追加配置的行结束符并启用半行保护）；raw 原样写入。等待条件优先级：pattern（非空正则）> waitPrompt:true > silence（>0 毫秒静默；0 等同不等待）；都不给则写完立即返回当前可读输出。",
     "timeoutMs 默认 10000；超时返回 timedOut:true，不算失败，已收到的输出仍在 chunks 里，用返回 cursor 继续读即可。",
-    "本地终端推荐 waitPrompt:true；串口或提示符识别不可靠时改用 pattern（如先输出结束标记再匹配）或写后 read_session 等静默。",
+    "cursor 可选 number|string，指定本次返回的起始游标（默认从写入前最新 seq 开始，只看写入后的输出）；stripAnsi:true 仅剥离返回文本中的 ANSI。",
+    "本地终端推荐 waitPrompt:true；串口或提示符识别不可靠时改用 pattern（如先输出结束标记再匹配）或 silence 等静默。",
+    "stripEcho:true 时，若写入后 200ms 内到达的首段输出以本次写入内容开头，会从返回文本中剔除该回显及紧跟的一个换行（不改存储/ring/journal）。",
     "受实时 writerPolicy 约束：exclusive-lease 下 agent 角色写前必须持有该会话租约（先 lease_session claim）；human-only 下 agent 被拒；operator 角色始终豁免。",
   ],
   signal_session: [
@@ -99,8 +101,8 @@ const TOOL_NOTES: Record<string, string[]> = {
   rename_session: ["只改显示名；name trim 后 1–64 字符且不含控制字符；名称实际变化时发 session_renamed 事件，不重开设备/不重启进程。"],
   reconnect_session: ["串口：关闭并按当前参数重新打开；本地终端：只记 sys 事件/重建订阅，不重启进程，也不会复活已退出的终端。"],
   reconfigure_session: [
-    "至少提供 path、baudRate、shell、cwd、writerPolicy 之一；不接受 name（用 rename_session）。",
-    "path/baudRate 重开串口（失败保留原参数并尝试恢复原端口）；shell/cwd 重启终端进程（正在执行的命令会被结束）；writerPolicy 立即生效且不清除现有租约。",
+    "至少提供 path、baudRate、dataBits、stopBits、parity、rtscts、shell、cwd、args、writerPolicy 之一；不接受 name（用 rename_session）。",
+    "串口字段 path/baudRate/dataBits/stopBits/parity/rtscts 重开串口（失败保留原参数并尝试恢复原端口）；shell/cwd/args 重启终端进程（正在执行的命令会被结束）；writerPolicy 立即生效且不清除现有租约。",
   ],
   read_log: [
     "读磁盘 journal（含 out/in/sys），UTF-8 文本、不剥 ANSI、不转 GBK；grep 是区分大小写的字面子串（不是正则）。",
@@ -126,6 +128,7 @@ const TOOL_EXAMPLES: Record<string, { title: string; args: Record<string, unknow
   create_session: [
     { title: "本地终端", args: { kind: "shell", shell: "pwsh", name: "build", cwd: "<工作目录>" } },
     { title: "串口（先 list_ports；reuse:true 可复用同一端口的已有会话）", args: { kind: "serial", path: "COM11", baudRate: 115200, reuse: true } },
+    { title: "串口细参数与写策略", args: { kind: "serial", path: "COM11", baudRate: 9600, dataBits: 7, stopBits: 2, parity: "even", rtscts: true, encoding: "gbk", writerPolicy: "exclusive-lease" } },
   ],
   list_ports: [{ title: "列出串口与占用", args: {} }],
   list_sessions: [{ title: "查看可见会话概览", args: {} }],
@@ -136,6 +139,7 @@ const TOOL_EXAMPLES: Record<string, { title: string; args: Record<string, unknow
   write_session: [
     { title: "本地终端执行并等提示符", args: { id: "<终端会话id>", data: "ls -l", mode: "line", waitPrompt: true, timeoutMs: 10000 } },
     { title: "用结束标记等待（串口/提示符不稳时）", args: { id: "<会话id>", data: "echo __DONE__", pattern: "__DONE__", timeoutMs: 10000 } },
+    { title: "等输出静默并剥 ANSI", args: { id: "<会话id>", data: "status", silence: 300, stripAnsi: true, cursor: 0, timeoutMs: 10000 } },
   ],
   signal_session: [{ title: "发送 Ctrl-C", args: { id: "<会话id>", kind: "int" } }],
   close_session: [{ title: "关闭并销毁会话", args: { id: "<会话id>" } }],
@@ -178,9 +182,9 @@ const TOPIC_TEXT: Record<UsageTopic, string> = {
 - \`create_session({kind:"serial"|"shell", ...})\`：
   - shell：\`shell\` 可填 powershell/pwsh/cmd/bash/wsl 或可执行路径，省略用服务端默认；\`args\` 为字符串数组；\`cwd\` 省略为空时使用服务端默认工作目录（\`workspace.defaultDir\` / \`TTYHUB_WORKDIR\`，未设置时为 broker 项目根下 \`tmp_cli\`）；\`cols\` 默认 120、\`rows\` 默认 30；\`name\` 可选。
   - serial：\`path\` 必填（先 list_ports）；\`baudRate\` 默认 115200；\`reuse:true\` 仅对同 path 的已有串口会话生效，命中返回已有会话；同一端口同一时刻只能一个会话；终端每次新建。
-  - 其它串口参数（dataBits/stopBits/parity/rtscts、encoding）与创建时 writerPolicy 未通过 MCP 暴露：先创建再 reconfigure_session 设 writerPolicy，或用 HTTP POST /api/v1/sessions。
+  - serial 细参数：\`dataBits\`（5/6/7/8，默认 8）、\`stopBits\`（1/2，默认 1）、\`parity\`（none/even/odd/mark/space，默认 none）、\`rtscts\`（默认 false）；\`encoding\` 可选 utf8/gbk/binary；\`writerPolicy\` 可选 shared/exclusive-lease/human-only（创建后仅 operator 可改）。
 - \`rename_session({id?,name})\`：trim 后 1–64 字符且无控制字符；只改名，不重开设备/不重启进程。
-- \`reconfigure_session({id?, ...})\`：至少提供 \`path/baudRate/shell/cwd/writerPolicy\` 之一；path/baudRate 重开串口；shell/cwd 重启终端进程；writerPolicy 为 shared|exclusive-lease|human-only，立即生效且不清除现有租约；不接受 name。
+- \`reconfigure_session({id?, ...})\`：至少提供 \`path/baudRate/dataBits/stopBits/parity/rtscts/shell/cwd/args/writerPolicy\` 之一；串口字段重开串口，shell/cwd/args 重启终端进程；writerPolicy 为 shared|exclusive-lease|human-only，立即生效且不清除现有租约；不接受 name。
 - \`reconnect_session({id?})\`：串口按当前参数重开；终端只记 sys 事件/重建订阅，不重启进程，也不会复活已退出的终端。
 - \`close_session({id?})\`：销毁会话、释放设备与租约、发 session_closed；agent 角色只能关闭自己创建的会话，operator 可关闭任意会话。关闭后不要复用 id；磁盘 journal 仍可用 read_log 查询（受 scope 限制）。
 - 权限：viewer 只读；agent 读写可见会话并只能删自己创建的；operator 额外可管理连接、查看审计、关闭任意会话并豁免 writerPolicy。AgentConnection 的 scope 默认 owned、maxSessions 默认 8（1–64）；超出配额返回 AGENT_LIMIT_REACHED。详见 \`get_usage({"topic":"access"})\`。`,
@@ -211,12 +215,14 @@ const TOPIC_TEXT: Record<UsageTopic, string> = {
 
   writing: `# 写入与信号（writing）
 
-- \`write_session({data, id?, mode?, waitPrompt?, pattern?, timeoutMs?})\`：\`data\` 必填字符串；\`id\` 省略时用 stdio 默认会话（HTTP 必须显式传）。
+- \`write_session({data, id?, mode?, waitPrompt?, pattern?, silence?, timeoutMs?, cursor?, stripAnsi?, stripEcho?})\`：\`data\` 必填字符串；\`id\` 省略时用 stdio 默认会话（HTTP 必须显式传）。
   - \`mode\`：\`line\`（默认）追加配置的行结束符并启用半行保护（人在终端输入到一半时先补回车，避免命令粘连）；\`raw\` 原样写入。
-  - \`waitPrompt:true\` 等到提示符出现再返回；\`pattern\` 等到输出匹配该正则再返回（同时给出时 pattern 优先）。
+  - 等待条件优先级：\`pattern\`（非空正则）> \`waitPrompt:true\`（提示符）> \`silence\`（>0 毫秒静默；0 等同不等待）；都不给则写完立即返回当前可读输出。
   - \`timeoutMs\` 默认 10000；超时返回 \`timedOut:true\` 不算失败，已收输出仍在 \`chunks\`。
-  - 既无 pattern 也无 waitPrompt 时写完立即返回当前可读输出。返回 \`written\`（实际写入字节数）与 \`chunks/cursor/dropped/more/matched/timedOut/state\`。
-- 使用建议：本地终端用 \`waitPrompt:true\`；串口不要依赖 waitPrompt（提示符识别不可靠），改用 \`pattern\`（先输出唯一结束标记如 \`__DONE__\` 再匹配它）或写后用 \`read_session\` 等静默。
+  - \`cursor\` 可选 number|string，指定返回起始游标（默认只看本次写入后的新输出）；\`stripAnsi:true\` 仅剥离返回文本中的 ANSI。
+  - \`stripEcho:true\`：写入后 200ms 内到达且以本次写入内容开头的首段输出视为终端回显，从返回文本中剔除（不改存储）。
+  - 返回 \`written\`（实际写入字节数）与 \`chunks/cursor/dropped/more/matched/timedOut/state\`。
+- 使用建议：本地终端用 \`waitPrompt:true\`；串口不要依赖 waitPrompt（提示符识别不可靠），改用 \`pattern\`（先输出唯一结束标记如 \`__DONE__\` 再匹配它）或 \`silence\` 等静默。
 - \`signal_session({id?, kind})\`：\`kind:"int"\` 发 Ctrl-C（0x03）；\`kind:"break"\` 发 0x00（不是串口线路 BREAK）；返回 \`{ok:true,seq}\`。
 - \`writerPolicy\`（按请求时实时角色判定，策略只约束写入/信号/WS input，不限制改名/重配/重连/关闭/租约管理）：
   - \`shared\`（默认）：operator 与 agent 都允许，无需租约（服务端只做串行原子写，不阻止交叉输入）。
@@ -224,7 +230,7 @@ const TOPIC_TEXT: Record<UsageTopic, string> = {
   - \`human-only\`：agent 角色的写入与信号一律 \`403 WRITER_POLICY_DENIED\`（不写入任何字节）；operator 角色仍允许。
   - writerPolicy 可用 \`reconfigure_session({id,writerPolicy})\`（或 REST PATCH）立即修改，缺省取配置 defaults.writerPolicy。
 - 写等待自动续租：若写入/等待期间调用者当时已是该会话活跃租约 owner，服务端每 1000ms 自动延长 \`now + 现有 ttlMs\` 直到请求完成/失败/断开；**请求结束后不自动释放**，完成后请 \`lease_session release\`（或等 TTL 过期）。若被 operator 强制释放或过期，后续续租不会复活租约。
-- 已知边界：经 HTTP \`/mcp\` 的写入在客户端外层断开时不会取消内嵌等待，可能继续到 \`timeoutMs\`（服务端最长 120000ms）并按原逻辑续租；请设置合理 timeoutMs，必要时由 operator \`lease_session {action:"release",force:true}\`。`,
+- 断开取消：直连 REST/WS/stdio 以及经 Streamable HTTP \`/mcp\` 的写入，在客户端断开/请求取消后会停止内嵌等待并停止续租（HTTP /mcp 通过内部 abort 关联 inject 请求）。请求正常完成后仍不会自动释放显式租约；掉线后需立即让出租约时由 operator \`lease_session {action:"release",force:true}\` 或等 TTL 过期。`,
 
   lease: `# 租约与互斥写（lease）
 

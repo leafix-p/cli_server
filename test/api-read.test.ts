@@ -69,6 +69,33 @@ describe("read semantics", () => {
     expect(j.timedOut).toBe(false);
   });
 
+  it("未传 until 条件时使用 defaults.silenceMs 作为默认静默等待", async () => {
+    const localRegistry = new SessionRegistry({ ringBytes: 16 * 1024, maxSessions: 16, ringBytesTotal: 64 * 1024 * 1024 });
+    const localApp = buildApp({
+      config: { tokens: { operator: "op", agent: "ag", viewer: "vw" }, defaults: { silenceMs: 40, readTimeoutMs: 5000 } } as any,
+      registry: localRegistry,
+      sessions: fakeService(localRegistry),
+    });
+    await localApp.ready();
+    try {
+      const created = await localApp.inject({ method: "POST", url: "/api/v1/sessions", headers: H, payload: { kind: "shell" } });
+      const session = localRegistry.get(created.json().id)!;
+      const started = Date.now();
+      const r = await localApp.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${session.id}/read`,
+        headers: H,
+        payload: { cursor: session.next - 1 },
+      });
+      expect(r.statusCode).toBe(200);
+      expect(Date.now() - started).toBeLessThan(1500);
+      expect(r.json().matched).toEqual({ kind: "silence" });
+      expect(r.json().timedOut).toBe(false);
+    } finally {
+      await localApp.close();
+    }
+  });
+
   it("idle 且无数据时立即返回空", async () => {
     const s = await newSession();
     const t0 = Date.now();

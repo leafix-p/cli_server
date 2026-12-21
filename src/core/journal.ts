@@ -27,19 +27,32 @@ export class Journal {
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
   private flushChain: Promise<void> = Promise.resolve();
+  private readonly maxBytes: number;
 
   constructor(
     dataDir: string,
     readonly sessionId: string,
-    opts: { subdir?: string } = {},
+    opts: { subdir?: string; createDir?: boolean; maxBytes?: number } = {},
   ) {
     this.dir = path.join(dataDir, opts.subdir ?? "sessions", sessionId);
-    mkdirSync(this.dir, { recursive: true });
+    // 只读查询不应在数据目录下创建空目录。
+    if (opts.createDir !== false) mkdirSync(this.dir, { recursive: true });
     this.file = path.join(this.dir, "journal.jsonl");
+    const max = opts.maxBytes;
+    this.maxBytes = typeof max === "number" && Number.isFinite(max) && max >= 0 ? Math.floor(max) : 0;
   }
 
   get path(): string {
     return this.file;
+  }
+
+  /** 历史备份在前、当前文件在后；轮转只保留 1 份 `.1` 备份。 */
+  private dataFiles(): string[] {
+    const files: string[] = [];
+    const backup = `${this.file}.1`;
+    if (existsSync(backup)) files.push(backup);
+    if (existsSync(this.file)) files.push(this.file);
+    return files;
   }
 
   append(c: Chunk): void {
@@ -92,6 +105,19 @@ export class Journal {
     this.buf = [];
     this.bufBytes = 0;
     try {
+      if (this.maxBytes > 0) {
+        const info = await fsp.stat(this.file).catch(() => null);
+        if (info && info.isFile() && info.size > 0 && info.size + bytes > this.maxBytes) {
+          const backup = `${this.file}.1`;
+          try {
+            await fsp.unlink(backup).catch(() => {});
+            await fsp.rename(this.file, backup);
+          } catch (err) {
+            // 轮转失败时继续追加到当前文件，避免丢失本批输出。
+            console.error(`[journal ${this.sessionId}] rotate failed: ${(err as Error)?.message ?? err}`);
+          }
+        }
+      }
       await fsp.appendFile(this.file, payload, "utf8");
       // 写入期间若有新数据到达且没有待触发的定时器/队列，由 append() 设置 50ms 定时器兜底。
     } catch (err) {
@@ -104,29 +130,37 @@ export class Journal {
 
   async query(fromSeq: number, limit: number, grep?: string): Promise<Chunk[]> {
     await this.flush();
-    if (!existsSync(this.file)) return [];
-    const text = await fsp.readFile(this.file, "utf8");
     const out: Chunk[] = [];
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      let row: Row;
-      try {
-        row = JSON.parse(line) as Row;
-      } catch {
-        continue;
-      }
-      if (row.seq < fromSeq) continue;
-      const data = Buffer.from(row.data, "base64");
-      if (grep && !data.toString("utf8").includes(grep)) continue;
-      out.push({
-        seq: row.seq,
-        ts: row.ts,
-        dir: row.dir as Chunk["dir"],
-        source: row.source as Chunk["source"],
-        data: new Uint8Array(data),
-        text: data.toString("utf8"),
-      });
+    for (const file of this.dataFiles()) {
       if (out.length >= limit) break;
+      const stream = createReadStream(file, { encoding: "utf8" });
+      const reader = createInterface({ input: stream, crlfDelay: Infinity });
+      try {
+        for await (const line of reader) {
+          if (!line) continue;
+          let row: Row;
+          try {
+            row = JSON.parse(line) as Row;
+          } catch {
+            continue;
+          }
+          if (row.seq < fromSeq) continue;
+          const data = Buffer.from(row.data, "base64");
+          if (grep && !data.toString("utf8").includes(grep)) continue;
+          out.push({
+            seq: row.seq,
+            ts: row.ts,
+            dir: row.dir as Chunk["dir"],
+            source: row.source as Chunk["source"],
+            data: new Uint8Array(data),
+            text: data.toString("utf8"),
+          });
+          if (out.length >= limit) break;
+        }
+      } finally {
+        reader.close();
+        stream.destroy();
+      }
     }
     return out;
   }
@@ -134,39 +168,42 @@ export class Journal {
   /** 导出：按 seq 顺序流式吐出 out 方向的内容，不把整个文件读进内存 */
   async *outText(): AsyncGenerator<string> {
     await this.flush();
-    if (!existsSync(this.file)) return;
-    const reader = createInterface({ input: createReadStream(this.file), crlfDelay: Infinity });
-    for await (const line of reader) {
-      if (!line) continue;
-      let row: Row;
+    for (const file of this.dataFiles()) {
+      const stream = createReadStream(file);
+      const reader = createInterface({ input: stream, crlfDelay: Infinity });
       try {
-        row = JSON.parse(line) as Row;
-      } catch {
-        continue;
+        for await (const line of reader) {
+          if (!line) continue;
+          let row: Row;
+          try {
+            row = JSON.parse(line) as Row;
+          } catch {
+            continue;
+          }
+          if (row.dir !== "out") continue;
+          yield Buffer.from(row.data, "base64").toString("utf8");
+        }
+      } finally {
+        reader.close();
+        stream.destroy();
       }
-      if (row.dir !== "out") continue;
-      yield Buffer.from(row.data, "base64").toString("utf8");
     }
   }
 
-  /**
-   * 读取 journal 尾部用于重启恢复：最多读取 maxBytes 的历史 chunk（至少额外覆盖 1MiB，确保拿到最后一行），
-   * 返回按 seq 升序的 chunk 与文件中最后一条记录的 seq（用于续接 seq，避免新输出重号）。
-   */
-  async readTail(maxBytes: number): Promise<{ chunks: Chunk[]; lastSeq: number }> {
-    await this.flush();
-    if (!existsSync(this.file)) return { chunks: [], lastSeq: 0 };
+  private async readTailSegment(
+    file: string,
+    readSize: number,
+  ): Promise<{ chunks: Chunk[]; lastSeq: number; reachedStart: boolean; bytesRead: number }> {
     let handle: Awaited<ReturnType<typeof fsp.open>>;
     try {
-      handle = await fsp.open(this.file, "r");
+      handle = await fsp.open(file, "r");
     } catch {
-      return { chunks: [], lastSeq: 0 };
+      return { chunks: [], lastSeq: 0, reachedStart: true, bytesRead: 0 };
     }
     try {
       const info = await handle.stat();
-      if (info.size <= 0) return { chunks: [], lastSeq: 0 };
-      const readSize = Math.max(0, Math.floor(maxBytes), 1024 * 1024);
-      const start = Math.max(0, info.size - readSize);
+      if (info.size <= 0) return { chunks: [], lastSeq: 0, reachedStart: true, bytesRead: 0 };
+      const start = Math.max(0, info.size - Math.max(1, readSize));
       const length = info.size - start;
       const buf = Buffer.alloc(length);
       await handle.read(buf, 0, length, start);
@@ -198,10 +235,32 @@ export class Journal {
           binary: false,
         });
       }
-      return { chunks, lastSeq };
+      return { chunks, lastSeq, reachedStart: start === 0, bytesRead: length };
     } finally {
       await handle.close().catch(() => {});
     }
+  }
+
+  /**
+   * 读取 journal 尾部用于重启恢复：最多读取 maxBytes 的历史 chunk（至少额外覆盖 1MiB，确保拿到最后一行），
+   * 按旧备份 → 当前文件顺序合并；返回按 seq 升序的 chunk 与最后一条记录的 seq。
+   */
+  async readTail(maxBytes: number): Promise<{ chunks: Chunk[]; lastSeq: number }> {
+    await this.flush();
+    const files = this.dataFiles();
+    if (files.length === 0) return { chunks: [], lastSeq: 0 };
+    let remaining = Math.max(0, Math.floor(maxBytes), 1024 * 1024);
+    const chunks: Chunk[] = [];
+    let lastSeq = 0;
+    for (let i = files.length - 1; i >= 0; i -= 1) {
+      if (remaining <= 0) break;
+      const seg = await this.readTailSegment(files[i]!, remaining);
+      lastSeq = Math.max(lastSeq, seg.lastSeq);
+      if (seg.chunks.length > 0) chunks.unshift(...seg.chunks);
+      if (!seg.reachedStart) break;
+      remaining -= seg.bytesRead;
+    }
+    return { chunks, lastSeq };
   }
 
   async close(): Promise<void> {

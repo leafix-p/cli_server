@@ -371,8 +371,7 @@ function applyWindowOpacity(opacity: number = store.prefs.opacity): void {
 
 function updateWindowTitle(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const targetLabel = activeTarget ? (activeTarget.kind === "local" ? "本地引擎" : activeTarget.name) : "";
-  const parts = [APP_NAME, targetLabel, pageSessionTitle].filter((part) => !!part);
+  const parts = [APP_NAME, pageSessionTitle].filter((part) => !!part);
   mainWindow.setTitle(parts.join(" — "));
   refreshTrayPresentation();
 }
@@ -867,8 +866,7 @@ function openPreferencesWindow(): void {
 // ---------------------------------------------------------------- 引擎与连接切换
 
 async function ensureLocalEngine(): Promise<EngineEndpoint> {
-  const existing = engine.getEndpoint();
-  if (existing) return existing;
+  // 交给 engine.start：已自启的引擎直接返回，复用外部 broker 会先做健康检查，失效时重新探测/拉起。
   const endpoint = await engine.start({ allowLan: store.prefs.allowLan, preferredPort: store.prefs.embeddedPort });
   if (store.prefs.embeddedPort !== endpoint.port) {
     store.prefs.embeddedPort = endpoint.port;
@@ -1169,7 +1167,7 @@ async function openLogsFolder(): Promise<void> {
 async function showAbout(): Promise<void> {
   const endpoint = engine.getEndpoint();
   const detail = [
-    `版本 ${DESKTOP_VERSION} · 独立桌面控制台`,
+    `版本 ${DESKTOP_VERSION}`,
     `运行环境：Electron ${process.versions.electron} / Chromium ${process.versions.chrome} / Node ${process.versions.node}`,
     activeTarget ? `当前连接：${activeTarget.kind === "local" ? "本地引擎" : activeTarget.name}${activeTarget.url ? `（${activeTarget.url}）` : ""}` : "当前连接：尚未就绪",
     endpoint ? `内嵌引擎：${endpoint.mode === "reused" ? "复用本机已有服务" : "由桌面端启动"}，日志在 ${engine.getLogDir()}` : `内嵌引擎：未运行，日志在 ${engine.getLogDir()}`,
@@ -1177,7 +1175,7 @@ async function showAbout(): Promise<void> {
     `关闭窗口时：${closeActionLabel(store.prefs.closeAction)}`,
     `窗口透明度：${store.prefs.opacity}%`,
   ].join("\n");
-  const options = { type: "info" as const, title: "关于 CLI Server", message: "CLI Server 桌面端", detail, buttons: ["好"], noLink: true };
+  const options = { type: "info" as const, title: "关于 CLI Server", message: "CLI Server", detail, buttons: ["好"], noLink: true };
   if (mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, options);
   else await dialog.showMessageBox(options);
 }
@@ -1645,7 +1643,7 @@ if (!gotLock) {
 
   void app.whenReady().then(boot).catch((err) => {
     quitting = true;
-    void dialog.showMessageBoxSync({ type: "error", title: "CLI Server 启动失败", message: "桌面端启动失败", detail: String((err as Error)?.stack ?? err), buttons: ["退出"], noLink: true });
+    void dialog.showMessageBoxSync({ type: "error", title: "CLI Server 启动失败", message: "CLI Server 启动失败", detail: String((err as Error)?.stack ?? err), buttons: ["退出"], noLink: true });
     cleanupFinished = true;
     app.quit();
   });

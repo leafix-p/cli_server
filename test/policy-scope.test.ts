@@ -456,6 +456,62 @@ describe("会话路由：所有权元数据、scope、配额、mcp 防泄露与�
     expect(missReuse.statusCode).toBe(429);
   });
 
+  it("每连接 maxSessions 并发创建不会穿透：在途创建计入配额", async () => {
+    const slowRegistry = new SessionRegistry({ ringBytes: 16 * 1024, maxSessions: 20, ringBytesTotal: 64 * 1024 * 1024 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let n = 0;
+    const slowService: SessionService = {
+      async create(input) {
+        await gate;
+        const s = slowRegistry.create({
+          id: `q${++n}`,
+          kind: input.kind,
+          name: input.name,
+          params: input.params,
+          createdBy: input.createdBy,
+          createdByActor: input.createdByActor,
+          createdByConnectionId: input.createdByConnectionId,
+          deviceKey: input.deviceKey,
+        });
+        s.setState("running");
+        return s;
+      },
+      async write() {},
+      async signal() {},
+      async close(s: Session) {
+        s.close();
+        slowRegistry.remove(s.id);
+      },
+    };
+    const slowApp = buildApp({ config: baseConfig(), registry: slowRegistry, sessions: slowService });
+    await slowApp.ready();
+    try {
+      const ar = await slowApp.inject({
+        method: "POST",
+        url: "/api/v1/agents",
+        headers: OP,
+        payload: { name: "quota-race", role: "agent", scope: "owned", limits: { maxSessions: 1 } },
+      });
+      expect(ar.statusCode).toBe(201);
+      const headers = { authorization: `Bearer ${ar.json().token as string}` };
+      const first = slowApp.inject({ method: "POST", url: "/api/v1/sessions", headers, payload: { kind: "shell" } });
+      // 等第一个请求通过配额校验并停在 create 的 gate 上
+      await new Promise((r) => setTimeout(r, 30));
+      const second = await slowApp.inject({ method: "POST", url: "/api/v1/sessions", headers, payload: { kind: "shell" } });
+      expect(second.statusCode).toBe(429);
+      expect(second.json().code).toBe("AGENT_LIMIT_REACHED");
+      release();
+      expect((await first).statusCode).toBe(201);
+      expect(slowRegistry.list()).toHaveLength(1);
+    } finally {
+      release();
+      await slowApp.close();
+    }
+  });
+
   it("配额检查顺序：每连接配额通过后仍受全局 registry QUOTA_EXCEEDED 限制", async () => {
     const smallRegistry = new SessionRegistry({ ringBytes: 16 * 1024, maxSessions: 2, ringBytesTotal: 64 * 1024 * 1024 });
     const smallApp = buildApp({ config: baseConfig(), registry: smallRegistry, sessions: fakeService(smallRegistry) });

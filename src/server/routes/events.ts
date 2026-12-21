@@ -11,6 +11,7 @@ import {
   type EventType,
 } from "../events";
 import { canSeeSession } from "../policy";
+import { linkInjectAbort } from "../inject-abort";
 
 export interface EventRouteCtx {
   auth: Auth;
@@ -91,6 +92,7 @@ export function registerEventRoutes(app: FastifyInstance, ctx: EventRouteCtx): v
     };
     req.raw.once("aborted", onAborted);
     reply.raw.once("close", onClose);
+    const unlinkInject = linkInjectAbort(req, abort);
     try {
       return await events.wait({
         since,
@@ -109,6 +111,7 @@ export function registerEventRoutes(app: FastifyInstance, ctx: EventRouteCtx): v
       throw err;
     } finally {
       settled = true;
+      unlinkInject();
       req.raw.removeListener("aborted", onAborted);
       reply.raw.removeListener("close", onClose);
     }

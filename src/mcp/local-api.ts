@@ -6,6 +6,7 @@ export interface RestInvokeInput {
   token: string;
   body?: unknown;
   mcpTool?: string;
+  signal?: AbortSignal;
 }
 
 export interface RestInvokeResult {
@@ -25,6 +26,7 @@ class LocalApiClient extends ApiClient {
     private readonly invoke: RestInvoker,
     private readonly localToken: string,
     private readonly localTool?: string,
+    private readonly abortSignal?: AbortSignal,
   ) {
     super({ baseUrl: "", token: localToken, mcpTool: localTool });
   }
@@ -38,6 +40,10 @@ class LocalApiClient extends ApiClient {
     };
     if (body !== undefined) input.body = body;
     if (tool) input.mcpTool = tool;
+    if (this.abortSignal) {
+      this.abortSignal.throwIfAborted();
+      input.signal = this.abortSignal;
+    }
     const res = await this.invoke(input);
     const raw = res.body ?? "";
     let json: any = null;
@@ -55,10 +61,15 @@ class LocalApiClient extends ApiClient {
   }
 
   override withTool(tool: string): ApiClient {
-    return new LocalApiClient(this.invoke, this.localToken, tool);
+    return new LocalApiClient(this.invoke, this.localToken, tool, this.abortSignal);
   }
 }
 
-export function createLocalApiClient(invoke: RestInvoker, token: string, mcpTool?: string): ApiClient {
-  return new LocalApiClient(invoke, token, mcpTool);
+export function createLocalApiClient(
+  invoke: RestInvoker,
+  token: string,
+  mcpTool?: string,
+  signal?: AbortSignal,
+): ApiClient {
+  return new LocalApiClient(invoke, token, mcpTool, signal);
 }

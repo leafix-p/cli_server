@@ -20,7 +20,14 @@ export interface AppConfig {
     lineEnding: "cr" | "crlf" | "lf";
     encoding: Encoding;
   };
-  limits: { maxSessions: number; ringBytesTotal: number; idleTimeoutMs: number };
+  limits: {
+    maxSessions: number;
+    ringBytesTotal: number;
+    idleTimeoutMs: number;
+    mcpRequestsPerMinute?: number;
+    auditMaxBytes?: number;
+    journalMaxBytes?: number;
+  };
   serial: { reconnect: { enabled: boolean; maxDelayMs: number } };
   shell: { default: string };
   /** 桌面/网页系统设置可修改的默认工作目录；空字符串表示使用运行时默认（TTYHUB_WORKDIR 或 <项目根>/tmp_cli）。 */
@@ -50,7 +57,14 @@ export function defaultConfig(): AppConfig {
       lineEnding: "cr",
       encoding: "utf8",
     },
-    limits: { maxSessions: 16, ringBytesTotal: 256 * 1024 * 1024, idleTimeoutMs: 0 },
+    limits: {
+      maxSessions: 16,
+      ringBytesTotal: 256 * 1024 * 1024,
+      idleTimeoutMs: 0,
+      mcpRequestsPerMinute: 600,
+      auditMaxBytes: 10 * 1024 * 1024,
+      journalMaxBytes: 50 * 1024 * 1024,
+    },
     serial: { reconnect: { enabled: true, maxDelayMs: 5000 } },
     shell: { default: process.platform === "win32" ? "powershell" : "bash" },
     workspace: { defaultDir: "" },
@@ -76,10 +90,29 @@ export function mergeConfig(input: Partial<AppConfig>): AppConfig {
   };
 }
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 export function defaultConfigPath(): string {
   return path.join(os.homedir(), ".ttyhub", "config.json");
+}
+
+/** 写配置文件：目录仅当前用户可进入，文件仅当前用户可读写（POSIX），先写临时文件再替换。 */
+function writeConfigFile(file: string, cfg: AppConfig): void {
+  const dir = path.dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(cfg, null, 2), { encoding: "utf8", mode: 0o600 });
+    if (process.platform !== "win32") chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* 临时文件可能不存在 */
+    }
+    throw err;
+  }
 }
 
 /** 从磁盘加载配置；首次运行生成并持久化三个 token。 */
@@ -98,8 +131,7 @@ export function loadConfig(file?: string): AppConfig {
   if (process.env.TTYHUB_TOKEN_AGENT) cfg.tokens.agent = process.env.TTYHUB_TOKEN_AGENT;
   if (process.env.TTYHUB_TOKEN_VIEWER) cfg.tokens.viewer = process.env.TTYHUB_TOKEN_VIEWER;
   try {
-    mkdirSync(path.dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify(cfg, null, 2), "utf8");
+    writeConfigFile(p, cfg);
   } catch {
     /* 无写权限时退化为内存配置 */
   }
@@ -108,6 +140,5 @@ export function loadConfig(file?: string): AppConfig {
 
 export function saveConfig(cfg: AppConfig, file?: string): void {
   const p = file ?? defaultConfigPath();
-  mkdirSync(path.dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(cfg, null, 2), "utf8");
+  writeConfigFile(p, cfg);
 }

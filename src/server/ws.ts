@@ -37,11 +37,19 @@ export function resolveWsIdentity(req: FastifyRequest, auth: Auth): Identity | n
 }
 
 function snapshot(session: Session, maxBytes = 8192): string {
-  const page = session.read0(Math.max(0, session.head - 1), maxBytes, { split: false });
-  // 只回放设备/进程输出；sys 事件是给 AI 和日志看的，混进终端会变成一行 JSON 噪音
-  const out = page.chunks.filter((c) => c.dir === "out");
-  const buf = Buffer.concat(out.map((c) => Buffer.from(c.data)));
-  return buf.subarray(Math.max(0, buf.length - maxBytes)).toString("base64");
+  // 只回放设备/进程输出；sys 事件是给 AI 和日志看的，混进终端会变成一行 JSON 噪音。
+  // 从 ring 末尾反向收集，确保拿到的是最近输出而不是最旧输出。
+  const out = session.retainedChunks().filter((c) => c.dir === "out");
+  const parts: Buffer[] = [];
+  let remaining = maxBytes;
+  for (let i = out.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const data = out[i]!.data;
+    const take = Math.min(data.length, remaining);
+    parts.push(Buffer.from(data.subarray(data.length - take)));
+    remaining -= take;
+  }
+  parts.reverse();
+  return Buffer.concat(parts).toString("base64");
 }
 
 export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
@@ -95,39 +103,58 @@ export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
         });
 
         socket.on("message", async (raw: Buffer) => {
-          let msg: Record<string, unknown>;
           try {
-            msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-          } catch {
-            return send({ type: "error", message: "invalid json" });
-          }
-          if (msg.type === "input") {
-            if (identity.role === "viewer") {
-              return send({ type: "error", message: "viewer is read-only" });
-            }
-            // writerPolicy/租约门禁与 REST 写入共用同一入口；被拒时不写字节、不产生 in chunk、不改 lineGuard。
+            let msg: Record<string, unknown>;
             try {
-              assertWriteAllowed({ session, config, identity, kind: "write", leases });
-            } catch (err) {
-              return send({ type: "error", message: (err as Error).message });
+              msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+            } catch {
+              return send({ type: "error", message: "invalid json" });
             }
-            session.lineGuard.noteHumanChar();
-            try {
-              await leases.withRenewal(session.id, identity.actor, () =>
-                sessions.write(
-                  session,
-                  Buffer.from(msg.data as string, "base64"),
-                  identity.role === "agent" ? "agent" : "human",
-                ),
-              );
-              send({ type: "ack", seq: session.lastSeq });
-            } catch (err) {
-              send({ type: "error", message: (err as Error).message });
+            if (msg.type === "input") {
+              if (identity.role === "viewer") {
+                return send({ type: "error", message: "viewer is read-only" });
+              }
+              // writerPolicy/租约门禁与 REST 写入共用同一入口；被拒时不写字节、不产生 in chunk、不改 lineGuard。
+              try {
+                assertWriteAllowed({ session, config, identity, kind: "write", leases });
+              } catch (err) {
+                return send({ type: "error", message: (err as Error).message });
+              }
+              session.lineGuard.noteHumanChar();
+              try {
+                await leases.withRenewal(session.id, identity.actor, () =>
+                  sessions.write(
+                    session,
+                    Buffer.from(msg.data as string, "base64"),
+                    identity.role === "agent" ? "agent" : "human",
+                  ),
+                );
+                send({ type: "ack", seq: session.lastSeq });
+              } catch (err) {
+                send({ type: "error", message: (err as Error).message });
+              }
+            } else if (msg.type === "resize") {
+              if (identity.role === "viewer") {
+                return send({ type: "error", message: "viewer is read-only" });
+              }
+              const cols = Number(msg.cols);
+              const rows = Number(msg.rows);
+              if (
+                !Number.isInteger(cols) ||
+                !Number.isInteger(rows) ||
+                cols < 1 ||
+                rows < 1 ||
+                cols > 2000 ||
+                rows > 1000
+              ) {
+                return send({ type: "error", message: "invalid resize dimensions" });
+              }
+              sessions.resize?.(session, cols, rows);
+            } else if (msg.type === "ping") {
+              send({ type: "pong" });
             }
-          } else if (msg.type === "resize") {
-            sessions.resize?.(session, Number(msg.cols), Number(msg.rows));
-          } else if (msg.type === "ping") {
-            send({ type: "pong" });
+          } catch (err) {
+            send({ type: "error", message: (err as Error)?.message ?? String(err) });
           }
         });
 
