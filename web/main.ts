@@ -5,6 +5,12 @@ import { mountSettingsDialog, type SettingValue, type SettingsView } from "./set
 import { mountAgentsPanel } from "./agents";
 import { mountConnectionsDialog } from "./connections";
 import { isSessionNotFoundError } from "./session-errors";
+import { createConfirmDialog, createModalConfirmDialog } from "./confirm-dialog";
+import { buildCloseConfirmOptions, needsCloseConfirm } from "./session-close";
+import { consumeTouchScroll } from "./touch-scroll";
+import { patchXtermSelectionAnchor } from "./xterm-selection-anchor";
+import { LiveSaveSession } from "./live-save";
+import { applySessionOrder, parseSessionOrder } from "./session-order";
 import {
   forgetTerminal,
   hasActiveWindow,
@@ -90,6 +96,8 @@ const STORAGE_TOKEN = "ttyhub.token";
 /** 上次打开的终端标签与活动标签：桌面端退出/页面刷新后恢复现场 */
 const STORAGE_OPEN_TABS = "ttyhub.openTabs";
 const STORAGE_ACTIVE_TAB = "ttyhub.activeTab";
+/** 左侧会话卡片拖拽后的顺序（本机浏览器偏好） */
+const STORAGE_SESSION_ORDER = "ttyhub.sessionOrder";
 
 /** 仅在 CLI Server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
 const desktopBridge = window.cliServerDesktop;
@@ -724,13 +732,32 @@ function applyTerminalTitle(rec: TabRecord, rawTitle: string): void {
   if (row) {
     const label = row.querySelector<HTMLElement>(".session-label");
     if (label) label.textContent = sessionRowTitleFor(session);
-    row.title = `${tabTitleFor(session)} · ${session.state}`;
+    row.title = `${tabTitleFor(session)} · ${sessionStateLabel(session.state, session.kind)}`;
   }
   if (activeId === rec.id) syncWindowTitle();
 }
 
+/** 读取本机保存的会话卡片顺序；存储不可用或数据损坏时回退后端顺序。 */
+function loadSessionOrder(): string[] {
+  try {
+    return parseSessionOrder(localStorage.getItem(STORAGE_SESSION_ORDER));
+  } catch {
+    return [];
+  }
+}
+
+/** 保存当前会话卡片顺序；存储不可用时仅本次页面生效。 */
+function persistSessionOrder(ids: string[]): void {
+  try {
+    localStorage.setItem(STORAGE_SESSION_ORDER, JSON.stringify(ids));
+  } catch {
+    /* 存不住时只在本次页面会话内生效 */
+  }
+}
+
 async function refreshSessions(): Promise<void> {
-  const { sessions } = (await api("/api/v1/sessions")) as { sessions: SessionInfo[] };
+  const { sessions: storedSessions } = (await api("/api/v1/sessions")) as { sessions: SessionInfo[] };
+  const sessions = applySessionOrder(storedSessions, loadSessionOrder());
   lastSessions = sessions;
   const ul = $("sessionList");
   ul.innerHTML = "";
@@ -738,8 +765,8 @@ async function refreshSessions(): Promise<void> {
     const li = document.createElement("li");
     li.dataset.id = s.id;
     if (outputBlinkTimers.has(s.id)) li.dataset.output = "1";
-    // 行内会被拉长省略，悬停给完整信息（含终端实时窗口标题）
-    li.title = `${tabTitleFor(s)} · ${s.state}`;
+    // 行内会被拉长省略，悬停给完整信息（含实时窗口标题与可读状态）
+    li.title = `${tabTitleFor(s)} · ${sessionStateLabel(s.state, s.kind)}`;
     if (s.id === activeId && !hasActiveWindow()) li.classList.add("active");
 
     const icon = document.createElement("span");
@@ -753,7 +780,7 @@ async function refreshSessions(): Promise<void> {
 
     const state = document.createElement("span");
     state.className = "state";
-    state.textContent = s.state;
+    state.textContent = sessionStateLabel(s.state, s.kind);
     li.dataset.state = s.state;
 
     const gear = document.createElement("button");
@@ -805,6 +832,203 @@ async function refreshSessions(): Promise<void> {
 }
 
 /**
+ * 左侧会话卡片拖拽排序：鼠标/触控笔按住卡片上下拖动调整顺序，松手后保存到 localStorage。
+ * 拖动中的卡片浮起跟随指针，其余卡片通过 transform 过渡平滑让位，松手后全部平滑落位。
+ * 触摸设备不接管 pointerdown，保留侧栏列表的原生上下滚动。
+ */
+function initSessionDragSorting(): void {
+  const ul = $("sessionList");
+  interface SessionDrag {
+    li: HTMLLIElement;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    active: boolean;
+    items: HTMLLIElement[];
+    originalIndex: number;
+    targetIndex: number;
+    grabOffsetY: number;
+    offsets: Map<HTMLLIElement, number>;
+  }
+  let drag: SessionDrag | null = null;
+  let suppressClick = false;
+  const reducedMotion = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+
+  /** 会话行的静态布局顶部（不受让位 transform 影响）。 */
+  function layoutTop(item: HTMLElement): number {
+    return ul.getBoundingClientRect().top + item.offsetTop;
+  }
+
+  /** 按目标槽位给其它会话行设置让位位移，由 CSS transition 平滑过渡。 */
+  function applyLiftOffsets(state: SessionDrag): void {
+    const { li, items, originalIndex, targetIndex, offsets } = state;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || item === li) continue;
+      let offset = 0;
+      if (targetIndex > originalIndex && i > originalIndex && i <= targetIndex) {
+        const prev = items[i - 1];
+        if (prev) offset = prev.offsetTop - item.offsetTop;
+      } else if (targetIndex < originalIndex && i >= targetIndex && i < originalIndex) {
+        const next = items[i + 1];
+        if (next) offset = next.offsetTop - item.offsetTop;
+      }
+      if (offsets.get(item) === offset) continue;
+      offsets.set(item, offset);
+      item.style.transform = offset === 0 ? "" : `translate3d(0, ${offset}px, 0)`;
+    }
+  }
+
+  function activateDrag(state: SessionDrag): void {
+    const { li } = state;
+    const items = Array.from(ul.querySelectorAll<HTMLLIElement>("li[data-id]"));
+    state.items = items;
+    state.originalIndex = items.indexOf(li);
+    state.targetIndex = state.originalIndex;
+    state.grabOffsetY = state.startY - layoutTop(li);
+    state.offsets = new Map();
+    li.classList.add("dragging");
+    document.body.classList.add("session-sort-dragging");
+  }
+
+  function updateDrag(ev: PointerEvent): void {
+    if (!drag) return;
+    const state = drag;
+    const { li, items } = state;
+    if (!ul.contains(li)) return;
+    // 卡片跟随指针移动；使用静态布局位置计算，避免其它卡片的让位动画互相干扰
+    const translateY = ev.clientY - state.grabOffsetY - layoutTop(li);
+    li.style.transform = `translate3d(0, ${translateY}px, 0)`;
+    const ulTop = ul.getBoundingClientRect().top;
+    let target = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || item === li) continue;
+      const mid = ulTop + item.offsetTop + item.offsetHeight / 2;
+      if (ev.clientY > mid) target += 1;
+      else break;
+    }
+    state.targetIndex = Math.max(0, Math.min(target, items.length - 1));
+    applyLiftOffsets(state);
+  }
+
+  function onPointerMove(ev: PointerEvent): void {
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    if (!drag.active) {
+      if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < 6) return;
+      drag.active = true;
+      activateDrag(drag);
+    }
+    ev.preventDefault();
+    updateDrag(ev);
+  }
+
+  function finishDrag(): void {
+    if (!drag) return;
+    const current = drag;
+    drag = null;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerUp);
+    window.removeEventListener("blur", finishDrag);
+    if (!current.active) return;
+    document.body.classList.remove("session-sort-dragging");
+    const li = current.li;
+    const items = current.items;
+    const wasInList = li.parentElement === ul && items.length > 0 && ul.contains(li);
+    if (!wasInList) {
+      li.classList.remove("dragging");
+      li.style.transform = "";
+      for (const el of items) el.style.transform = "";
+      return;
+    }
+    // 记录松手瞬间所有卡片的视觉位置（其它卡片可能正处在让位过渡中），用于统一 FLIP 落位
+    const fromRects = new Map<HTMLLIElement, DOMRect>();
+    for (const el of items) fromRects.set(el, el.getBoundingClientRect());
+    li.classList.remove("dragging");
+    const ordered = items.filter((el) => el !== li);
+    const target = Math.max(0, Math.min(current.targetIndex, ordered.length));
+    const before = ordered[target] ?? null;
+    // 落位瞬间禁用过渡：DOM 重排与清除内联 transform 在同一帧完成，避免交接时二次滑动
+    ul.classList.add("session-sort-settle");
+    if (before) ul.insertBefore(li, before);
+    else ul.appendChild(li);
+    for (const el of items) el.style.transform = "";
+    void ul.offsetHeight;
+    ul.classList.remove("session-sort-settle");
+    if (!reducedMotion?.matches) {
+      for (const el of items) {
+        const from = fromRects.get(el);
+        if (!from || typeof el.animate !== "function") continue;
+        const to = el.getBoundingClientRect();
+        const dx = from.left - to.left;
+        const dy = from.top - to.top;
+        if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) continue;
+        el.animate(
+          [
+            { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        );
+      }
+    }
+    suppressClick = true;
+    window.setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+    const ids = Array.from(ul.querySelectorAll<HTMLLIElement>("li[data-id]"))
+      .map((el) => el.dataset.id)
+      .filter((id): id is string => Boolean(id));
+    persistSessionOrder(ids);
+    lastSessions = applySessionOrder(lastSessions, ids);
+  }
+
+  function onPointerUp(ev: PointerEvent): void {
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    finishDrag();
+  }
+
+  ul.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || ev.isPrimary === false) return;
+    // 触摸设备保留列表原生上下滚动；仅鼠标/触控笔拖动卡片排序。
+    if (ev.pointerType === "touch") return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target || target.closest("button")) return;
+    const li = target.closest<HTMLLIElement>("li[data-id]");
+    if (!li || !ul.contains(li)) return;
+    if (drag) finishDrag();
+    drag = {
+      li,
+      pointerId: ev.pointerId,
+      startX: ev.clientX,
+      startY: ev.clientY,
+      active: false,
+      items: [],
+      originalIndex: -1,
+      targetIndex: -1,
+      grabOffsetY: 0,
+      offsets: new Map(),
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", finishDrag);
+  });
+
+  ul.addEventListener(
+    "click",
+    (ev) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
+}
+
+/**
  * 侧栏能滚的那一端才渐隐：用滚动边缘效果替代硬分隔线。
  * 列表刷新、窗口缩放、登录后各调一次即可，不需要观察器。
  */
@@ -814,19 +1038,6 @@ function updateAsideFades(): void {
   const scrollable = el.scrollHeight - el.clientHeight;
   el.classList.toggle("fade-top", el.scrollTop > 2);
   el.classList.toggle("fade-bottom", scrollable - el.scrollTop > 2);
-}
-
-interface LiveSave {
-  handle: FileSystemFileHandle;
-  name: string;
-  position: number;
-  pending: string[];
-  timer: number | null;
-  flushing: boolean;
-  /** 启动那一刻之前的输出已经在 journal 里，用 seq 切开，避免写重或漏写 */
-  boundary: number | null;
-  capture: { seq: number; text: string }[];
-  decoder: TextDecoder;
 }
 
 interface TabRecord {
@@ -842,19 +1053,28 @@ interface TabRecord {
   resetOnNextInit: boolean;
   tab: HTMLElement;
   status: HTMLElement;
+  /** 会话连接状态徽标及断线/重连详情（顶部标题栏，由服务端 state/sys 消息实时更新） */
+  connState: string;
+  connBadge: HTMLElement;
+  connDetail: HTMLElement;
+  linkReason: string;
+  linkAttempt: number;
+  linkDelayMs: number;
   buttons: {
     reconnect: HTMLButtonElement;
     export: HTMLButtonElement;
     save: HTMLButtonElement;
     mcp: HTMLButtonElement;
   };
-  saving: LiveSave | null;
+  saving: LiveSaveSession | null;
   statusTimer: number | null;
   search: TerminalSearchState;
   /** 释放这个终端选区菜单的 DOM/xterm 监听；销毁标签时必须调用 */
   disposeSelectionUi: () => void;
   /** 释放终端窗口标题（OSC 0/2）监听；销毁标签时必须调用 */
   disposeTitleUi: () => void;
+  /** 释放终端触摸滑动滚动监听；销毁标签时必须调用 */
+  disposeTouchScroll: () => void;
   /** 剪贴板兜底临时移走焦点时，屏蔽 xterm 的焦点上报（ESC[O / ESC[I），复制不向 PTY 发数据 */
   suppressFocusReports: boolean;
   /** 不可见时先把输出攒在这里，切回来再一次性写进终端（按需渲染） */
@@ -940,6 +1160,93 @@ function sessionLabel(s: SessionInfo): string {
   const target = s.params?.path ?? s.id;
   const baud = s.kind === "serial" && s.params?.baudRate ? ` @${s.params.baudRate}` : "";
   return `${kind} ${target}${baud}${s.name ? ` · ${s.name}` : ""}`;
+}
+
+function sessionStateLabel(state: string, kind: string): string {
+  switch (state) {
+    case "running":
+      return kind === "serial" ? "已连接" : "运行中";
+    case "starting":
+      return "启动中";
+    case "reconnecting":
+      return kind === "serial" ? "已断开 · 重连中" : "重连中";
+    case "failed":
+      return kind === "serial" ? "已断开" : "启动失败";
+    case "closed":
+      return "已关闭";
+    default:
+      return state || "未知";
+  }
+}
+
+function renderTabConnectionState(rec: TabRecord): void {
+  const label = sessionStateLabel(rec.connState, rec.kind);
+  rec.connBadge.textContent = label;
+  rec.connBadge.dataset.state = rec.connState;
+  const parts: string[] = [];
+  if (rec.connState !== "running" && rec.connState !== "closed" && rec.linkReason) parts.push(rec.linkReason);
+  if (rec.connState === "reconnecting" && rec.linkAttempt > 0) {
+    const delay = rec.linkDelayMs >= 1000 ? `${(rec.linkDelayMs / 1000).toFixed(1)} 秒` : `${rec.linkDelayMs} ms`;
+    parts.push(`第 ${rec.linkAttempt} 次重试${rec.linkDelayMs > 0 ? `，${delay} 后` : ""}`);
+  }
+  const detail = parts.join(" · ");
+  rec.connDetail.textContent = detail;
+  rec.connDetail.title = detail;
+  rec.connBadge.title = detail ? `${label}：${detail}` : label;
+}
+
+function updateSidebarSessionState(id: string, state: string, kind: string): void {
+  const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === id);
+  if (!row) return;
+  const label = sessionStateLabel(state, kind);
+  row.dataset.state = state;
+  const stateEl = row.querySelector<HTMLElement>(".state");
+  if (stateEl) stateEl.textContent = label;
+  const session = lastSessions.find((item) => item.id === id);
+  if (session) row.title = `${tabTitleFor(session)} · ${label}`;
+}
+
+function applyTabConnectionState(rec: TabRecord, state: string): void {
+  if (!state) return;
+  if (rec.connState !== state) {
+    rec.connState = state;
+    if (state === "running" || state === "closed") {
+      rec.linkReason = "";
+      rec.linkAttempt = 0;
+      rec.linkDelayMs = 0;
+    }
+    const known = lastSessions.find((item) => item.id === rec.id);
+    if (known) known.state = state;
+    updateSidebarSessionState(rec.id, state, rec.kind);
+  }
+  renderTabConnectionState(rec);
+}
+
+function handleLinkSysEvent(rec: TabRecord, dataB64: string): void {
+  let parsed: { event?: unknown; detail?: { message?: unknown; attempt?: unknown; delayMs?: unknown } };
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(b64ToBytes(dataB64))) as typeof parsed;
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed.event !== "string") return;
+  if (parsed.event === "disconnected") {
+    rec.linkReason = typeof parsed.detail?.message === "string" ? parsed.detail.message : "";
+    rec.linkAttempt = 0;
+    rec.linkDelayMs = 0;
+  } else if (parsed.event === "reconnecting") {
+    rec.linkAttempt = typeof parsed.detail?.attempt === "number" ? parsed.detail.attempt : 0;
+    rec.linkDelayMs = typeof parsed.detail?.delayMs === "number" ? parsed.detail.delayMs : 0;
+  } else if (parsed.event === "connected" || parsed.event === "reconnect") {
+    rec.linkReason = "";
+    rec.linkAttempt = 0;
+    rec.linkDelayMs = 0;
+  } else if (parsed.event === "restore_failed") {
+    rec.linkReason = typeof parsed.detail?.message === "string" ? parsed.detail.message : "";
+  } else {
+    return;
+  }
+  renderTabConnectionState(rec);
 }
 
 function logFileName(id: string): string {
@@ -1446,6 +1753,95 @@ function bindTerminalSelectionUi(rec: TabRecord): () => void {
   };
 }
 
+/**
+ * 触屏/触摸屏上的单指垂直滑动滚动终端内容。
+ * xterm 6 的自定义滚动容器只响应鼠标滚轮，页面加载前后探测为触摸设备时
+ * 单指上下滑动也不会滚动终端历史；这里只接管终端内容区内的垂直单指手势，
+ * 不拦截轻点、横向滑动、多指手势和滚动条拖动。
+ */
+function bindTerminalTouchScroll(rec: TabRecord): () => void {
+  const root = rec.term.element;
+  if (!root) return () => {};
+  let tracking = false;
+  let scrolling = false;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let remainder = 0;
+  let rowHeight = 0;
+
+  const reset = () => {
+    tracking = false;
+    scrolling = false;
+    remainder = 0;
+  };
+
+  const onTouchStart = (ev: TouchEvent) => {
+    if (ev.touches.length !== 1) {
+      reset();
+      return;
+    }
+    const target = ev.target;
+    // 右侧滚动条位于 .xterm-screen 之外：不抢滚动条拖动/点按。
+    if (!(target instanceof Element) || !target.closest(".xterm-screen")) {
+      reset();
+      return;
+    }
+    const touch = ev.touches[0];
+    if (!touch) {
+      reset();
+      return;
+    }
+    const screen = root.querySelector<HTMLElement>(".xterm-screen");
+    rowHeight = screen && rec.term.rows > 0 ? screen.clientHeight / rec.term.rows : 0;
+    if (rowHeight <= 0) {
+      reset();
+      return;
+    }
+    tracking = true;
+    scrolling = false;
+    startX = touch.clientX;
+    startY = touch.clientY;
+    lastY = touch.clientY;
+    remainder = 0;
+  };
+
+  const onTouchMove = (ev: TouchEvent) => {
+    if (!tracking || ev.touches.length !== 1) return;
+    const touch = ev.touches[0];
+    if (!touch) return;
+    if (!scrolling) {
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        reset();
+        return;
+      }
+      scrolling = true;
+      lastY = touch.clientY;
+    }
+    ev.preventDefault();
+    const step = consumeTouchScroll(remainder, touch.clientY - lastY, rowHeight);
+    lastY = touch.clientY;
+    remainder = step.remainder;
+    if (step.lines !== 0) rec.term.scrollLines(step.lines);
+  };
+
+  root.addEventListener("touchstart", onTouchStart, { passive: true });
+  root.addEventListener("touchmove", onTouchMove, { passive: false });
+  root.addEventListener("touchend", reset, { passive: true });
+  root.addEventListener("touchcancel", reset, { passive: true });
+
+  return () => {
+    reset();
+    root.removeEventListener("touchstart", onTouchStart);
+    root.removeEventListener("touchmove", onTouchMove);
+    root.removeEventListener("touchend", reset);
+    root.removeEventListener("touchcancel", reset);
+  };
+}
+
 function initTerminalSelectionMenu(): void {
   const menu = $("termSelectionMenu");
   const actions: [TerminalMenuAction, HTMLButtonElement][] = [
@@ -1621,7 +2017,7 @@ function attachSocket(rec: TabRecord): void {
   rec.ws = ws;
   ws.onmessage = (ev) => {
     if (rec.ws !== ws) return;
-    let msg: { type?: string; snapshot?: string; data?: string; dir?: string; seq?: number; message?: string };
+    let msg: { type?: string; snapshot?: string; data?: string; dir?: string; seq?: number; message?: string; state?: string };
     try {
       msg = JSON.parse(ev.data) as typeof msg;
     } catch {
@@ -1631,14 +2027,19 @@ function attachSocket(rec: TabRecord): void {
       const reconnected = rec.resetOnNextInit;
       rec.reconnectAttempt = 0;
       rec.resetOnNextInit = false;
+      if (msg.state) applyTabConnectionState(rec, msg.state);
       if (reconnected) rec.term.reset();
       if (msg.snapshot) writeOutput(rec, b64ToBytes(msg.snapshot));
       if (reconnected) setBarStatus(rec, "已重新连接", "ok", 3000);
+    } else if (msg.type === "state" && msg.state) {
+      applyTabConnectionState(rec, msg.state);
+    } else if (msg.type === "chunk" && msg.dir === "sys" && msg.data) {
+      handleLinkSysEvent(rec, msg.data);
     } else if (msg.type === "chunk" && msg.dir === "out" && msg.data) {
       const bytes = b64ToBytes(msg.data);
       writeOutput(rec, bytes);
       pulseSessionOutput(rec.id);
-      if (rec.saving) queueLiveSave(rec, msg.seq ?? 0, rec.saving.decoder.decode(bytes, { stream: true }));
+      if (rec.saving) rec.saving.pushBytes(msg.seq ?? 0, bytes);
     } else if (msg.type === "error" && msg.message) {
       rec.term.write(`\r\n[warn] ${msg.message}\r\n`);
     }
@@ -1655,50 +2056,6 @@ function attachSocket(rec: TabRecord): void {
   };
 }
 
-function queueLiveSave(rec: TabRecord, seq: number, text: string): void {
-  const st = rec.saving;
-  if (!st || !text) return;
-  if (st.boundary === null) {
-    // 历史还在写：先攒着，写完按边界合并
-    st.capture.push({ seq, text });
-    return;
-  }
-  if (seq < st.boundary) return;
-  st.pending.push(text);
-  if (st.timer === null) st.timer = window.setTimeout(() => void flushLiveSave(rec), 250);
-}
-
-async function flushLiveSave(rec: TabRecord): Promise<void> {
-  const st = rec.saving;
-  if (!st) return;
-  if (st.timer !== null) {
-    clearTimeout(st.timer);
-    st.timer = null;
-  }
-  if (st.flushing || st.pending.length === 0) return;
-  st.flushing = true;
-  const text = st.pending.join("");
-  st.pending = [];
-  try {
-    // keepExistingData + 绝对位置，保证每批数据落盘而不是等流关闭
-    const writable = await st.handle.createWritable({ keepExistingData: true });
-    await writable.write({ type: "write", position: st.position, data: text });
-    await writable.close();
-    st.position += utf8.encode(text).length;
-    if (rec.saving === st) setBarStatus(rec, `保存中 · ${st.name} · ${formatBytes(st.position)}`);
-  } catch (err) {
-    rec.saving = null;
-    resetSaveButton(rec);
-    setBarStatus(rec, `保存中断: ${(err as Error).message}`, "err");
-    return;
-  } finally {
-    st.flushing = false;
-  }
-  if (rec.saving === st && st.pending.length > 0) {
-    st.timer = window.setTimeout(() => void flushLiveSave(rec), 120);
-  }
-}
-
 function resetSaveButton(rec: TabRecord): void {
   rec.buttons.save.textContent = "实时保存";
   rec.buttons.save.setAttribute("aria-pressed", "false");
@@ -1707,47 +2064,38 @@ function resetSaveButton(rec: TabRecord): void {
 async function stopLiveSave(rec: TabRecord): Promise<void> {
   const st = rec.saving;
   if (!st) return;
-  rec.saving = null;
-  resetSaveButton(rec);
-  if (st.timer !== null) {
-    clearTimeout(st.timer);
-    st.timer = null;
-  }
-  const rest = st.pending.join("");
-  st.pending = [];
-  if (rest) {
-    try {
-      const writable = await st.handle.createWritable({ keepExistingData: true });
-      await writable.write({ type: "write", position: st.position, data: rest });
-      await writable.close();
-      st.position += utf8.encode(rest).length;
-    } catch {
-      /* 收尾写失败就保留已经写进去的部分 */
-    }
-  }
-  setBarStatus(rec, `已停止保存 · ${st.name} · ${formatBytes(st.position)}`, "ok", 6000);
+  await st.stop();
 }
 
-/** 按 seq 把 journal 里的历史逐段喂出去，返回写入的字节数 */
+interface PumpJournalResult {
+  bytes: number;
+  cancelled: boolean;
+}
+
+/** 按 seq 把 journal 里的历史逐段喂给实时保存会话；取消时尽快停下，由会话负责收尾。 */
 async function pumpJournal(
   rec: TabRecord,
   stopSeq: number | null,
-  write: (text: string) => Promise<void>,
-): Promise<number> {
+  write: (text: string) => Promise<boolean>,
+  cancelled: () => boolean,
+): Promise<PumpJournalResult> {
   const LIMIT = 5000;
   let since = 1;
   let bytes = 0;
   for (;;) {
+    if (cancelled()) return { bytes, cancelled: true };
     const page = (await api(`/api/v1/sessions/${rec.id}/log?sinceSeq=${since}&limit=${LIMIT}`)) as {
       chunks: { seq: number; dir: string; text: string }[];
     };
+    if (cancelled()) return { bytes, cancelled: true };
     if (!page.chunks.length) break;
     let lastSeq = since - 1;
     for (const chunk of page.chunks) {
       lastSeq = chunk.seq;
       if (chunk.dir !== "out") continue;
       if (stopSeq !== null && chunk.seq >= stopSeq) continue;
-      await write(chunk.text);
+      if (cancelled()) return { bytes, cancelled: true };
+      if (!(await write(chunk.text))) return { bytes, cancelled: true };
       bytes += utf8.encode(chunk.text).length;
     }
     if (stopSeq !== null && lastSeq >= stopSeq) break;
@@ -1755,7 +2103,7 @@ async function pumpJournal(
     since = lastSeq + 1;
     setBarStatus(rec, `读取历史 · ${formatBytes(bytes)}`);
   }
-  return bytes;
+  return { bytes, cancelled: false };
 }
 
 /**
@@ -1785,7 +2133,7 @@ function showSaveUnsupported(rec: TabRecord): void {
   openWindowTab(dialog);
 }
 
-/** 实时保存：先补齐历史，再把新输出按 250ms 一批追加到同一个文件 */
+/** 实时保存：历史写入并提交后，保持单个文件流持续追加实时输出；失败自动重建重放 */
 async function toggleLiveSave(rec: TabRecord): Promise<void> {
   if (rec.saving) return stopLiveSave(rec);
   if (!canPickFile()) {
@@ -1802,17 +2150,35 @@ async function toggleLiveSave(rec: TabRecord): Promise<void> {
     setBarStatus(rec, `选择路径失败: ${(err as Error).message}`, "err");
     return;
   }
-  const st: LiveSave = {
+  let st!: LiveSaveSession;
+  st = new LiveSaveSession({
     handle,
-    name: handle.name,
-    position: 0,
-    pending: [],
-    timer: null,
-    flushing: false,
-    boundary: null,
-    capture: [],
-    decoder: new TextDecoder("utf-8"),
-  };
+    callbacks: {
+      onProgress(position, name) {
+        if (rec.saving !== st) return;
+        setBarStatus(rec, `保存中 · ${name} · ${formatBytes(position)}`);
+      },
+      onRetrying(message, position, name) {
+        if (rec.saving !== st) return;
+        setBarStatus(rec, `保存重试中 · ${name} · ${formatBytes(position)} · ${message}`, "err");
+      },
+      onInterrupted(message) {
+        if (rec.saving === st) {
+          rec.saving = null;
+          resetSaveButton(rec);
+        }
+        setBarStatus(rec, `保存中断: ${message}`, "err");
+      },
+      onStopped(position, name, error) {
+        if (rec.saving === st) {
+          rec.saving = null;
+          resetSaveButton(rec);
+        }
+        if (error) setBarStatus(rec, `保存中断: ${error}（已保存 ${formatBytes(position)}）`, "err");
+        else setBarStatus(rec, `已停止保存 · ${name} · ${formatBytes(position)}`, "ok", 6000);
+      },
+    },
+  });
   rec.saving = st;
   rec.buttons.save.textContent = "停止保存";
   rec.buttons.save.setAttribute("aria-pressed", "true");
@@ -1820,18 +2186,18 @@ async function toggleLiveSave(rec: TabRecord): Promise<void> {
   try {
     // 先定边界：此刻之前的输出都在 journal 里，之后的从 WebSocket 来，两边不重不漏
     const info = (await api(`/api/v1/sessions/${rec.id}`)) as { next: number };
-    const writable = await handle.createWritable();
-    st.position = await pumpJournal(rec, info.next, (text) => writable.write(text));
-    await writable.close();
-    st.boundary = info.next;
-    for (const entry of st.capture) if (entry.seq >= info.next) st.pending.push(entry.text);
-    st.capture = [];
-    setBarStatus(rec, `保存中 · ${st.name} · ${formatBytes(st.position)}`);
-    if (st.pending.length > 0) st.timer = window.setTimeout(() => void flushLiveSave(rec), 120);
+    if (st.isStopping) return;
+    if (!(await st.startHistory())) return;
+    const pump = await pumpJournal(rec, info.next, (text) => st.writeHistory(text), () => st.isStopping);
+    if (pump.cancelled || st.isStopping) return;
+    await st.finishHistory(info.next);
   } catch (err) {
-    rec.saving = null;
-    resetSaveButton(rec);
-    setBarStatus(rec, `启动保存失败: ${(err as Error).message}`, "err");
+    await st.abort();
+    if (rec.saving === st) {
+      rec.saving = null;
+      resetSaveButton(rec);
+      setBarStatus(rec, `启动保存失败: ${(err as Error).message}`, "err");
+    }
   }
 }
 
@@ -1880,6 +2246,13 @@ function createTab(s: SessionInfo): TabRecord {
   status.className = "term-status";
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
+
+  const connBadge = document.createElement("span");
+  connBadge.className = "term-conn";
+  connBadge.setAttribute("role", "status");
+  connBadge.setAttribute("aria-live", "polite");
+  const connDetail = document.createElement("span");
+  connDetail.className = "term-conn-detail";
 
   const actions = document.createElement("div");
   actions.className = "term-actions";
@@ -1945,7 +2318,7 @@ function createTab(s: SessionInfo): TabRecord {
   searchClose.setAttribute("aria-label", "关闭搜索");
   searchBar.append(searchInput, searchCount, searchPrev, searchNext, searchClose);
 
-  bar.append(title, status, actions);
+  bar.append(title, connBadge, connDetail, status, actions);
   tab.append(bar, body, searchBar);
   $("tabs").appendChild(tab);
 
@@ -1963,6 +2336,8 @@ function createTab(s: SessionInfo): TabRecord {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(body);
+  // xterm 6 选区起点的半格吸附会跳过鼠标所在的首个字符（含中文宽字符尾格），打开后立即修正。
+  patchXtermSelectionAnchor(term);
   fit.fit();
 
   const rec: TabRecord = {
@@ -1977,6 +2352,12 @@ function createTab(s: SessionInfo): TabRecord {
     resetOnNextInit: false,
     tab,
     status,
+    connState: s.state,
+    connBadge,
+    connDetail,
+    linkReason: "",
+    linkAttempt: 0,
+    linkDelayMs: 0,
     buttons: { reconnect, export: exportButton, save: saveButton, mcp: mcpButton },
     saving: null,
     statusTimer: null,
@@ -1993,6 +2374,7 @@ function createTab(s: SessionInfo): TabRecord {
     },
     disposeSelectionUi: () => {},
     disposeTitleUi: () => {},
+    disposeTouchScroll: () => {},
     suppressFocusReports: false,
     pending: [],
     pendingBytes: 0,
@@ -2005,6 +2387,7 @@ function createTab(s: SessionInfo): TabRecord {
   const titleSub = term.onTitleChange((value) => applyTerminalTitle(rec, value));
   rec.disposeTitleUi = () => titleSub.dispose();
   rec.disposeSelectionUi = bindTerminalSelectionUi(rec);
+  rec.disposeTouchScroll = bindTerminalTouchScroll(rec);
   reconnect.onclick = () => void reconnectSession(rec);
   exportButton.onclick = () => void exportLog(rec);
   saveButton.onclick = () => void toggleLiveSave(rec);
@@ -2029,6 +2412,7 @@ function createTab(s: SessionInfo): TabRecord {
   searchNext.onclick = () => runTerminalSearch(rec, "next");
   searchClose.onclick = () => closeTerminalSearch(rec);
 
+  renderTabConnectionState(rec);
   terminals.set(s.id, rec);
   if (typeof ResizeObserver !== "undefined") {
     // 状态行显隐、页头/侧栏/窗口尺寸变化都会改变终端可用高度；只重新适配仍存活且可见的标签。
@@ -2075,6 +2459,8 @@ function disposeTab(id: string): void {
   rec.disposeSelectionUi = () => {};
   rec.disposeTitleUi();
   rec.disposeTitleUi = () => {};
+  rec.disposeTouchScroll();
+  rec.disposeTouchScroll = () => {};
   terminalTitles.delete(id);
   stopSessionOutputBlink(id);
   if (rec.statusTimer !== null) {
@@ -2105,55 +2491,76 @@ function disposeTab(id: string): void {
 
 const closingSessions = new Set<string>();
 
+/** 关闭前读取会话最新状态；404 返回 null 按已关闭处理，其它错误回退最近列表快照。 */
+async function sessionStateForClose(id: string): Promise<SessionInfo | null> {
+  try {
+    return (await api(`/api/v1/sessions/${id}`)) as SessionInfo;
+  } catch (err) {
+    if (isSessionNotFoundError(err)) return null;
+    return lastSessions.find((s) => s.id === id) ?? null;
+  }
+}
+
 async function closeSession(id: string): Promise<void> {
-  // 防重复提交：第一次 DELETE 尚未返回时忽略对同一会话的再次点击。
+  // 防重复提交：检测/确认/DELETE 尚未完成时忽略对同一会话的再次点击。
   if (closingSessions.has(id)) return;
   closingSessions.add(id);
-  $("sessionErr").textContent = "";
-  let closed = false;
   try {
-    await api(`/api/v1/sessions/${id}`, { method: "DELETE" });
-    closed = true;
-  } catch (err) {
-    const error = err as Error & { code?: string };
-    // 会话已被其它客户端删除（或引擎重启后丢失）：按已关闭处理，不再误报“关闭失败”。
-    if (isSessionNotFoundError(error)) {
-      closed = true;
-    } else {
-      $("sessionErr").textContent = `关闭失败: ${error.message}`;
+    // 实时检测终端是否还在运行：运行中先二次确认，取消则不删除会话。
+    const latest = await sessionStateForClose(id);
+    if (latest && needsCloseConfirm(latest.state)) {
+      const confirmed = await closeSessionConfirmDialog.confirm(
+        buildCloseConfirmOptions(sessionLabel(latest), latest.kind),
+      );
+      if (!confirmed) return;
     }
+
+    $("sessionErr").textContent = "";
+    let closed = false;
+    try {
+      await api(`/api/v1/sessions/${id}`, { method: "DELETE" });
+      closed = true;
+    } catch (err) {
+      const error = err as Error & { code?: string };
+      // 会话已被其它客户端删除（或引擎重启后丢失）：按已关闭处理，不再误报“关闭失败”。
+      if (isSessionNotFoundError(error)) {
+        closed = true;
+      } else {
+        $("sessionErr").textContent = `关闭失败: ${error.message}`;
+      }
+    }
+
+    if (!closed) {
+      // 失败也可能只是列表陈旧：尽量同步一次，但保留原错误提示。
+      try {
+        await refreshSessions();
+      } catch {
+        /* 刷新失败时保留当前列表 */
+      }
+      return;
+    }
+
+    disposeTab(id);
+    let refreshError: string | null = null;
+    try {
+      await refreshSessions();
+    } catch (err) {
+      refreshError = (err as Error).message;
+      // 刷新失败时至少从本地列表与侧栏移除已关闭的会话，避免残留可点击的陈旧行。
+      lastSessions = lastSessions.filter((s) => s.id !== id);
+      for (const row of document.querySelectorAll<HTMLElement>("#sessionList li")) {
+        if (row.dataset.id === id) row.remove();
+      }
+    }
+    // 关掉的正好是当前标签：接着打开剩下的那个，别把主区留成一块空白
+    if (!activeId) {
+      const next = lastSessions.find((s) => terminals.has(s.id));
+      if (next) openTab(next);
+    }
+    if (refreshError) $("sessionErr").textContent = `会话已关闭，但刷新列表失败: ${refreshError}`;
   } finally {
     closingSessions.delete(id);
   }
-
-  if (!closed) {
-    // 失败也可能只是列表陈旧：尽量同步一次，但保留原错误提示。
-    try {
-      await refreshSessions();
-    } catch {
-      /* 刷新失败时保留当前列表 */
-    }
-    return;
-  }
-
-  disposeTab(id);
-  let refreshError: string | null = null;
-  try {
-    await refreshSessions();
-  } catch (err) {
-    refreshError = (err as Error).message;
-    // 刷新失败时至少从本地列表与侧栏移除已关闭的会话，避免残留可点击的陈旧行。
-    lastSessions = lastSessions.filter((s) => s.id !== id);
-    for (const row of document.querySelectorAll<HTMLElement>("#sessionList li")) {
-      if (row.dataset.id === id) row.remove();
-    }
-  }
-  // 关掉的正好是当前标签：接着打开剩下的那个，别把主区留成一块空白
-  if (!activeId) {
-    const next = lastSessions.find((s) => terminals.has(s.id));
-    if (next) openTab(next);
-  }
-  if (refreshError) $("sessionErr").textContent = `会话已关闭，但刷新列表失败: ${refreshError}`;
 }
 
 /* ---------------------------------------------------------------- 会话设置弹窗 */
@@ -2420,13 +2827,14 @@ function afterReconfigure(id: string, note: string): void {
   if (!rec) return;
   if (updated) {
     rec.kind = updated.kind;
+    applyTabConnectionState(rec, updated.state);
     const title = rec.tab.querySelector(".term-title");
     if (title) title.textContent = tabTitleFor(updated);
     const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === id);
     if (row) {
       const label = row.querySelector<HTMLElement>(".session-label");
       if (label) label.textContent = sessionRowTitleFor(updated);
-      row.title = `${tabTitleFor(updated)} · ${updated.state}`;
+      row.title = `${tabTitleFor(updated)} · ${sessionStateLabel(updated.state, updated.kind)}`;
     }
     syncWindowTitle();
   }
@@ -3730,16 +4138,38 @@ $("themeToggle").onclick = toggleTheme;
 const desktopThemeToggle = document.getElementById("desktopTheme");
 if (desktopThemeToggle) desktopThemeToggle.addEventListener("click", toggleTheme);
 
-// 关于界面：浏览器页头与桌面标题栏的 i 按钮共用同一个弹窗；GitHub 仓库入口合并在弹窗内。
+// 关于界面：应用菜单、侧栏入口、浏览器页头与桌面标题栏的 i 按钮统一打开同一个关于窗口；
+// 桌面端在基础信息之外按需补齐运行环境、当前连接、内嵌引擎、数据目录与窗口偏好。
 const aboutDialog = $<HTMLDialogElement>("aboutDialog");
-function openAbout(): void {
+async function openAbout(): Promise<void> {
   const version = desktopBridge && desktopAppVersion ? desktopAppVersion : __APP_VERSION__;
   $("aboutVersion").textContent = `v${version}`;
   $("aboutRuntime").textContent = desktopBridge ? "桌面端" : "浏览器 Web 控制台";
+  let desktopInfo: DesktopAboutInfo | null = null;
+  if (desktopBridge?.getAboutInfo) {
+    try {
+      desktopInfo = await desktopBridge.getAboutInfo();
+    } catch {
+      desktopInfo = null;
+    }
+  }
+  for (const row of aboutDialog.querySelectorAll<HTMLElement>("[data-desktop-fact]")) row.hidden = !desktopInfo;
+  if (desktopInfo) {
+    const setFact = (id: string, value: string) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = value;
+    };
+    setFact("aboutRuntimeEnv", desktopInfo.runtime);
+    setFact("aboutConnection", desktopInfo.connection);
+    setFact("aboutEngine", desktopInfo.engine);
+    setFact("aboutDataDir", desktopInfo.dataDir);
+    setFact("aboutCloseAction", desktopInfo.closeAction);
+    setFact("aboutOpacity", desktopInfo.opacity);
+  }
   openWindowTab(aboutDialog);
 }
-$("aboutBtn").addEventListener("click", openAbout);
-document.getElementById("desktopAbout")?.addEventListener("click", openAbout);
+$("aboutBtn").addEventListener("click", () => void openAbout());
+document.getElementById("desktopAbout")?.addEventListener("click", () => void openAbout());
 $("aboutOpenUsage").addEventListener("click", () => openWindowTab($<HTMLDialogElement>("usageDialog")));
 
 document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { passive: true });
@@ -3887,6 +4317,7 @@ applyTheme(currentTheme());
 initBaudOptions();
 initCustomSelects();
 initTerminalSelectionMenu();
+initSessionDragSorting();
 initCwdPicker();
 initWindowTabs({
   activateTerminal: (id) => {
@@ -3897,7 +4328,7 @@ initWindowTabs({
   isDesktop: () => Boolean(desktopBridge),
   openConnections: () => openConnectionsDialog(),
   openSettings: () => openSystemSettings(),
-  openAbout: () => openAbout(),
+  openAbout: () => void openAbout(),
   openSessionSettings: () => {
     const target = activeId ? lastSessions.find((s) => s.id === activeId) : undefined;
     if (target) void openSheet("edit", target);
@@ -3906,10 +4337,20 @@ initWindowTabs({
     (role === "operator" || role === "agent") && Boolean(activeId && lastSessions.some((s) => s.id === activeId)),
 });
 
+// 工作区窗口确认（智能体面板）与关闭运行中会话的页面顶层模态确认弹窗各自独立，互不覆盖。
+const confirmDialog = createConfirmDialog(
+  $("agentsConfirmDialog") as HTMLDialogElement,
+  closeCustomSelects,
+);
+const closeSessionConfirmDialog = createModalConfirmDialog(
+  $("closeSessionDialog") as HTMLDialogElement,
+  closeCustomSelects,
+);
+
 // 智能体接入面板：连接 / 一次性 token / 接入模板 / 审计；所有状态在组件自己的内存里。
 const agentsUi = mountAgentsPanel({
   dialog: $("agentsDialog") as HTMLDialogElement,
-  confirmDialog: $("agentsConfirmDialog") as HTMLDialogElement,
+  confirmDialog,
   trigger: $("openAgents") as HTMLButtonElement,
   getCsrf: () => csrf,
   getRole: () => role,
@@ -3919,3 +4360,8 @@ const agentsUi = mountAgentsPanel({
   closeSelects: closeCustomSelects,
 });
 $("openAgents").addEventListener("click", () => void agentsUi.open());
+
+// 桌面端正常退出/升级退出前先把仍在进行的实时保存收尾提交，避免只留在临时交换文件里。
+desktopBridge?.onBeforeQuit?.(async () => {
+  await Promise.all(Array.from(terminals.values()).map((rec) => stopLiveSave(rec)));
+});

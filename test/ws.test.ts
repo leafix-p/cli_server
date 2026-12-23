@@ -132,6 +132,20 @@ describe("websocket", () => {
     c.close();
   });
 
+  it("会话状态变化会实时推送 state 消息", async () => {
+    const s = await newSession();
+    const c = await connect(`/ws/sessions/${s.id}?token=op`);
+    const init = await c.next("init");
+    expect(init.state).toBe("starting");
+    s.setState("reconnecting");
+    expect((await c.next("state")).state).toBe("reconnecting");
+    s.setState("running");
+    expect((await c.next("state")).state).toBe("running");
+    s.setState("failed");
+    expect((await c.next("state")).state).toBe("failed");
+    c.close();
+  });
+
   it("viewer 发 input 收到 error 且不产生 in chunk", async () => {
     const s = await newSession();
     const c = await connect(`/ws/sessions/${s.id}?token=vw`);

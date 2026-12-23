@@ -11,6 +11,7 @@
  */
 
 import { openWindowTab } from "./window-tabs";
+import type { ConfirmActionOptions, ConfirmDialogController } from "./confirm-dialog";
 
 export type Role = "operator" | "agent" | "viewer";
 export type AgentClient = "generic" | "dsh" | "claude-desktop" | "claude-code" | "codex" | "cursor";
@@ -98,7 +99,7 @@ export interface AgentSessionInfo {
 
 export interface AgentsPanelDeps {
   dialog: HTMLDialogElement;
-  confirmDialog: HTMLDialogElement;
+  confirmDialog: ConfirmDialogController;
   trigger: HTMLButtonElement;
   getCsrf(): string;
   getRole(): string;
@@ -889,7 +890,6 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
   let dirSeq = 0;
 
   let audit: AuditState = freshAuditState();
-  let confirmResolve: ((value: boolean) => void) | null = null;
 
   function freshTemplateState(): TemplateState {
     return {
@@ -1019,40 +1019,9 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
 
   /* ------------------------------------------------------------ 确认弹窗 */
 
-  function finishConfirm(value: boolean) {
-    const resolve = confirmResolve;
-    confirmResolve = null;
-    if (deps.confirmDialog.open) deps.confirmDialog.close();
-    resolve?.(value);
-  }
-
-  function confirmAction(opts: {
-    title: string;
-    text: string;
-    note?: string;
-    confirmLabel: string;
-    danger?: boolean;
-  }): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      if (confirmResolve) finishConfirm(false);
-      if (!deps.confirmDialog.open) {
-        confirmResolve = resolve;
-        byId("agentsConfirmTitle").textContent = opts.title;
-        byId("agentsConfirmText").textContent = opts.text;
-        const note = byId("agentsConfirmNote");
-        note.hidden = !opts.note;
-        note.textContent = opts.note ?? "";
-        const ok = button("agentsConfirmOk");
-        ok.textContent = opts.confirmLabel;
-        ok.className = opts.danger ? "ghost agents-danger" : "primary";
-        deps.closeSelects();
-        openWindowTab(deps.confirmDialog);
-        // 破坏性操作默认把焦点放在「取消」，避免回车误触。
-        button("agentsConfirmCancel").focus({ preventScroll: true });
-      } else {
-        resolve(false);
-      }
-    });
+  const confirmOwner = {};
+  function confirmAction(opts: ConfirmActionOptions): Promise<boolean> {
+    return deps.confirmDialog.confirm(opts, confirmOwner);
   }
 
   /* ------------------------------------------------------------ 敏感状态清理 */
@@ -2954,7 +2923,7 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
   }
 
   function close(): void {
-    if (deps.confirmDialog.open) finishConfirm(false);
+    deps.confirmDialog.cancel(confirmOwner);
     if (deps.dialog.open) deps.dialog.close();
   }
 
@@ -2971,7 +2940,7 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     listLoading = false;
     rowBusy = false;
     submitting = false;
-    if (deps.confirmDialog.open) deps.confirmDialog.close();
+    deps.confirmDialog.cancel(confirmOwner);
     deps.closeSelects();
     purgeSensitive();
     byId("agentsFormErr").textContent = "";
@@ -2984,15 +2953,6 @@ export function mountAgentsPanel(deps: AgentsPanelDeps): AgentsPanelController {
     button("agentsCloseTop").addEventListener("click", close);
     button("agentsCloseBottom").addEventListener("click", close);
     deps.dialog.addEventListener("close", onDialogClosed);
-    deps.confirmDialog.addEventListener("close", () => {
-      if (confirmResolve) {
-        const resolve = confirmResolve;
-        confirmResolve = null;
-        resolve(false);
-      }
-    });
-    button("agentsConfirmOk").addEventListener("click", () => finishConfirm(true));
-    button("agentsConfirmCancel").addEventListener("click", () => finishConfirm(false));
 
     // tabs：点击 + 左右方向键/Home/End（自动激活）。
     const tablist = byId("agentsTabConnections").parentElement;

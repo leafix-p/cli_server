@@ -1,7 +1,7 @@
 /**
  * 应用内窗口：把原来以模态 <dialog> 弹出的面板统一改成主工作区的会话式标签窗口。
  *
- * - 所有 dialog.sheet 在初始化时移入 #tabs，套用会话标签的 .tab 外框，并注入统一标题栏；
+ * - 所有 dialog.sheet（关闭会话的模态确认弹窗除外）在初始化时移入 #tabs，套用会话标签的 .tab 外框，并注入统一标题栏；
  * - 打开时使用非模态 dialog.show()，同一时间只显示一个窗口，可与终端会话标签来回切换；
  * - 侧栏「智能体接入」下方提供入口菜单：「添加会话」「智能体接入」强制固定；系统设置、关于、
  *   连接管理、会话设置可按「更多」折叠区里的图钉固定到侧栏；MCP 连接不常驻侧栏，仅由会话卡片的
@@ -580,7 +580,7 @@ function handleKeydown(ev: KeyboardEvent): void {
   closeWindowTab(dialog);
 }
 
-/** 初始化：接管页面内所有 dialog.sheet，并注册 Esc 关闭与全局状态同步 */
+/** 初始化：接管页面内所有 dialog.sheet（关闭会话的模态确认弹窗除外），并注册 Esc 关闭与全局状态同步 */
 export function initWindowTabs(nextOptions: WindowTabsOptions): void {
   if (initialized) return;
   initialized = true;
@@ -588,7 +588,9 @@ export function initWindowTabs(nextOptions: WindowTabsOptions): void {
   loadPinned();
   const tabs = tabsEl();
   if (!tabs) return;
-  for (const dialog of Array.from(document.querySelectorAll<HTMLDialogElement>("dialog.sheet"))) {
+  for (const dialog of Array.from(
+    document.querySelectorAll<HTMLDialogElement>("dialog.sheet:not(.close-session-dialog)"),
+  )) {
     registerDialog(dialog, tabs);
   }
   window.addEventListener("keydown", handleKeydown);

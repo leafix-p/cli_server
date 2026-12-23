@@ -705,7 +705,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 | type | 字段 | 说明 |
 | --- | --- | --- |
 | `init` | `state`、`head`、`next`、`snapshot`、`role` | 连接后的第一条消息。`snapshot` 是最近输出的 base64（最多取尾部约 8 KB，**只回放 `out` 输出**，不混入 `sys`/`in`） |
-| `chunk` | `seq`、`dir`、`source`、`data` | 实时新数据块；`data` 为原始字节 base64。订阅从连接时的 `lastSeq` 之后开始，不会与 `init.snapshot` 之外的旧块重复。注意 `dir` 可能是 `out`/`in`/`sys`，客户端应按需过滤（网页只把 `out` 写进终端） |
+| `state` | `state` | 订阅期间会话状态变化时实时推送（`reconnecting` / `running` / `failed` / `closed` 等），网页据此更新会话顶部状态徽标、断开原因与侧栏状态点 |
+| `chunk` | `seq`、`dir`、`source`、`data` | 实时新数据块；`data` 为原始字节 base64。订阅从连接时的 `lastSeq` 之后开始，不会与 `init.snapshot` 之外的旧块重复。注意 `dir` 可能是 `out`/`in`/`sys`，客户端应按需过滤（网页把 `out` 写进终端，并从 `sys` 的 disconnected/reconnecting/connected/restore_failed 事件提取连接详情显示在标题栏） |
 | `ack` | `seq` | 成功处理客户端 `input` 后返回，`seq` 为会话最后分配的序号 |
 | `pong` | — | 响应 `ping` |
 | `error` | `message` | 例如 `invalid json`、`viewer is read-only`，或写入失败原因 |

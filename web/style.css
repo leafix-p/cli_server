@@ -1022,12 +1022,48 @@ aside.fade-top.fade-bottom {
 }
 
 #sessionList {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* 会话卡片拖拽排序：拖动项浮起跟随指针，其它卡片通过 transform 平滑让位 */
+#sessionList li {
+  position: relative;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    transform 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+#sessionList li.dragging {
+  z-index: 30;
+  opacity: 1;
+  background-color: var(--color-surface-overlay);
+  box-shadow:
+    0 0 0 1px var(--color-border-strong),
+    var(--shadow-popover);
+  cursor: grabbing;
+  transition: none;
+  will-change: transform;
+}
+
+/* 落位瞬间禁用过渡，DOM 重排与清除内联 transform 在同一帧完成，随后由 Web Animations 统一落位 */
+#sessionList.session-sort-settle li {
+  transition: none !important;
+}
+
+body.session-sort-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+body.session-sort-dragging #sessionList li {
+  cursor: grabbing;
 }
 
 #sessionList:empty::after {
@@ -1194,6 +1230,71 @@ main {
   color: var(--color-text);
   font: 500 13px/20px var(--font-ui);
   letter-spacing: 0;
+}
+
+/* 会话连接状态徽标：串口断开/重连时在标题旁持久显示，不依赖输入报错 */
+.term-conn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 999px;
+  background-color: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font: 500 11px/1 var(--font-ui);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.term-conn::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.term-conn[data-state="running"] {
+  border-color: var(--color-success-border);
+  background-color: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.term-conn[data-state="starting"],
+.term-conn[data-state="reconnecting"] {
+  border-color: var(--color-warn-border);
+  background-color: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.term-conn[data-state="failed"] {
+  border-color: var(--color-danger-border);
+  background-color: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.term-conn[data-state="closed"] {
+  color: var(--color-text-tertiary);
+}
+
+.term-conn-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-tertiary);
+  font: 400 12px/16px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.term-conn-detail:empty {
+  display: none;
 }
 
 .term-status {
@@ -1364,6 +1465,12 @@ body.authed .term-search-btn:disabled {
   height: 100%;
   padding: 12px 16px 10px;
   box-sizing: border-box;
+  /* 隔离 body 的全局字距（-0.01em）：xterm 用隐藏元素测字宽，继承非零字距会让
+     每行字符实际绘制宽度大于单元格，长行（串口 / adb 输出等）换行或在行内
+     左右重绘时累计偏移、被裁切或与光标/选区错位覆盖。 */
+  letter-spacing: 0;
+  font-kerning: none;
+  font-variant-ligatures: none;
 }
 
 .xterm .xterm-viewport {
@@ -1554,6 +1661,11 @@ dialog.sheet[open] {
   animation: none;
 }
 
+/* 关闭运行中会话的模态确认弹窗：复用 dialog.sheet 外观与 ::backdrop，不参与工作区窗口注册 */
+dialog.sheet.close-session-dialog {
+  margin: auto;
+}
+
 dialog.sheet.cwd-sheet {
   width: min(580px, calc(100vw - 32px));
 }
@@ -1659,7 +1771,7 @@ dialog.sheet.about-sheet {
 
 .about-fact {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   padding: 10px 14px;
@@ -1670,16 +1782,20 @@ dialog.sheet.about-sheet {
 }
 
 .about-fact dt {
+  flex: none;
   color: var(--color-text-secondary);
   font: 400 13px/20px var(--font-ui);
   letter-spacing: 0;
 }
 
 .about-fact dd {
+  min-width: 0;
   margin: 0;
   color: var(--color-text);
   font: 500 13px/20px var(--font-ui);
   letter-spacing: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2387,7 +2503,17 @@ dialog.sheet.about-sheet {
 
   .term-title {
     order: 1;
+    flex: 1 1 0;
+  }
+
+  .term-conn {
+    order: 1;
+  }
+
+  .term-conn-detail {
+    order: 2;
     flex: 1 1 100%;
+    max-width: none;
   }
 
   .term-status {
@@ -4124,7 +4250,17 @@ body.authed aside li .close svg {
 
   body.authed .term-title {
     order: 1;
+    flex: 1 1 0;
+  }
+
+  body.authed .term-conn {
+    order: 1;
+  }
+
+  body.authed .term-conn-detail {
+    order: 2;
     flex: 1 1 100%;
+    max-width: none;
   }
 
   body.authed .term-status {

@@ -4,6 +4,21 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
  * 主窗口（以及加载中的错误页）的预加载脚本。
  * 只通过 contextBridge 暴露最小 API；渲染页面拿不到 Node、ipcRenderer 本身。
  */
+let beforeQuitHandler: (() => Promise<void> | void) | null = null;
+
+// 主进程退出前会先请求页面收尾（实时保存关闭文件流），无论页面是否注册处理器都要回执，避免退出被超时卡住。
+ipcRenderer.on("desktop:before-quit", () => {
+  const handler = beforeQuitHandler;
+  void Promise.resolve()
+    .then(() => handler?.())
+    .catch(() => {
+      /* 页面收尾失败不阻断退出 */
+    })
+    .finally(() => {
+      ipcRenderer.send("desktop:before-quit-done");
+    });
+});
+
 const api = {
   /** Web 控制台启动时向主进程取当前连接的地址、token 与展示信息（只在内存里用，不写 localStorage） */
   getBootstrap: (): Promise<unknown> => ipcRenderer.invoke("desktop:bootstrap"),
@@ -11,6 +26,8 @@ const api = {
   openConnections: (): Promise<void> => ipcRenderer.invoke("desktop:open-connections"),
   /** 在鼠标位置弹出桌面端应用菜单（标题栏的菜单按钮） */
   openMenu: (): Promise<void> => ipcRenderer.invoke("desktop:open-menu"),
+  /** 关于窗口的桌面端运行信息（运行环境、当前连接、引擎、数据目录与窗口偏好） */
+  getAboutInfo: (): Promise<unknown> => ipcRenderer.invoke("desktop:about-info"),
   /** 把 Web 控制台实际使用的深浅主题告诉主进程，用来同步标题栏控制按钮与窗口底色 */
   setTheme: (theme: "dark" | "light"): void => ipcRenderer.send("desktop:page-theme", theme),
   /** 同步当前活动会话的实时窗口标题（会话名称 + 终端 OSC 0/2 窗口标题），用于原生窗口标题 */
@@ -26,6 +43,13 @@ const api = {
     test: (input: { id?: string; url: string; token: string }): Promise<unknown> => ipcRenderer.invoke("connections:test", input),
     activate: (id: string): Promise<unknown> => ipcRenderer.invoke("connections:activate", id),
     setLan: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke("connections:set-lan", enabled),
+  },
+  /** 桌面端退出前请求页面收尾（关闭实时保存流并提交）；返回取消监听的函数 */
+  onBeforeQuit: (handler: () => Promise<void> | void): (() => void) => {
+    beforeQuitHandler = handler;
+    return () => {
+      if (beforeQuitHandler === handler) beforeQuitHandler = null;
+    };
   },
   // 以下给本地错误页使用
   retry: (): Promise<void> => ipcRenderer.invoke("desktop:retry"),

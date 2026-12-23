@@ -99,10 +99,21 @@ interface DesktopOpenPathTarget {
   path: string;
 }
 
+/** 桌面端关于窗口补充的运行环境、连接与窗口偏好信息。 */
+interface DesktopAboutInfo {
+  runtime: string;
+  connection: string;
+  engine: string;
+  dataDir: string;
+  closeAction: string;
+  opacity: string;
+}
+
 interface CliServerDesktopBridge {
   getBootstrap(): Promise<DesktopBootstrap>;
   openConnections(): Promise<void>;
   openMenu(): Promise<void>;
+  getAboutInfo(): Promise<DesktopAboutInfo>;
   setTheme(theme: "dark" | "light"): void;
   setWindowTitle(title: string): void;
   connections?: DesktopConnectionsBridge;
@@ -110,6 +121,8 @@ interface CliServerDesktopBridge {
   openLogs(): Promise<void>;
   appReady(): Promise<void>;
   onOpenPath(callback: (target: DesktopOpenPathTarget) => void): () => void;
+  /** 桌面端退出前请求页面收尾（关闭实时保存流并提交）；返回取消监听的函数 */
+  onBeforeQuit?: (handler: () => Promise<void> | void) => () => void;
 }
 
 interface Window {

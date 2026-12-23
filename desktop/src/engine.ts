@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { candidatePorts, DEFAULT_ENGINE_PORT, ENGINE_PORT_SPAN, redactSecrets } from "./shared";
+import { ensureSafeDesktopDataDir } from "./data-dir";
 
 export interface EngineEndpoint {
   /** 形如 http://127.0.0.1:8848，不带结尾斜杠 */
@@ -114,12 +115,14 @@ export class EmbeddedEngine extends EventEmitter {
   private readonly workDir: string | undefined;
   private readonly logPath: string;
   private readonly logFile: string;
+  private readonly userDataDir: string | undefined;
 
-  constructor(options: { rootDir?: string; configPath?: string; logDir: string; workDir?: string }) {
+  constructor(options: { rootDir?: string; configPath?: string; logDir: string; workDir?: string; userDataDir?: string }) {
     super();
     this.rootDir = options.rootDir ?? EmbeddedEngine.resolveRootDir();
     this.configPath = options.configPath ?? defaultConfigPath();
     this.workDir = options.workDir;
+    this.userDataDir = options.userDataDir;
     this.logPath = path.join(options.logDir, "engine.log");
     this.logFile = this.logPath;
     mkdirSync(options.logDir, { recursive: true });
@@ -275,6 +278,16 @@ export class EmbeddedEngine extends EventEmitter {
       } catch (err) {
         throw new EngineError(`无法创建终端默认工作目录：${this.workDir}（${(err as Error).message}）`, this.getRecentLog());
       }
+    }
+    // 相对或位于安装目录内的 dataDir 会随覆盖安装被清空：启动前迁到安装目录外并交给 broker 写回绝对路径。
+    if (!env.TTYHUB_DATA_DIR) {
+      const dataDirPlan = ensureSafeDesktopDataDir({
+        configPath: this.configPath,
+        brokerRoot: this.rootDir,
+        fallbackRoot: this.userDataDir ?? path.dirname(this.configPath),
+      });
+      if (dataDirPlan.message) this.appendLog("sys", dataDirPlan.message);
+      if (dataDirPlan.dataDir) env.TTYHUB_DATA_DIR = dataDirPlan.dataDir;
     }
     let child: ChildProcess;
     try {

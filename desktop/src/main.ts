@@ -9,6 +9,7 @@ import {
   screen,
   shell,
   Tray,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from "electron";
@@ -341,6 +342,33 @@ async function promptCloseAction(win: BrowserWindow): Promise<void> {
     if (result.checkboxChecked) setCloseAction("quit");
     app.quit();
   }
+}
+
+/** 退出前请主窗口把实时保存流收尾提交；页面无响应时超时继续，避免卡住退出。 */
+function flushRendererLiveSaves(timeoutMs = 5000): Promise<void> {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      ipcMain.removeListener("desktop:before-quit-done", onDone);
+      resolve();
+    };
+    const onDone = (event: IpcMainEvent) => {
+      if (event.sender === win.webContents) finish();
+    };
+    ipcMain.on("desktop:before-quit-done", onDone);
+    timer = setTimeout(finish, timeoutMs);
+    try {
+      win.webContents.send("desktop:before-quit");
+    } catch {
+      finish();
+    }
+  });
 }
 
 function applyNativeTheme(theme: "dark" | "light"): void {
@@ -1164,20 +1192,60 @@ async function openLogsFolder(): Promise<void> {
   else await dialog.showMessageBox(options);
 }
 
-async function showAbout(): Promise<void> {
+function buildDesktopAboutInfo(): {
+  runtime: string;
+  connection: string;
+  engine: string;
+  dataDir: string;
+  closeAction: string;
+  opacity: string;
+} {
   const endpoint = engine.getEndpoint();
+  return {
+    runtime: `Electron ${process.versions.electron} / Chromium ${process.versions.chrome} / Node ${process.versions.node}`,
+    connection: activeTarget
+      ? `${activeTarget.kind === "local" ? "本地引擎" : activeTarget.name}${activeTarget.url ? `（${activeTarget.url}）` : ""}`
+      : "尚未就绪",
+    engine: endpoint
+      ? `${endpoint.mode === "reused" ? "复用本机已有服务" : "由桌面端启动"}，日志在 ${engine.getLogDir()}`
+      : `未运行，日志在 ${engine.getLogDir()}`,
+    dataDir: `${userDataDir}${usingFallbackDataDir ? "（回退位置）" : ""}`,
+    closeAction: closeActionLabel(store.prefs.closeAction),
+    opacity: `${store.prefs.opacity}%`,
+  };
+}
+
+async function showNativeAbout(): Promise<void> {
+  const info = buildDesktopAboutInfo();
   const detail = [
     `版本 ${DESKTOP_VERSION}`,
-    `运行环境：Electron ${process.versions.electron} / Chromium ${process.versions.chrome} / Node ${process.versions.node}`,
-    activeTarget ? `当前连接：${activeTarget.kind === "local" ? "本地引擎" : activeTarget.name}${activeTarget.url ? `（${activeTarget.url}）` : ""}` : "当前连接：尚未就绪",
-    endpoint ? `内嵌引擎：${endpoint.mode === "reused" ? "复用本机已有服务" : "由桌面端启动"}，日志在 ${engine.getLogDir()}` : `内嵌引擎：未运行，日志在 ${engine.getLogDir()}`,
-    `数据目录：${userDataDir}${usingFallbackDataDir ? "（回退位置）" : ""}`,
-    `关闭窗口时：${closeActionLabel(store.prefs.closeAction)}`,
-    `窗口透明度：${store.prefs.opacity}%`,
+    `运行环境：${info.runtime}`,
+    `当前连接：${info.connection}`,
+    `内嵌引擎：${info.engine}`,
+    `数据目录：${info.dataDir}`,
+    `关闭窗口时：${info.closeAction}`,
+    `窗口透明度：${info.opacity}`,
   ].join("\n");
   const options = { type: "info" as const, title: "关于 CLI Server", message: "CLI Server", detail, buttons: ["好"], noLink: true };
   if (mainWindow && !mainWindow.isDestroyed()) await dialog.showMessageBox(mainWindow, options);
   else await dialog.showMessageBox(options);
+}
+
+/** 菜单「关于 CLI Server」与侧栏、标题栏入口统一：在控制台打开同一个关于窗口，仅在启动页/错误页回退原生对话框。 */
+function showAbout(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    void mainWindow.webContents
+      .executeJavaScript("(() => { const b = document.getElementById('desktopAbout'); if (b) { b.click(); return true; } return false; })()", true)
+      .then((opened) => {
+        if (!opened) void showNativeAbout();
+      })
+      .catch(() => void showNativeAbout());
+    return;
+  }
+  void showNativeAbout();
 }
 
 function buildApplicationMenu(): Menu {
@@ -1186,7 +1254,7 @@ function buildApplicationMenu(): Menu {
   if (isMac) {
     template.push({
       label: APP_NAME,
-      submenu: [{ role: "about", label: "关于 CLI Server" }, { type: "separator" }, { role: "hide", label: "隐藏" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, { type: "separator" }, { role: "quit", label: "退出 CLI Server" }],
+      submenu: [{ label: "关于 CLI Server", click: () => showAbout() }, { type: "separator" }, { role: "hide", label: "隐藏" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, { type: "separator" }, { role: "quit", label: "退出 CLI Server" }],
     });
   }
   template.push(
@@ -1281,6 +1349,10 @@ function registerIpc(): void {
   ipcMain.handle("desktop:open-menu", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
     popupAppMenu();
+  });
+  ipcMain.handle("desktop:about-info", async (event) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    return buildDesktopAboutInfo();
   });
   ipcMain.handle("desktop:retry", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
@@ -1555,7 +1627,7 @@ async function boot(): Promise<void> {
       writeFileSync(brokerConfig, JSON.stringify({ dataDir: path.join(userDataDir, "data") }, null, 2), "utf8");
     }
   }
-  engine = new EmbeddedEngine({ configPath: brokerConfig, logDir: path.join(userDataDir, "logs"), workDir: path.join(userDataDir, "workspace") });
+  engine = new EmbeddedEngine({ configPath: brokerConfig, logDir: path.join(userDataDir, "logs"), workDir: path.join(userDataDir, "workspace"), userDataDir });
   registerIpc();
   createTray();
   Menu.setApplicationMenu(buildApplicationMenu());
@@ -1629,6 +1701,7 @@ if (!gotLock) {
     saveWindowState();
     void (async () => {
       try {
+        await flushRendererLiveSaves();
         if (engine) await engine.stop();
       } finally {
         cleanupFinished = true;

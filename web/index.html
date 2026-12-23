@@ -717,6 +717,21 @@
     </div>
   </dialog>
 
+  <!-- 关闭运行中会话的模态确认弹窗：复用 dialog.sheet 样式但由 window-tabs 排除，通过 showModal() 显示 -->
+  <dialog id="closeSessionDialog" class="sheet close-session-dialog" aria-labelledby="closeSessionTitle" aria-describedby="closeSessionText">
+    <div class="sheet-form">
+      <div class="sheet-head">
+        <h2 id="closeSessionTitle">关闭仍在运行的会话？</h2>
+        <p class="sheet-sub" id="closeSessionText"></p>
+      </div>
+      <p id="closeSessionNote" class="sheet-note" hidden></p>
+      <div class="sheet-foot">
+        <button type="button" id="closeSessionCancel" class="ghost">取消</button>
+        <button type="button" id="closeSessionOk" class="ghost agents-danger">关闭会话</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="saveHintDialog" class="sheet" aria-labelledby="saveHintTitle">
     <div class="sheet-form">
       <div class="sheet-head">
@@ -890,6 +905,30 @@ node dist/index.js mcp --url http://127.0.0.1:8848 --token &lt;token&gt;</code><
         <div class="about-fact">
           <dt>运行方式</dt>
           <dd id="aboutRuntime">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>运行环境</dt>
+          <dd id="aboutRuntimeEnv">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>当前连接</dt>
+          <dd id="aboutConnection">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>内嵌引擎</dt>
+          <dd id="aboutEngine">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>数据目录</dt>
+          <dd id="aboutDataDir">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>关闭窗口时</dt>
+          <dd id="aboutCloseAction">—</dd>
+        </div>
+        <div class="about-fact" data-desktop-fact hidden>
+          <dt>窗口透明度</dt>
+          <dd id="aboutOpacity">—</dd>
         </div>
       </dl>
       <section class="about-repo" aria-labelledby="aboutUsageTitle">

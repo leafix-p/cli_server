@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | `bind` | `"0.0.0.0"` | 监听地址；只本机用改 `"127.0.0.1"` | 生效（`serve --bind` 可覆盖） |
 | `port` | `8848` | 监听端口 | 生效（`serve --port` 可覆盖；`run.cmd` 也会读取并可能写回新端口） |
-| `dataDir` | `~/.ttyhub/data` | journal 与数据落盘目录 | 生效 |
+| `dataDir` | `~/.ttyhub/data` | journal 与数据落盘目录；相对路径按 broker 工作目录解析。桌面端内嵌引擎启动前若发现它是相对路径或解析到安装目录内，会自动迁到安装目录外并写回绝对路径（并导入安装升级前备份的旧会话数据） | 生效；可由 `TTYHUB_DATA_DIR` 覆盖 |
 | `tokens.operator` / `tokens.agent` / `tokens.viewer` | 首次启动随机生成 | 三种角色的 token（base64url） | 生效 |
 | `defaults.ringBytes` | `8388608`（8 MB） | 每个会话的内存环形缓冲容量 | 生效 |
 | `defaults.readTimeoutMs` | `25000` | `read` / `write` 未显式指定超时时的默认等待上限（ms） | 生效；服务端上限 120000 |
@@ -47,8 +47,9 @@
 | `TTYHUB_TOKEN_AGENT` | 覆盖 `tokens.agent` |
 | `TTYHUB_TOKEN_VIEWER` | 覆盖 `tokens.viewer` |
 | `TTYHUB_WORKDIR` | 未显式指定工作目录的终端与目录选择器改用该目录作为默认工作目录，替代 `<项目根>/tmp_cli`；桌面端托管内嵌引擎时把它设为应用数据目录下的 `workspace`。若配置或系统设置里保存了非空 `workspace.defaultDir`，以用户设置为准；清除该设置后回到本环境变量/默认目录 |
+| `TTYHUB_DATA_DIR` | 覆盖配置中的 `dataDir`（相对路径按 broker 当前工作目录解析为绝对路径）。桌面端启动内嵌引擎时用它把会话数据固定在安装目录外（旧相对目录/安装目录内数据会先迁到新目录），避免覆盖安装清空 `sessions.json` 与 journal；覆盖值随配置加载写回绝对路径 |
 
-除 `workspace.defaultDir` 外，环境变量优先级高于配置文件；被覆盖后的值也会随配置加载写回配置文件。若用环境变量注入 token，应以环境变量为准。`workspace.defaultDir` 是用户显式保存的设置，优先于 `TTYHUB_WORKDIR`；该值为空时才使用 `TTYHUB_WORKDIR` 或默认目录；`TTYHUB_WORKDIR` 首尾的成对引号会被剥离。
+除 `workspace.defaultDir` 外，环境变量优先级高于配置文件；被覆盖后的值也会随配置加载写回配置文件。若用环境变量注入 token，应以环境变量为准。`workspace.defaultDir` 是用户显式保存的设置，优先于 `TTYHUB_WORKDIR`；该值为空时才使用 `TTYHUB_WORKDIR` 或默认目录；`TTYHUB_WORKDIR` 首尾的成对引号会被剥离。桌面端托管内嵌引擎时的数据目录自动迁移与升级备份见[桌面端手册](desktop.md#会话保存与恢复)。
 
 ## token、智能体连接与权限
 

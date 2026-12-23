@@ -11,6 +11,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -33,6 +34,8 @@ namespace CliServerInstaller
         // 修改 appId 时必须同步更新这里，否则安装后无法从注册表确认实际安装目录。
         private const string AppGuid = "7e86a8d7-7605-5d7d-9b03-99fe54cccc82";
         private const int RunningAppCloseTimeoutMs = 10000;
+        private const int LegacyCloseWaitMs = 2000;
+        private const int ForcedCloseWaitMs = 4000;
         private const int QuitRequestExitTimeoutMs = 2500;
         private const string QuitRequestMarker = "--quit-request";
 
@@ -103,6 +106,19 @@ namespace CliServerInstaller
                 else
                 {
                     return Fail(silent, "找不到可写的安装目录。\r\n已尝试：\r\n" + (defaultInstallDir ?? "(LocalAppData 不可用)") + "\r\n" + fallbackInstallDir, 5);
+                }
+
+                // 升级覆盖安装会替换安装目录内的 resources\broker：先把旧版本放在相对/安装目录内 dataDir 的会话数据备份到安装目录外，供新版本首次启动导入。
+                try
+                {
+                    string backupInstallDir = !string.IsNullOrEmpty(chosenInstallDir)
+                        ? chosenInstallDir
+                        : (!string.IsNullOrEmpty(existingInstallDir) ? Path.GetDirectoryName(existingInstallDir) : null);
+                    BackupLegacyBrokerData(backupInstallDir);
+                }
+                catch
+                {
+                    /* 备份失败不阻断安装；新版本仍会把后续数据固定到安装目录外 */
                 }
 
                 // 临时目录：依次探测继承的 TEMP/TMP、LocalAppData\Temp、安装器所在目录。每个候选只创建本进程专用子目录。
@@ -372,7 +388,7 @@ namespace CliServerInstaller
             }
             catch
             {
-                /* 读取失败时按旧版本处理：尝试关闭主窗口，仍无法确认则提示用户手动退出 */
+                /* 读取失败时按旧版本处理：尝试关闭主窗口，超时后强制结束进程树 */
             }
             return false;
         }
@@ -396,7 +412,7 @@ namespace CliServerInstaller
             return -1;
         }
 
-        /** 对不支持退出请求的旧版本：向它的主窗口发送 WM_CLOSE，让它按自身关闭流程决定退出或提示用户。 */
+        /** 对不支持退出请求的旧版本：向它的主窗口发送 WM_CLOSE；短暂等待后仍不退出则由 ForceCloseDesktopApps 强制结束。 */
         private static void RequestWindowClose(List<RunningAppInfo> apps, string appDir)
         {
             for (int i = 0; i < apps.Count; i++)
@@ -430,8 +446,10 @@ namespace CliServerInstaller
             }
         }
 
-        private static void SendQuitRequests(List<RunningAppInfo> apps)
+        /** 向运行中的桌面端发送退出请求；返回是否向支持退出请求的版本发送了请求。 */
+        private static bool SendQuitRequests(List<RunningAppInfo> apps)
         {
+            bool sentQuitRequest = false;
             List<string> dirs = new List<string>();
             for (int i = 0; i < apps.Count; i++)
             {
@@ -463,7 +481,7 @@ namespace CliServerInstaller
                 string dir = dirs[i];
                 if (!AppSupportsQuitRequest(dir))
                 {
-                    // 旧版本不认识 --quit-request：不再启动第二实例，只请求关闭已有主窗口。
+                    // 旧版本不认识 --quit-request：不再启动第二实例，只尝试关闭已有主窗口；超时后由 ForceCloseDesktopApps 强制结束。
                     RequestWindowClose(apps, dir);
                     continue;
                 }
@@ -483,6 +501,7 @@ namespace CliServerInstaller
                     {
                         if (request != null)
                         {
+                            sentQuitRequest = true;
                             try
                             {
                                 if (!request.WaitForExit(QuitRequestExitTimeoutMs))
@@ -500,8 +519,117 @@ namespace CliServerInstaller
                 }
                 catch
                 {
-                    /* 无法发送退出请求（如高权限进程）：由等待超时后的手动提示处理 */
+                    /* 无法发送退出请求（如高权限进程）：等待超时后进入强制结束流程 */
                 }
+            }
+            return sentQuitRequest;
+        }
+
+        /** 强制结束正在运行的 CLI Server 进程树（含 Electron 子进程与内嵌 broker 的 node 进程）。 */
+        private static void ForceCloseDesktopApps()
+        {
+            List<RunningAppInfo> apps = FindRunningDesktopApps();
+            int selfId = Process.GetCurrentProcess().Id;
+            List<int> pids = new List<int>();
+            HashSet<int> seen = new HashSet<int>();
+            List<string> brokerRoots = new List<string>();
+            for (int i = 0; i < apps.Count; i++)
+            {
+                if (apps[i].Id != selfId && seen.Add(apps[i].Id)) pids.Add(apps[i].Id);
+                string exePath = apps[i].ExePath;
+                if (string.IsNullOrEmpty(exePath)) continue;
+                try
+                {
+                    string dir = Path.GetDirectoryName(exePath);
+                    if (string.IsNullOrEmpty(dir)) continue;
+                    string brokerRoot = Path.Combine(Path.Combine(dir, "resources"), "broker");
+                    bool exists = false;
+                    for (int j = 0; j < brokerRoots.Count; j++)
+                    {
+                        if (string.Equals(brokerRoots[j], brokerRoot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) brokerRoots.Add(brokerRoot);
+                }
+                catch
+                {
+                    /* 路径异常时仅按已枚举 PID 结束 */
+                }
+            }
+            if (brokerRoots.Count > 0)
+            {
+                Process[] all = Process.GetProcesses();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    Process process = all[i];
+                    try
+                    {
+                        if (process.Id == selfId) continue;
+                        string file = process.MainModule != null ? process.MainModule.FileName : null;
+                        if (string.IsNullOrEmpty(file)) continue;
+                        for (int j = 0; j < brokerRoots.Count; j++)
+                        {
+                            if (IsSameOrInside(file, brokerRoots[j]))
+                            {
+                                if (seen.Add(process.Id)) pids.Add(process.Id);
+                                break;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        /* 无权读取路径；主进程树 taskkill /T 仍会处理其子进程 */
+                    }
+                    finally
+                    {
+                        process.Dispose();
+                    }
+                }
+            }
+            for (int i = 0; i < pids.Count; i++) KillProcessTree(pids[i]);
+        }
+
+        /** 结束单个 PID 及其子进程树；taskkill 失败时用 Process.Kill 兜底。 */
+        private static void KillProcessTree(int pid)
+        {
+            try
+            {
+                ProcessStartInfo info = new ProcessStartInfo("taskkill", "/PID " + pid.ToString() + " /T /F");
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process killer = Process.Start(info))
+                {
+                    if (killer != null)
+                    {
+                        try
+                        {
+                            killer.WaitForExit(3000);
+                        }
+                        catch
+                        {
+                            try { killer.Kill(); } catch { }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                /* taskkill 不可用时退回单进程结束 */
+            }
+            try
+            {
+                using (Process target = Process.GetProcessById(pid))
+                {
+                    if (!target.HasExited) target.Kill();
+                }
+            }
+            catch
+            {
+                /* 已退出或权限不足 */
             }
         }
 
@@ -514,8 +642,7 @@ namespace CliServerInstaller
                 DialogResult answer = MessageBox.Show(
                     "检测到 CLI Server 正在运行。\r\n\r\n" +
                     "安装或升级前需要先关闭正在运行的 CLI Server（包括托盘中的后台实例）。\r\n\r\n" +
-                    "点击「确定」：立即请求 CLI Server 正常退出，等待其关闭后继续安装。\r\n" +
-                    "旧版本会尝试关闭主窗口，可能需要在程序界面上确认退出。\r\n" +
+                    "点击「确定」：先请求 CLI Server 正常退出；若等待超时仍未退出，将强制结束其进程后继续安装。\r\n" +
                     "点击「取消」：退出安装。",
                     "CLI Server 安装程序",
                     MessageBoxButtons.OKCancel,
@@ -527,19 +654,30 @@ namespace CliServerInstaller
                 // 每轮重新枚举进程：用户在提示期间手动退出后，点「重试」应立即继续。
                 apps = FindRunningDesktopApps();
                 if (apps.Count == 0) return 0;
-                SendQuitRequests(apps);
-                if (WaitForAppsExit(apps, RunningAppCloseTimeoutMs)) return 0;
+                bool requestedGraceful = SendQuitRequests(apps);
+                WaitForAppsExit(apps, requestedGraceful ? RunningAppCloseTimeoutMs : LegacyCloseWaitMs);
                 apps = FindRunningDesktopApps();
                 if (apps.Count == 0) return 0;
+
+                // 用户已确认关闭：优雅退出超时后直接结束 CLI Server 进程树（含 Electron 子进程与内嵌 broker）。
+                ForceCloseDesktopApps();
+                WaitForAppsExit(apps, ForcedCloseWaitMs);
+                apps = FindRunningDesktopApps();
+                if (apps.Count == 0) return 0;
+                ForceCloseDesktopApps();
+                WaitForAppsExit(apps, 2000);
+                apps = FindRunningDesktopApps();
+                if (apps.Count == 0) return 0;
+
                 if (silent)
                 {
-                    return Fail(true, "CLI Server 正在运行且未能自动关闭，请先退出 CLI Server 后重新安装。", 12);
+                    return Fail(true, "CLI Server 正在运行且无法自动强制关闭（可能权限不足）。请先手动退出 CLI Server 后重新安装。", 12);
                 }
                 DialogResult retry = MessageBox.Show(
-                    "未能确认 CLI Server 已关闭。\r\n\r\n" +
-                    "如果它仍在运行（旧版本可能不支持自动退出，或应用正在等待确认），请先手动退出 CLI Server：\r\n" +
+                    "未能自动关闭 CLI Server（可能权限不足或进程受保护）。\r\n\r\n" +
+                    "请手动退出 CLI Server：\r\n" +
                     "  · 右键托盘图标 →「退出 CLI Server」\r\n" +
-                    "  · 或关闭 CLI Server 窗口并按提示退出\r\n\r\n" +
+                    "  · 或在任务管理器中结束 cli-server-desktop、cli-server-runtime 及其 broker 进程\r\n\r\n" +
                     "退出后点击「重试」继续安装；点击「取消」退出安装。",
                     "CLI Server 安装程序",
                     MessageBoxButtons.RetryCancel,
@@ -695,6 +833,205 @@ namespace CliServerInstaller
                 }
             }
             return firstExisting;
+        }
+
+        /** 升级前备份旧版本相对/位于安装目录内的 broker 数据；新版本首次启动会导入。 */
+        private static void BackupLegacyBrokerData(string installDir)
+        {
+            if (string.IsNullOrEmpty(installDir)) return;
+            string installFull = Path.GetFullPath(installDir);
+            string brokerRoot = Path.Combine(Path.Combine(installFull, "resources"), "broker");
+            string sourceDir = ResolveLegacyDataDir(installFull, brokerRoot);
+            if (string.IsNullOrEmpty(sourceDir)) return;
+            string sourceMeta = Path.Combine(sourceDir, "sessions.json");
+            if (!File.Exists(sourceMeta)) return;
+            string backupRoot = FindMigrationBackupRoot(installFull);
+            if (string.IsNullOrEmpty(backupRoot)) return;
+            string backupDir = Path.Combine(Path.Combine(backupRoot, "migration-backup"), "broker-data");
+            string backupMeta = Path.Combine(backupDir, "sessions.json");
+            if (File.Exists(backupMeta))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(backupMeta) >= File.GetLastWriteTimeUtc(sourceMeta)) return;
+                }
+                catch
+                {
+                    /* ignore */
+                }
+            }
+            string staging = backupDir + ".tmp-" + Process.GetCurrentProcess().Id;
+            try
+            {
+                if (Directory.Exists(staging)) Directory.Delete(staging, true);
+                CopyDirectoryTree(sourceDir, staging);
+                if (!File.Exists(Path.Combine(staging, "sessions.json"))) return;
+                if (Directory.Exists(backupDir)) Directory.Delete(backupDir, true);
+                Directory.Move(staging, backupDir);
+            }
+            catch
+            {
+                try
+                {
+                    if (Directory.Exists(staging)) Directory.Delete(staging, true);
+                }
+                catch
+                {
+                    /* ignore */
+                }
+            }
+        }
+
+        /** 按桌面端默认 broker 配置解析 dataDir；仅返回位于安装目录内的旧数据目录。 */
+        private static string ResolveLegacyDataDir(string installFull, string brokerRoot)
+        {
+            string configPath = Environment.GetEnvironmentVariable("CLI_SERVER_DESKTOP_BROKER_CONFIG");
+            if (string.IsNullOrEmpty(configPath))
+            {
+                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(profile)) configPath = Path.Combine(Path.Combine(profile, ".ttyhub"), "config.json");
+            }
+            string dataDir = null;
+            try
+            {
+                if (!string.IsNullOrEmpty(configPath) && File.Exists(configPath))
+                {
+                    string json = File.ReadAllText(configPath, Encoding.UTF8);
+                    Match match = Regex.Match(json, "\"dataDir\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+                    if (match.Success) dataDir = UnescapeJsonString(match.Groups[1].Value);
+                }
+            }
+            catch
+            {
+                /* 配置不可读时按旧默认相对目录处理 */
+            }
+            if (string.IsNullOrEmpty(dataDir)) dataDir = ".ttyhub/data";
+            string combined;
+            try
+            {
+                if (Path.IsPathRooted(dataDir))
+                {
+                    combined = Path.GetFullPath(dataDir);
+                }
+                else
+                {
+                    string relative = dataDir.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                    combined = Path.GetFullPath(Path.Combine(brokerRoot, relative));
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            if (!IsSameOrInside(combined, installFull)) return null;
+            return Directory.Exists(combined) ? combined : null;
+        }
+
+        /** 选择安装目录外的备份根：优先安装目录兄弟数据目录，其次应用数据目录与临时目录。 */
+        private static string FindMigrationBackupRoot(string installFull)
+        {
+            List<string> candidates = new List<string>();
+            try
+            {
+                string parent = Path.GetDirectoryName(installFull);
+                if (!string.IsNullOrEmpty(parent)) candidates.Add(Path.Combine(parent, "cli-server-desktop-data"));
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                if (!string.IsNullOrEmpty(appData)) candidates.Add(Path.Combine(appData, "cli-server-desktop"));
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localAppData)) candidates.Add(Path.Combine(localAppData, "cli-server-desktop"));
+                string temp = Path.GetTempPath();
+                if (!string.IsNullOrEmpty(temp)) candidates.Add(Path.Combine(temp, "cli-server-desktop"));
+            }
+            catch
+            {
+                /* ignore */
+            }
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (IsDirectoryWritable(candidates[i])) return candidates[i];
+            }
+            return null;
+        }
+
+        private static bool IsSameOrInside(string candidate, string parent)
+        {
+            try
+            {
+                string fullCandidate = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullParent = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (fullCandidate.Equals(fullParent, StringComparison.OrdinalIgnoreCase)) return true;
+                return fullCandidate.StartsWith(fullParent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void CopyDirectoryTree(string sourceDir, string destDir)
+        {
+            Directory.CreateDirectory(destDir);
+            string[] files = Directory.GetFiles(sourceDir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string dest = Path.Combine(destDir, Path.GetFileName(files[i]));
+                File.Copy(files[i], dest, true);
+            }
+            string[] dirs = Directory.GetDirectories(sourceDir);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                CopyDirectoryTree(dirs[i], Path.Combine(destDir, Path.GetFileName(dirs[i])));
+            }
+        }
+
+        /** 解析配置 JSON 字符串转义（仅用于提取 dataDir）。 */
+        private static string UnescapeJsonString(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (c != '\\' || i + 1 >= raw.Length)
+                {
+                    sb.Append(c);
+                    continue;
+                }
+                char esc = raw[++i];
+                switch (esc)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 < raw.Length)
+                        {
+                            string hex = raw.Substring(i + 1, 4);
+                            int code;
+                            if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out code))
+                            {
+                                sb.Append((char)code);
+                                i += 4;
+                            }
+                            else
+                            {
+                                sb.Append('u');
+                            }
+                        }
+                        else
+                        {
+                            sb.Append('u');
+                        }
+                        break;
+                    default: sb.Append(esc); break;
+                }
+            }
+            return sb.ToString();
         }
 
         private static bool IsDirectoryWritable(string dir)

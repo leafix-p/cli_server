@@ -101,6 +101,8 @@ export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
             data: Buffer.from(c.data).toString("base64"),
           });
         });
+        // 状态变化（如串口断开自动重连、手动重连、进程退出）实时推给已订阅页面。
+        const offState = session.onStateChange((next) => send({ type: "state", state: next }));
 
         socket.on("message", async (raw: Buffer) => {
           try {
@@ -158,7 +160,10 @@ export function registerWs(app: FastifyInstance, ctx: WsCtx): void {
           }
         });
 
-        socket.on("close", () => off());
+        socket.on("close", () => {
+          off();
+          offState();
+        });
       });
     },
     { prefix: "/ws" },

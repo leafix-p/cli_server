@@ -29,13 +29,13 @@
 
 从 [v0.1.2 发布目录](../release/desktop/v0.1.2/) 取 `cli-server-desktop-setup-0.1.2-x64.exe`，双击进入安装向导。默认按当前用户安装到 `%LOCALAPPDATA%\Programs\cli-server-desktop`（可选安装目录），不需要管理员权限；创建桌面与开始菜单快捷方式，完成后可直接启动。安装向导与卸载器由 electron-builder 的 NSIS 目标生成，安装包约 158.5 MiB，内含与便携目录相同的 Electron/Node 运行时、内嵌 broker 与 Web 控制台，无需另装 Node.js、无需联网。
 
-- **安装前检查并关闭运行中的程序**：自举安装器启动时检测正在运行的 `cli-server-desktop.exe` / `cli-server-runtime.exe`（含 Electron 子进程与托盘实例）。检测到后交互模式先提示确认：若运行中版本支持 `--quit-request`，点击「确定」会向现有桌面端发送第二实例退出请求，由运行中的桌面端执行正常 `app.quit()`（停止内嵌引擎、保存窗口状态、销毁托盘），安装器等待相关进程全部退出后再继续安装；若为不支持退出请求的旧版本，安装器不再启动第二实例，而是读取其 `resources/app.asar` 确认能力后向旧版本主窗口发送 `WM_CLOSE` 关闭窗口请求，由旧版本按自身关闭行为退出或弹出确认；仍未退出时提示从托盘手动退出后点「重试」或取消。静默安装（`/S`）自动发起同样的关闭请求，若在等待时间内未能确认退出则返回非零退出码并中止安装。`--quit-request` 在桌面端启动最早期处理，不会探测或创建数据目录、不会启动窗口与引擎，即使数据目录不可写也能安静退出。
+- **安装前检查并关闭运行中的程序**：自举安装器启动时检测正在运行的 `cli-server-desktop.exe` / `cli-server-runtime.exe`（含 Electron 子进程与托盘实例）。检测到后交互模式先提示确认：点击「确定」后先请求现有桌面端优雅退出——若运行中版本支持 `--quit-request`，安装器向现有桌面端发送第二实例退出请求，由运行中的桌面端执行正常 `app.quit()`（停止内嵌引擎、保存窗口状态、销毁托盘）；若为不支持退出请求的旧版本，安装器读取其 `resources/app.asar` 确认能力后向旧版本主窗口发送 `WM_CLOSE` 关闭窗口请求。等待优雅退出超时（支持退出请求的版本最多 10 秒，旧版本 2 秒）后，安装器会自动强制结束检测到的 CLI Server 进程树（含 Electron 子进程与安装目录内 `resources\broker` 下的 broker 进程），然后继续安装，不再要求用户手动退出；只有强制结束仍失败（例如权限不足、进程受保护）时才提示手动退出后点「重试」或取消。静默安装（`/S`）自动走同样的关闭流程，强制结束仍失败时返回非零退出码并中止安装。`--quit-request` 在桌面端启动最早期处理，不会探测或创建数据目录、不会启动窗口与引擎，即使数据目录不可写也能安静退出。
 
 安装版的数据固定保存在用户目录，不随安装位置或版本变化：
 
 - 首选 `%APPDATA%\cli-server-desktop`；该目录不可写时依次回退到 `%LOCALAPPDATA%\cli-server-desktop`、安装目录同级的 `cli-server-desktop-data`（即 `$INSTDIR\..\cli-server-desktop-data`，位于安装目录之外）、`%TEMP%\cli-server-desktop`。安装包带有 `resources\install-mode.json` 标记，因此不会像便携版那样优先落到临时目录；这些位置都不在 `$INSTDIR` 内，卸载/升级不会随程序目录一起删除。
-- 数据包含窗口/主题/关闭行为/透明度偏好 `desktop-prefs.json`（远程 token 由系统安全存储加密）、`logs\engine.log`、`workspace\` 默认终端目录。只有实际数据目录不是默认 `%APPDATA%\cli-server-desktop`（即处于回退模式）时，内嵌引擎才在该目录生成独立的 `ttyhub\config.json`、`data\`（含 `sessions.json` 会话元数据、`sessions\<id>\journal.jsonl` 输出历史与 `data\psreadline\` 历史）；默认模式下内嵌引擎仍使用 `~/.ttyhub/config.json` 与其 `data\` 目录（桌面 `workspace\`、日志与偏好仍在 `%APPDATA%\cli-server-desktop`）。应用菜单「关于 CLI Server」会显示当前实际数据目录。
-- 卸载只删除程序文件，不删除上述用户数据；以后重装仍沿用原配置。升级使用相同 `appId`，已有安装（含自定义安装目录与“所有用户”模式）沿用注册表中的安装位置，覆盖程序但保留数据。
+- 数据包含窗口/主题/关闭行为/透明度偏好 `desktop-prefs.json`（远程 token 由系统安全存储加密）、`logs\engine.log`、`workspace\` 默认终端目录。只有实际数据目录不是默认 `%APPDATA%\cli-server-desktop`（即处于回退模式）时，内嵌引擎才在该目录生成独立的 `ttyhub\config.json`、`data\`（含 `sessions.json` 会话元数据、`sessions\<id>\journal.jsonl` 输出历史与 `data\psreadline\` 历史）；默认模式下内嵌引擎使用 `~/.ttyhub/config.json`。若该配置里的 `dataDir` 是相对路径或解析到安装目录内（例如旧配置的 `.ttyhub/data` 会落到 `resources\broker\.ttyhub\data`），桌面端启动内嵌引擎前会自动把已有会话元数据、journal 与历史日志迁到安装目录外的绝对目录（默认配置下为 `~/.ttyhub\data`），把绝对路径写回配置并从后续启动沿用。应用菜单、侧栏与标题栏的关于入口都打开同一个应用内关于窗口，其中显示当前实际数据目录、运行环境、当前连接、内嵌引擎、关闭窗口行为与窗口透明度。
+- 卸载只删除程序文件，不删除上述用户数据；以后重装仍沿用原配置。升级使用相同 `appId`，已有安装（含自定义安装目录与“所有用户”模式）沿用注册表中的安装位置，覆盖程序但保留数据。升级前安装引导器还会解析旧配置中的 `dataDir`，若旧会话数据位于安装目录内（如 `resources\broker\.ttyhub\data`），会先备份到安装目录同级的 `cli-server-desktop-data\migration-backup\broker-data`（不可写时回退到应用数据目录）；新版本首次启动自动导入到安装目录外的数据目录并把备份改名为 `broker-data.imported*`，因此升级覆盖安装不再清掉已有会话与历史。
 - **代码签名与 SmartScreen**：最终安装包、入口启动器、运行时用本机自签名发布者证书 `CN=cli server, O=cli server`（SHA1 `71203D18AE9DC862817A967C0A07AE04B826448D`，有效期 2029-12-16）做 Authenticode + RFC3161 时间戳签名，公钥为发布目录里的 `cli-server-local-codesign.cer`，私钥仅存于当前用户证书存储。在受限自动化环境里，签名后真实 Explorer 双击仍触发 SmartScreen；展开详情后发行者从「发布者未知」变为 `cli server, cli server`，但证书无公共声誉，所以警告不会仅靠自签名消失。确认哈希/来源后可点「更多信息 → 仍要运行」一次。要面向其他用户真正消除拦截，需要公开受信任 CA 签发的代码签名证书（EV 通常立即有声誉，OV/新证书仍需积累）或 Microsoft Store 等受信任分发；本机无法生成公共受信任证书。安装/卸载不主动关闭其他正在运行的 broker。
 
 ![CLI Server 安装向导：默认为当前用户安装，可改安装位置](images/desktop-installer-welcome.png)
@@ -167,7 +167,7 @@ npm run desktop:release -- --with-tests  # 发布前同时跑根项目/桌面端
 - **拖拽窗口**：标题栏空白区域是 `-webkit-app-region: drag`，所有按钮、链接单独设为 `no-drag`。
 - **品牌与连接胶囊**：`›_ CLI Server` 后面是「本地引擎」或当前远程连接名。绿点表示已就绪；点击打开连接管理。
 - **汉堡菜单**：在鼠标位置弹出应用菜单，内容与原生应用菜单一致。浏览器访问时这些元素全部 `display: none`，不会影响原 Web 控制台。
-- **主题按钮与关于入口**：原侧栏顶部的主题切换移到标题栏并驱动整个原生窗口；原 GitHub 图标改为 i（信息）按钮，点击打开页面内「关于」界面（当前版本、运行方式与 GitHub 仓库入口），仓库链接交给系统默认浏览器打开，不在应用内导航。原生菜单「帮助 → 关于 CLI Server」仍保留系统对话框（环境、连接、数据目录等桌面信息）。
+- **主题按钮与关于入口**：原侧栏顶部的主题切换移到标题栏并驱动整个原生窗口；原 GitHub 图标改为 i（信息）按钮，点击打开页面内「关于」窗口。应用菜单/「帮助 → 关于 CLI Server」、侧栏「关于」入口与标题栏 i 按钮现在统一打开同一个应用内关于窗口：除当前版本、运行方式、详细用法文档与 GitHub 仓库入口外，桌面端还合并显示运行环境（Electron/Chromium/Node）、当前连接、内嵌引擎与日志目录、数据目录、关闭窗口行为与窗口透明度；仓库链接交给系统默认浏览器打开，不在应用内导航。仅启动页/错误页等控制台尚未加载的场景，菜单项才回退到系统原生消息框。
 - **桌面适配（无登录界面、无底部设置入口）**：`index.html` 在解析正文前检测 `window.cliServerDesktop` 并标记 `html.desktop-shell`，CSS 从首帧起隐藏 `#loginBox`、`#logout` 与 `#status`；主脚本也设置其 `hidden` 并移除桌面端 `#status` 的按钮角色、tabindex 与可访问性属性，不进入可访问性树。主进程仍通过受控的 `getBootstrap` 把一次性会话凭据交给页面，`login()` 仅在后台建立内存会话（不写 localStorage），保留服务端真实角色与权限。页面不渲染手动登录、token 输入、记住 token、登录或退出按钮，左下角身份/设置按钮也不再显示；系统设置不再由页面内 Web 弹窗打开，改由原生「设置」窗口统一承载。自动进入失败时显示桌面专属提示与「重新连接」「连接管理…」，不会回退到登录表单。浏览器/远程 Web 控制台不标记 desktop-shell，原有登录、已登录身份、退出与页面内系统设置完全保留。原 Web 侧栏品牌顶栏隐藏，保留侧栏背景与会话导航；页面整体下移 44 px。
 
 ### 设置（统一的桌面端原生窗口）
@@ -224,9 +224,11 @@ npm run desktop:release -- --with-tests  # 发布前同时跑根项目/桌面端
 
 桌面端内嵌引擎以 `serve --restore` 启动，把“关闭应用不丢会话”作为默认行为：
 
+- **升级不丢会话**：桌面端启动内嵌引擎前检查配置中的 `dataDir`；若为相对路径或位于安装目录内，先自动迁移已有 `sessions.json`、`sessions\` journal 与历史日志到安装目录外，再通过 `TTYHUB_DATA_DIR` 交给 broker 并写回绝对路径；迁移失败时保持原目录运行并在 `engine.log` 记录警告，不会切到空目录。安装引导器升级前会先把旧安装目录内的会话数据备份到安装目录外，新版首次启动自动导入，详见上文「安装版」数据说明。
 - **持续保存**：会话创建成功、改名、改连接参数、`writerPolicy` 变更、状态变化（如终端自然退出）与删除时，服务层刷新 `<dataDir>/sessions.json`（临时文件 + rename 原子写），记录 `id / kind / name / params / createdBy / state / lastSeq / createdAt / createdByActor / createdByConnectionId`；每个会话的完整输出仍实时写入 `<dataDir>/sessions/<id>/journal.jsonl`。优雅退出（`app.close()`）时再把 journal 缓冲与元数据 flush 落盘。没有发生任何会话变化的空实例退出时不会覆盖已有 `sessions.json`。
 - **启动恢复**：`restore()` 在服务端开始接收请求前执行，跳过 `state: "closed"`（终端自然退出）与会话元数据中已删除的会话；对其余活跃会话按原 `id` 重建：从 journal 尾部读取最近 `ringBytes` 历史回放到 ring（WS 快照、`/read`、MCP `tail_lengths` 均可看到最近输出），`seq` 取 `max(meta.lastSeq, journal 最大 seq)` 续接，后续新输出不重号；本地终端按保存的 `shell` / `args` / `cwd` 启动**新的** PTY 进程并置为 `running`，串口按原 `path` / `baudRate` 重新打开；重开失败的会话标记 `failed` 并保留历史（串口失败会释放设备占用，便于修改参数重试），不会阻断其他会话恢复。恢复后追加 `sys` 事件 `restored` / `restore_failed`（不进终端画面）。
 - **前端标签恢复**：Web/桌面端在打开、切换、关闭终端标签时把已打开会话 id 与活动标签写入 `localStorage`（`ttyhub.openTabs` / `ttyhub.activeTab`）；登录并刷新会话列表后，自动重新打开仍然存在的会话标签并激活上次的活动标签，已不存在的陈旧 id 自动忽略；主动「退出」登录时清除记录。
+- **实时保存收尾**：桌面端正常退出（菜单/托盘退出、安装器 `--quit-request`）时，主进程会在停止内嵌引擎前通过预加载桥接请求页面停止所有实时保存并关闭文件流提交未提交数据；等待最多 5 秒，页面无响应或超时后继续退出，不阻断关闭。实时保存本身的写入/提交与失败恢复机制与 Web 控制台一致（见[网页控制台：标签工具栏](web-console.md#标签工具栏)）。
 - **边界**：只能恢复会话定义、最近历史与“新启动的同类进程”；PTY 内部正在运行的命令（例如 claude 的对话进程、已 `cd` 的当前目录、环境变量）无法跨进程保留，串口硬件状态、租约、事件缓冲、HTTP MCP 会话也不恢复。复用外部 broker 时，恢复由该外部 broker 自身是否带 `--restore` 决定，桌面端不会干预其生命周期。仅 `serve --restore` 会恢复；不带该参数的 `serve` 保持“重启后会话列表为空”的兼容行为。
 
 ### 资源管理器右键打开路径
@@ -261,7 +263,7 @@ Windows 资源管理器里右键**文件夹、文件夹空白处、盘符或任�
 | 开发者工具 | 应用菜单「视图」 | 排查渲染层 |
 | 最小化 / 关闭窗口 | 应用菜单「窗口」 | 原生 role |
 | 打开日志文件夹 | 无 | 系统文件管理器打开数据目录的 `logs` |
-| 关于 CLI Server | 无 | 版本、Electron/Chromium/Node 版本、当前连接、引擎模式 |
+| 关于 CLI Server | 无 | 打开与侧栏/标题栏相同的应用内关于窗口：版本、Electron/Chromium/Node 运行环境、当前连接、内嵌引擎与日志目录、数据目录、关闭窗口行为、窗口透明度、详细用法文档与 GitHub 仓库 |
 | 退出 CLI Server | 无 | 应用菜单「文件」/ 弹出菜单末项 |
 
 编辑菜单提供撤销/重做/剪切/复制/粘贴/全选原生 role，保证输入框与终端粘贴等快捷键正常。

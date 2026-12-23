@@ -130,6 +130,9 @@ export function loadConfig(file?: string): AppConfig {
   if (process.env.TTYHUB_TOKEN_OPERATOR) cfg.tokens.operator = process.env.TTYHUB_TOKEN_OPERATOR;
   if (process.env.TTYHUB_TOKEN_AGENT) cfg.tokens.agent = process.env.TTYHUB_TOKEN_AGENT;
   if (process.env.TTYHUB_TOKEN_VIEWER) cfg.tokens.viewer = process.env.TTYHUB_TOKEN_VIEWER;
+  // 桌面端启动内嵌引擎时用它把会话数据固定在安装目录外的绝对目录，避免升级覆盖安装清掉相对路径数据。
+  const dataDirOverride = process.env.TTYHUB_DATA_DIR?.trim();
+  if (dataDirOverride) cfg.dataDir = path.resolve(dataDirOverride);
   try {
     writeConfigFile(p, cfg);
   } catch {
