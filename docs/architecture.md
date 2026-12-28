@@ -7,8 +7,8 @@
 ## 分层总览
 
 ```
-CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyhub mcp)
-   attach / HTTP              HTTP + WS                      HTTP (ApiClient，15 工具，get_usage 为纯本地)
+内嵌引擎 CLI (commander)  桌面渲染器 (xterm.js + agents 面板)  MCP stdio 桥 (ttyhub mcp)
+   serve / HTTP                 HTTP + WS                         HTTP (ApiClient，15 工具，get_usage 为纯本地)
         \                         |                                    /
          +---------- HTTP / WebSocket (Fastify) -----------+          /
                                     |                              /
@@ -44,7 +44,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/index.ts` | CLI 入口（commander）：serve / create / open / read / send 等命令 |
+| `src/index.ts` | 内嵌引擎与 MCP 桥入口（commander）：桌面端内部调用 serve，其余命令供兼容测试与内部工具使用，不提供外部 CLI 发行入口 |
 | `src/config.ts` | 配置类型、默认值、与磁盘的加载/保存、token 生成 |
 | `src/core/ring.ts` | `RingBuffer`：内存环形缓冲与游标读取 |
 | `src/core/decoder.ts` | `StreamingDecoder`（UTF-8 / GBK / binary 与 `stripAnsi`）、`MatchWindow`（尾部 4 KB 匹配窗） |
@@ -58,7 +58,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 | `src/core/shells.ts` | 终端预设解析与可用性 |
 | `src/adapters/serial.ts` | `SerialAdapter`：打开串口、写入、错误映射、断开自动重连 |
 | `src/adapters/shell.ts` | `ShellAdapter`：PTY 启动、写入、resize、关闭等待 |
-| `src/server/app.ts` | 组装 Fastify、静态 Web、路由、错误处理与 CSRF 兜底；解析 `agents.json`/`audit.jsonl` 路径；构造 Auth/EventHub/LeaseManager/AuditLog；`invokeRest` 内部 inject；注册 `/mcp` |
+| `src/server/app.ts` | 组装 Fastify、桌面渲染器静态资源、路由、错误处理与 CSRF 兜底；解析 `agents.json`/`audit.jsonl` 路径；构造 Auth/EventHub/LeaseManager/AuditLog；`invokeRest` 内部 inject；注册 `/mcp` |
 | `src/server/auth.ts` | `Auth`：静态/会话专属/`AgentConnection` 解析为 `Identity`（actor/role/scope/limits）、Bearer-only `authenticateBearer`（供 `/mcp`）、CSRF；每请求缓存一次 |
 | `src/server/agents.ts` | `AgentConnectionStore`：持久化 `agents.json`（只存 tokenHash）、校验、原子写、轮换/吊销、`onInvalidate`、`resolveToken`、`touch(lastUsedAt)`、`agentView/activeSessions` 统计 |
 | `src/server/audit.ts` | `AuditLog`（异步批量追加 JSONL、按大小轮转保留 `.1`、纯内存、递归脱敏、坏行容忍、跨 `.1`/当前文件从新到旧分页）+ `registerAuditHooks`（onSend 捕获响应状态/错误码、按路由映射动作并补记 `mcp.tool_call`，响应发出前 flush） |
@@ -216,7 +216,7 @@ CLI (commander)        Web UI (xterm.js + agents 面板)     MCP stdio 桥 (ttyh
 - xterm.js + FitAddon，`scrollback: 5000`；每个打开的会话对应一个标签页。`init.snapshot` 与实时 `out` chunk 写入 xterm；不可见标签的输出先进入内存缓冲（单标签达到 512 KB 先交给 xterm，切回时一次性 flush），避免隐藏标签白白渲染。
 - 手动「重新连接」先调 `POST /reconnect`；若本地 WebSocket 不是 OPEN，则重置终端并重新建立订阅以回放快照（避免重复显示）。订阅意外断开时页面自动按 500ms 起、上限 10 秒的指数退避重连，成功后清屏回放快照。串口重连由服务端重开端口，终端只重建订阅。
 - **导出**用 `<a download>` 指向 `GET /sessions/:id/export?name=...`，在任意来源下可用。**实时保存**（`web/live-save.ts`）用 File System Access API：先 `GET /sessions/:id` 记录边界 `next`，分页（每页 5000）从 `/log` 补齐 `out` 历史写入文件并提交；之后保持**同一个写入流**，只把 WebSocket 中 `seq >= 边界` 的新 `out` 按约 200 ms/批写入绝对位置，保证历史与实时不重不漏。运行中按未提交字节阈值（已提交文件的 1/4，限制在 256 KiB～32 MiB）或时间间隔（至少 2 秒）滚动提交（`close` 后以 `keepExistingData` 重开流）；写入/提交失败时不中断，而是丢弃坏流、从上次提交的文件重建并重放未提交数据，连续失败达到上限才停止并提示。停止时会写完剩余缓冲并提交。早期实现每批都 `createWritable(keepExistingData)` + `close()`，会重复复制整个文件并在 Windows 上以 `InvalidStateError` 中断，不要回退到该做法。
-- 串口设备下拉来自 `GET /ports`，弹窗打开期间每 2 秒轮询；串口表单同时提供数据位/停止位/校验/硬件流控，终端下拉末尾提供自定义可执行路径与启动参数；目录选择器来自 `GET /fs/dirs`，只在确认时把路径写回工作目录输入框；终端选区菜单挂在 `body` 顶层 `fixed` 定位，剪切只清本地选区；会话内搜索（`Ctrl+F` / 右键「搜索」）在浏览器终端缓冲区内完成，不新增服务端接口。详见 [网页控制台](web-console.md)。
+- 串口设备下拉来自 `GET /ports`，弹窗打开期间每 2 秒轮询；串口表单同时提供数据位/停止位/校验/硬件流控，终端下拉末尾提供自定义可执行路径与启动参数；目录选择器来自 `GET /fs/dirs`，只在确认时把路径写回工作目录输入框；终端选区菜单挂在 `body` 顶层 `fixed` 定位，剪切只清本地选区；会话内搜索（`Ctrl+F` / 右键「搜索」）在桌面终端缓冲区内完成，不新增服务端接口。详见 [桌面端手册](desktop.md)。
 - **智能体接入面板（`web/agents.ts` + `index.html`/`style.css`）**：独立 `<dialog id="agentsDialog">`，与旧 `main.ts` 会话逻辑解耦，通过 `AgentsPanelDeps` 注入 `getCsrf/getRole/getSessions/copyText/syncSelect/closeSelects`。面板状态机管理 `connections/templates/audit` 三个页签、表单/校验/错误映射、确认弹窗；新建/轮换后自动生成并直接展示当前客户端完整配置（含真实 token/env），角色/范围/配额与模板高级参数默认折叠；一次性明文 token 与模板真实 token 只保存在闭包内存，不进入 localStorage/sessionStorage/URL/console；关闭、隐藏、轮换、吊销、刷新即清除。`main.ts` 只新增挂载、空状态引导/详细用法窗口与增强下拉注册，原会话/设置/MCP 弹窗逻辑不改。
 
 ## 设计稿与实现的关系

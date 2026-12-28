@@ -10,10 +10,6 @@
 <body class="settings-page">
   <div class="settings-shell">
     <aside class="settings-sidebar" aria-label="设置导航">
-      <div class="settings-brand">
-        <span class="settings-brand-mark" aria-hidden="true">›_</span>
-        <strong>CLI Server</strong>
-      </div>
       <nav class="settings-nav" aria-label="设置分类">
         <button type="button" class="settings-nav-item" data-settings-target="section-workdir" aria-controls="section-workdir" aria-current="page">
           <span class="settings-nav-icon" aria-hidden="true">
@@ -33,6 +29,12 @@
           </span>
           <span class="settings-nav-label">终端与读写</span>
         </button>
+        <button type="button" class="settings-nav-item" data-settings-target="section-about" aria-controls="section-about">
+          <span class="settings-nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none"/></svg>
+          </span>
+          <span class="settings-nav-label">关于</span>
+        </button>
       </nav>
       <div class="settings-rail-foot">
         <span class="settings-rail-label">CLI Server 设置</span>
@@ -43,7 +45,7 @@
     <div class="settings-main">
       <header class="hero">
         <h1>设置</h1>
-        <p class="hero-sub">统一管理 CLI Server 的终端与工作目录、读写默认值，以及桌面窗口外观。点击保存后立即生效并记住你的选择。</p>
+        <p class="hero-sub">统一管理 CLI Server 的终端与工作目录、读写默认值、桌面窗口外观与关于信息。点击保存后立即生效并记住你的选择。</p>
       </header>
 
       <main class="content">
@@ -72,18 +74,45 @@
           </div>
         </section>
 
-        <section class="pref-card card" id="section-appearance" data-settings-section="appearance" aria-labelledby="opacityTitle">
+        <section class="pref-card card" id="section-appearance" data-settings-section="appearance" aria-labelledby="appearanceTitle">
           <div class="pref-head opacity-head">
             <div class="pref-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="20" height="20"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.3" opacity=".55"/><path d="M7 7h4v4H7zM13 13h4v4h-4z" fill="currentColor" opacity=".8"/></svg>
             </div>
             <div class="pref-heading">
-              <h2 id="opacityTitle">窗口透明度</h2>
-              <p>调整主窗口的不透明度，让后面的桌面或其他窗口透出来。拖动滑块时主窗口实时变化，点击「保存并应用」后记住。设置窗口、对话框和托盘菜单保持不透明。</p>
+              <h2 id="appearanceTitle">窗口外观</h2>
+              <p>选择亮暗主题并调整主窗口的不透明度。拖动滑块时主窗口实时变化，点击「保存并应用」后记住；设置窗口、对话框和托盘菜单保持不透明。</p>
             </div>
             <output id="opacityValue" class="opacity-value" for="opacityRange">99%</output>
           </div>
+          <div class="theme-row">
+            <div class="theme-row-text">
+              <span class="field-label" id="themeSwitchLabel">亮暗主题</span>
+              <p class="field-hint">切换深色 / 浅色外观，立即应用到主窗口与设置窗口并记住。</p>
+            </div>
+            <button type="button" class="theme-switch" id="themeSwitch" role="switch" aria-checked="false" aria-labelledby="themeSwitchLabel">
+              <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-thumb"></span></span>
+              <span class="theme-switch-value" id="themeSwitchValue">暗色</span>
+            </button>
+          </div>
+          <div class="appearance-fonts">
+            <div class="font-row">
+              <div class="font-row-info">
+                <label class="field-label" for="uiFontInput">界面字体</label>
+                <p class="field-hint">影响主窗口、设置与连接管理窗口的界面文字；可填多个字体用逗号分隔，留空恢复默认。</p>
+              </div>
+              <input id="uiFontInput" class="setting-text font-input" type="text" list="uiFontSuggestions" placeholder="默认界面字体" maxlength="120" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="font-row">
+              <div class="font-row-info">
+                <label class="field-label" for="termFontInput">终端字体</label>
+                <p class="field-hint">仅影响终端内显示的文字，与界面字体分开保存；留空恢复默认终端字体。</p>
+              </div>
+              <input id="termFontInput" class="setting-text font-input" type="text" list="termFontSuggestions" placeholder="默认终端字体" maxlength="120" autocomplete="off" spellcheck="false" />
+            </div>
+          </div>
           <div class="opacity-control">
+            <span class="field-label" id="opacityTitle">窗口透明度</span>
             <input id="opacityRange" type="range" aria-labelledby="opacityTitle" disabled />
             <div class="opacity-ticks" aria-hidden="true"><span id="opacityMin">20%</span><span>40%</span><span>60%</span><span>80%</span><span id="opacityMax">100%</span></div>
             <p class="field-hint">默认 <strong id="opacityDefault">99%</strong>；可在 <span id="opacityRangeText">20%–100%</span> 之间调整，100% 为完全不透明。拖动时主窗口立即预览，取消或关闭设置窗口会恢复为已保存值。主窗口文字与终端输出保持原色，仅整体透明度变化。</p>
@@ -93,6 +122,42 @@
         <!-- 原 Web 系统设置里的终端与读写选项，由服务端 /api/v1/settings 描述动态渲染；工作目录已在上方专用卡片中，不重复显示 -->
         <section class="settings-engine-section" id="section-engine" data-settings-section="engine" aria-label="终端与读写" hidden>
           <div id="engineGroups" class="engine-groups"></div>
+        </section>
+
+        <section class="pref-card card settings-about" id="section-about" data-settings-section="about" aria-labelledby="aboutTitle">
+          <div class="about-head">
+            <span class="about-mark" aria-hidden="true">›_</span>
+            <div class="about-heading">
+              <h2 id="aboutTitle">CLI Server</h2>
+              <p class="about-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
+            </div>
+          </div>
+          <dl class="about-facts">
+            <div class="about-fact"><dt>版本</dt><dd id="aboutVersion">—</dd></div>
+            <div class="about-fact"><dt>运行方式</dt><dd>桌面端</dd></div>
+            <div class="about-fact"><dt>运行环境</dt><dd id="aboutRuntimeEnv">—</dd></div>
+            <div class="about-fact"><dt>当前连接</dt><dd id="aboutConnection">—</dd></div>
+            <div class="about-fact"><dt>内嵌引擎</dt><dd id="aboutEngine">—</dd></div>
+            <div class="about-fact"><dt>数据目录</dt><dd id="aboutDataDir">—</dd></div>
+            <div class="about-fact"><dt>关闭窗口时</dt><dd id="aboutCloseAction">—</dd></div>
+            <div class="about-fact"><dt>窗口透明度</dt><dd id="aboutOpacity">—</dd></div>
+          </dl>
+          <div class="about-repos">
+            <div class="about-repo">
+              <div class="about-repo-text">
+                <h3>详细用法文档</h3>
+                <p>会话操作、终端搜索、智能体接入与常用命令速查。</p>
+              </div>
+              <button type="button" class="btn secondary" id="aboutOpenUsageBtn">查看详细用法文档</button>
+            </div>
+            <div class="about-repo">
+              <div class="about-repo-text">
+                <h3>GitHub 仓库</h3>
+                <p>查看源码、更新日志与问题反馈。</p>
+              </div>
+              <a class="btn ghost about-repo-link" href="https://github.com/leafix-p/cli_server" target="_blank" rel="noopener noreferrer">leafix-p/cli_server</a>
+            </div>
+          </div>
         </section>
       </main>
 
@@ -105,6 +170,38 @@
       </footer>
     </div>
   </div>
+  <datalist id="uiFontSuggestions">
+    <option value="Inter"></option>
+    <option value="Segoe UI Variable Text"></option>
+    <option value="Segoe UI"></option>
+    <option value="Microsoft YaHei UI"></option>
+    <option value="Microsoft YaHei"></option>
+    <option value="微软雅黑"></option>
+    <option value="PingFang SC"></option>
+    <option value="Noto Sans SC"></option>
+    <option value="Source Han Sans SC"></option>
+    <option value="思源黑体"></option>
+    <option value="HarmonyOS Sans SC"></option>
+    <option value="MiSans"></option>
+    <option value="DengXian"></option>
+    <option value="等线"></option>
+  </datalist>
+  <datalist id="termFontSuggestions">
+    <option value="OpenMono"></option>
+    <option value="Cascadia Code"></option>
+    <option value="Cascadia Mono"></option>
+    <option value="Consolas"></option>
+    <option value="JetBrains Mono"></option>
+    <option value="Fira Code"></option>
+    <option value="Maple Mono"></option>
+    <option value="Sarasa Mono SC"></option>
+    <option value="更纱黑体等宽 SC"></option>
+    <option value="Noto Sans Mono CJK SC"></option>
+    <option value="Source Code Pro"></option>
+    <option value="SF Mono"></option>
+    <option value="Menlo"></option>
+    <option value="Courier New"></option>
+  </datalist>
   <script src="./settings.js"></script>
 </body>
 </html>

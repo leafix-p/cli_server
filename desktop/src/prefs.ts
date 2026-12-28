@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
-import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeOpacity, normalizeProfileInput, migrateLegacyOpacity, PREFS_SCHEMA_VERSION, type CloseAction, type RectLike } from "./shared";
+import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeFontInput, normalizeOpacity, normalizeProfileInput, migrateLegacyOpacity, PREFS_SCHEMA_VERSION, type CloseAction, type RectLike } from "./shared";
 
 export interface StoredProfile {
   id: string;
@@ -36,6 +36,10 @@ export interface DesktopPrefs {
   profiles: StoredProfile[];
   window?: WindowState;
   theme?: "dark" | "light";
+  /** 界面字体（字体名称或字体栈；空表示使用默认界面字体）。 */
+  uiFont?: string;
+  /** 终端字体（字体名称或字体栈；空表示使用默认终端字体）。 */
+  termFont?: string;
   closeAction: CloseAction;
   /** 主窗口不透明度百分比（20–100），默认 99。 */
   opacity: number;
@@ -111,6 +115,8 @@ export class DesktopStore {
         profiles,
         window: raw.window && typeof raw.window === "object" ? raw.window : undefined,
         theme: raw.theme === "light" || raw.theme === "dark" ? raw.theme : undefined,
+        uiFont: normalizeFontInput(raw.uiFont) || undefined,
+        termFont: normalizeFontInput(raw.termFont) || undefined,
         closeAction: normalizeCloseAction(raw.closeAction),
         opacity: migrateLegacyOpacity(raw.opacity, savedVersion),
       };

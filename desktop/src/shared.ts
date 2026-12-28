@@ -3,14 +3,14 @@
  */
 
 export const APP_NAME = "CLI Server";
-export const DESKTOP_VERSION = "0.1.2";
+export const DESKTOP_VERSION = "0.1.3";
 export const LOCAL_PROFILE_ID = "local";
 export const DEFAULT_ENGINE_PORT = 8848;
 export const ENGINE_PORT_SPAN = 20;
 /** 与 web/style.css 的 --desktop-titlebar-h 保持一致（原生窗口控制按钮高度） */
 export const TITLEBAR_HEIGHT = 44;
-export const WINDOW_BG_DARK = "#131313";
-export const WINDOW_BG_LIGHT = "#f9f9f9";
+export const WINDOW_BG_DARK = "#101010";
+export const WINDOW_BG_LIGHT = "#fafafa";
 export const MIN_OPACITY = 20;
 export const MAX_OPACITY = 100;
 export const DEFAULT_OPACITY = 99;
@@ -26,6 +26,17 @@ export const OPEN_PATH_FLAG = "--open-path";
 export const CONTEXT_MENU_VERB = "CLIServer";
 /** 资源管理器右键菜单显示文本。 */
 export const CONTEXT_MENU_LABEL = "使用 CLI Server 打开";
+
+/** 规范化字体名称/字体栈输入：去掉控制字符、压缩空白并限制长度；空字符串表示使用默认字体。 */
+export function normalizeFontInput(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
+}
+
+/** 读取桌面设置窗口与主窗口共享的界面/终端字体偏好视图。 */
+export function normalizeFontPrefs(input: { ui?: unknown; term?: unknown }): { ui: string; term: string } {
+  return { ui: normalizeFontInput(input.ui), term: normalizeFontInput(input.term) };
+}
 
 /**
  * 解析 --open-path <path> / --open-path=<path>（可重复），用于首次启动参数与 second-instance 转发。

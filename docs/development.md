@@ -17,17 +17,16 @@ npm install
 | `npm test` | `vitest run`：运行 `test/**/*.test.ts`（单测与 hook 超时各 15000 ms） |
 | `npm run test:watch` | `vitest` watch 模式 |
 | `npm run typecheck` | `tsc --noEmit` 类型检查 |
-| `npm run build:cli` | `tsup src/index.ts --format esm --target node24 --clean`，输出 `dist/index.js` |
-| `npm run build:web` | `vite build`：构建 `web/` 到 `public/` |
-| `npm run build` | 先 `build:cli` 再 `build:web` |
-| `npm run serve` | `node dist/index.js serve`（默认 `0.0.0.0:8848`，需已构建并在项目根运行） |
+| `npm run desktop:engine` | 内部步骤：`tsup src/index.ts --format esm --target node24 --clean`，输出内嵌引擎 `dist/index.js` |
+| `npm run desktop:renderer` | 内部步骤：`vite build`，把 `web/` 构建为桌面端渲染器 `public/` |
+| `npm run desktop:assets` | 依次执行 `desktop:engine` 与 `desktop:renderer`，供桌面端组装和发布使用 |
 | `npm run desktop:build` | 编译 `desktop/src` 到 `desktop/dist`（TypeScript 编译器 API 进程内输出 CommonJS） |
-| `npm run desktop:assemble` | 组装 `desktop/build/broker`：引擎 dist、Web 产物、生产依赖与自带 Node 运行时 |
+| `npm run desktop:assemble` | 组装 `desktop/build/broker`：内嵌引擎、桌面渲染器、生产依赖与自带 Node 运行时 |
 | `npm run desktop:start` | 开发态打开 Electron 桌面窗口（会自动清除 `ELECTRON_RUN_AS_NODE`） |
 | `npm run desktop:test` | 先运行 `desktop/scripts/build.mjs` 重新编译 `desktop/dist`，再执行 `node --test "desktop/test/*.test.mjs"`（桌面端纯函数测试，当前 12 项） |
-| `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器；打包前校验 Web/引擎/桌面端产物是否最新，且 broker 暂存目录与仓库 `public/`、`dist/` 一致 |
-| `npm run desktop:installer` | 基于 `desktop:package` 的产物用 electron-builder/NSIS 生成 Windows x64 安装版；首次需下载 NSIS 工具（缓存在 `desktop/build/eb-cache`）；会校验便携目录包含最新 Web/引擎且 `app.asar` 版本一致 |
-| `npm run desktop:release` | 一键同步发布：`build` → `desktop:build` → `desktop:assemble` → `desktop:package` → `desktop:installer`，再生成便携 zip、复制公钥证书与 `SHA256SUMS.txt`；默认拒绝覆盖已存在的同版本安装程序（覆盖需 `--force`），可加 `--with-tests` 先跑类型检查与测试 |
+| `npm run desktop:package` | 打包 Windows 便携版并编译入口启动器；打包前校验桌面渲染器/引擎/桌面端产物是否最新，且 broker 暂存目录与仓库 `public/`、`dist/` 一致 |
+| `npm run desktop:installer` | 基于 `desktop:package` 的产物用 electron-builder/NSIS 生成 Windows x64 安装版；首次需下载 NSIS 工具（缓存在 `desktop/build/eb-cache`）；会校验便携目录包含最新桌面渲染器与内嵌引擎且 `app.asar` 版本一致 |
+| `npm run desktop:release` | 一键同步发布：`desktop:assets` → `desktop:build` → `desktop:assemble` → `desktop:package` → `desktop:installer`，再生成便携 zip、复制公钥证书与 `SHA256SUMS.txt`；默认拒绝覆盖已存在的同版本安装程序（覆盖需 `--force`），可加 `--with-tests` 先跑类型检查与测试 |
 | `npm run desktop:typecheck` | 等价于 `npm --prefix desktop run typecheck`（桌面端 tsconfig 类型检查） |
 
 当前基线：56 个测试文件、451 项测试全部通过；桌面端另有 12 项纯函数测试（真机验收、架构与打包说明见 [桌面端手册](desktop.md)）。既有覆盖 ring、解码器、journal、锁、提示符、shell 预设与适配器、MCP 工具映射、HTTP 各路由（鉴权、读取、写入、日志、导出、端口、重配、重连、旧 MCP 权限与地址、系统设置、目录浏览、默认工作目录、WebSocket 等）；新增覆盖 `AgentConnectionStore` 持久化/校验/令牌哈希与失效、agents/whoami/audit API 与审计 hooks、scope/每连接配额、`EventHub` 与 `/events` 长轮询/超时/断开/dropped、`tailLines` 跨 chunk/CRLF/ANSI/淘汰标注、`writerPolicy` 三态矩阵与租约 TTL/续租/强制释放/自动续租（含真实时钟与断开）、模板 6 目标 × 适用 transport 的 JSON/YAML/TOML 解析与保密，以及用官方 MCP SDK Client 驱动的 `/mcp` 状态机、并发、吊销/轮换关会话、GET SSE、stdio 子进程探针。部分测试会启动真实 node-pty/shell 或使用真实时钟，Windows 高并发下偶发原生 conpty/端口抖动，单独重跑即可确认；不要把偶发环境失败当作逻辑回归忽略。新增或修改行为时请补对应测试；测试配置见 `vitest.config.ts`。
@@ -36,14 +35,14 @@ npm install
 
 | 产物 | 来源 | 说明 |
 | --- | --- | --- |
-| `dist/index.js` | `src/index.ts`（tsup 打包） | CLI/MCP/`serve` 的 Node 入口，ESM，Node 24 target；`package.json` 的 `bin.ttyhub` 指向它 |
-| `public/` | `web/`（vite，root 为 `web`，outDir 为仓库根的 `public`，target es2022，`emptyOutDir`） | 网页控制台静态资源；`src/server/app.ts` 从**进程当前工作目录**下的 `public/` 提供服务，所以请在项目根目录启动 |
+| `dist/index.js` | `src/index.ts`（tsup 打包） | 桌面端内嵌引擎入口，ESM，Node 24 target；不提供外部 CLI 发行入口 |
+| `public/` | `web/`（vite，root 为 `web`，outDir 为仓库根的 `public`，target es2022，`emptyOutDir`） | 桌面端主窗口使用的渲染器静态资源；`src/server/app.ts` 从**进程当前工作目录**下的 `public/` 提供服务 |
 
 - `dist/`、`public/`、`node_modules/`、`.ttyhub/` 都是构建或运行产物，已被 `.gitignore` 忽略，不要提交。
-- `build:cli` 的 `--clean` 会清空 `dist/`；`build:web` 会清空 `public/`，再重新生成。
+- `desktop:engine` 的 `--clean` 会清空 `dist/`；`desktop:renderer` 会清空 `public/`，再重新生成。
 - 仓库文本统一 LF；`.gitattributes` 规定 `*.cmd` 与 `*.ps1` 检出为 CRLF，编辑脚本时保留其换行风格。
-- 改前端后需要重新 `npm run build:web`（或整个 `npm run build`）并在浏览器刷新验证；仓库没有热更新开发服务器脚本。
-- 桌面端源码在 `desktop/`，有自己的 `package.json`/`package-lock.json` 与 `node_modules`（Electron 等 devDependencies 不进入根依赖）。改 `desktop/static` 或 `desktop/src` 后执行 `npm run desktop:build`；改 `web/` 或后端后需重新构建 Web 产物并重新 `npm run desktop:assemble`，否则暂存/发布的 broker 仍是旧界面或旧后端。桌面端开发态优先使用 `desktop/build/broker`，所以 `desktop:start` 会先看到新界面——但这不代表便携目录和安装包已更新。要生成发布产物时使用 `npm run desktop:release` 走完整链路；`desktop:package` / `desktop:installer` 会校验构建新鲜度与一致性并拒绝打包旧 Web / 旧引擎。
+- 改渲染器后运行 `npm run desktop:renderer` 重新生成 `public/`；仓库不提供独立浏览器控制台或热更新开发服务器。
+- 桌面端源码在 `desktop/`，有自己的 `package.json`/`package-lock.json` 与 `node_modules`（Electron 等 devDependencies 不进入根依赖）。改 `desktop/static` 或 `desktop/src` 后执行 `npm run desktop:build`；改 `web/` 或后端后运行 `npm run desktop:assets` 并重新 `npm run desktop:assemble`，否则暂存/发布的 broker 仍是旧界面或旧后端。桌面端开发态优先使用 `desktop/build/broker`；要生成发布产物时使用 `npm run desktop:release` 走完整链路，`desktop:package` / `desktop:installer` 会校验构建新鲜度与一致性。
 
 ## 目录结构
 
@@ -105,12 +104,11 @@ src/
 web/                  index.html、main.ts、window-tabs.ts（应用内会话式窗口）、agents.ts（智能体接入面板）、settings.ts、session-errors.ts、env.d.ts、style.css（xterm.js + FitAddon）
 test/                 vitest 测试
 scripts/
-  run.ps1             Windows 一键脚本；run.cmd 透传参数
   e2e-check.mjs       HTTP 端到端冒烟脚本
   mcp-probe.mjs       MCP 协议冒烟脚本
 docs/
   README.md           文档索引
-  getting-started.md / web-console.md / cli.md / mcp.md / http-api.md
+  desktop.md / mcp.md / http-api.md / mcp-manual.md
   configuration.md / architecture.md / troubleshooting.md / development.md
   images/             文档截图（main.png、add-session.png、mcp-connection.png）
   superpowers/        初期设计稿（specs/）、2026-12-15 冻结多智能体契约与实施计划（plans/）
@@ -133,7 +131,7 @@ docs/
 - `scripts/e2e-check.mjs`：HTTP 端到端检查。它从 `~/.ttyhub/config.json` 读取三个 token，请求 `TTYHUB_BASE`（默认 `http://127.0.0.1:18848/api/v1`；服务不在 18848 时设该环境变量，例如 `TTYHUB_BASE=http://127.0.0.1:8848/api/v1`）。会实际创建一个名为 `accept` 的 shell 会话并写入 `echo marker-42`，验证：创建 shell、agent 写入并拿回输出、两个客户端从同一游标读到相同历史、各自续读不重复、viewer 写入 403、agent 不能删他人会话、会话删除后历史日志仍可查、健康检查可用。逐项打印 `PASS` / `FAIL`，最后输出通过数，有失败时退出码 1。运行前确认目标 broker 上有可用 shell，脚本创建的临时会话会在检查结束时删除。
 - `scripts/mcp-probe.mjs`：以子进程启动 `node dist/index.js mcp`（当前目录），通过 stdio 发送 `initialize`、`notifications/initialized`、`tools/list`、`list_sessions`、`list_ports`，约 3 秒后打印四行摘要（`initialize:` 服务名与协议版本、`tools:` 工具名列表（现在应有 15 个，含 `get_usage`）、`list_sessions:` 与 `list_ports:` 响应文本的前 200/300 个字符）并退出。它只做协议探测，不断言通过/失败，退出码通常为 0；broker 未运行或 MCP 配置不对时摘要里会体现错误信息。注意它会用默认配置启动 stdio，若不想触碰 `~/.ttyhub`，请通过 `--url/--token` 显式指定或改用隔离环境。
 
-自动化测试中 `test/mcp-http.test.ts`、`test/mcp-stdio.test.ts` 已用官方 `@modelcontextprotocol/sdk` 客户端覆盖完整协议路径；更完整的隔离临时 broker 端到端验证由 QA 另行执行（临时 `configFile`/`agentsFile`/`auditFile`，不碰 `~/.ttyhub` 与 8848 活实例）。`npm run build` 会生成被 `.gitignore` 忽略的 `dist/` 与 `public/`；交付前需实际运行构建验证前端产物与后端打包。
+自动化测试中 `test/mcp-http.test.ts`、`test/mcp-stdio.test.ts` 已用官方 `@modelcontextprotocol/sdk` 客户端覆盖完整协议路径；更完整的隔离临时 broker 端到端验证由 QA 另行执行（临时 `configFile`/`agentsFile`/`auditFile`，不碰 `~/.ttyhub` 与 8848 活实例）。`npm run desktop:assets` 会生成被 `.gitignore` 忽略的 `dist/` 与 `public/`；交付前需实际运行构建验证桌面渲染器产物与内嵌引擎打包。
 
 ## 提交信息规范
 

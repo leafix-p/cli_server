@@ -24,12 +24,37 @@ const api = {
   getBootstrap: (): Promise<unknown> => ipcRenderer.invoke("desktop:bootstrap"),
   /** 打开「连接」管理窗口（本地引擎 / 远程服务） */
   openConnections: (): Promise<void> => ipcRenderer.invoke("desktop:open-connections"),
-  /** 在鼠标位置弹出桌面端应用菜单（标题栏的菜单按钮） */
+  /** 旧版原生应用菜单弹出（标题栏的菜单按钮；页面优先使用自绘菜单 getAppMenu/runAppMenuAction） */
   openMenu: (): Promise<void> => ipcRenderer.invoke("desktop:open-menu"),
+  /** 取标题栏应用菜单的项目数据（用于页面内按 opencode 菜单规范自绘） */
+  getAppMenu: (): Promise<unknown> => ipcRenderer.invoke("desktop:app-menu"),
+  /** 执行自绘应用菜单项目的动作 id */
+  runAppMenuAction: (id: string): Promise<void> => ipcRenderer.invoke("desktop:app-menu-action", id),
   /** 关于窗口的桌面端运行信息（运行环境、当前连接、引擎、数据目录与窗口偏好） */
   getAboutInfo: (): Promise<unknown> => ipcRenderer.invoke("desktop:about-info"),
   /** 把 Web 控制台实际使用的深浅主题告诉主进程，用来同步标题栏控制按钮与窗口底色 */
   setTheme: (theme: "dark" | "light"): void => ipcRenderer.send("desktop:page-theme", theme),
+  /** 监听桌面设置窗口切换的亮暗主题；返回取消监听的函数 */
+  onThemeChanged: (callback: (theme: "dark" | "light") => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, theme: unknown) => {
+      if (theme === "dark" || theme === "light") callback(theme);
+    };
+    ipcRenderer.on("desktop:theme-changed", listener);
+    return () => ipcRenderer.removeListener("desktop:theme-changed", listener);
+  },
+  /** 监听桌面设置窗口修改的界面/终端字体；返回取消监听的函数 */
+  onFontsChanged: (callback: (fonts: { ui: string; term: string }) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, fonts: unknown) => {
+      if (!fonts || typeof fonts !== "object") return;
+      const value = fonts as { ui?: unknown; term?: unknown };
+      callback({
+        ui: typeof value.ui === "string" ? value.ui : "",
+        term: typeof value.term === "string" ? value.term : "",
+      });
+    };
+    ipcRenderer.on("desktop:fonts-changed", listener);
+    return () => ipcRenderer.removeListener("desktop:fonts-changed", listener);
+  },
   /** 同步当前活动会话的实时窗口标题（会话名称 + 终端 OSC 0/2 窗口标题），用于原生窗口标题 */
   setWindowTitle: (title: string): void => ipcRenderer.send("desktop:set-title", title),
   /**

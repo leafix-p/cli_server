@@ -99,7 +99,7 @@ function canListen(port: number): Promise<boolean> {
  * 内嵌 CLI Server 引擎的生命周期管理。
  *
  * 渲染层只负责显示，引擎由主进程拉起、探测、记录日志并在桌面端退出时关闭。引擎本身是独立的 CLI Server
- * broker 进程，因此 CLI、MCP、其他浏览器页面仍然能像连接普通 serve 一样接入它。
+ * broker 进程，因此 MCP、HTTP 客户端和其他桌面连接仍能接入它。
  */
 export class EmbeddedEngine extends EventEmitter {
   private child: ChildProcess | null = null;
@@ -182,10 +182,10 @@ export class EmbeddedEngine extends EventEmitter {
     const node = existsSync(runtime) ? runtime : process.env.CLI_SERVER_DESKTOP_NODE || "node";
     const entry = path.join(this.rootDir, "dist", "index.js");
     if (!existsSync(entry)) {
-      throw new EngineError(`未找到内嵌引擎入口：${entry}`, "开发环境请先在项目根目录运行 npm run build；打包版本请重新安装桌面端。");
+      throw new EngineError(`未找到内嵌引擎入口：${entry}`, "开发环境请先在项目根目录运行 npm run desktop:assets；打包版本请重新安装桌面端。");
     }
     if (!existsSync(path.join(this.rootDir, "public", "index.html"))) {
-      throw new EngineError(`未找到内嵌控制台资源：${path.join(this.rootDir, "public", "index.html")}`, "请先构建 Web 控制台（npm run build）。");
+      throw new EngineError(`未找到桌面渲染器资源：${path.join(this.rootDir, "public", "index.html")}`, "请先构建桌面渲染器与内嵌引擎（npm run desktop:assets）。");
     }
     return { node, entry };
   }
@@ -243,7 +243,7 @@ export class EmbeddedEngine extends EventEmitter {
       const health = await fetchHealth(port, 900);
       this.assertStartActive(token);
       if (health === "ttyhub") {
-        // 本机已有同款 broker（例如用户先跑了 serve）：token 对得上就直接复用，不重复拉起。
+        // 本机已有同款内嵌引擎：token 对得上就直接复用，不重复拉起。
         const tokenOk = await verifyToken(port, secretToken);
         this.assertStartActive(token);
         if (tokenOk) {

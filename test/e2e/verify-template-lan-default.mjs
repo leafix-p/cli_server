@@ -13,7 +13,7 @@
  *    - 目录 lan.available=false 且带原因；默认仍是当前访问地址；
  *    - 选局域网/自定义且留空 → 明确提示无法自动使用 + 如何用 --bind 0.0.0.0，不生成配置、禁用复制。
  *
- * 运行：node test/e2e/verify-template-lan-default.mjs（运行前需 npm run build 生成 dist/public）
+ * 运行：node test/e2e/verify-template-lan-default.mjs（运行前需 npm run desktop:assets 生成 dist/public）
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";

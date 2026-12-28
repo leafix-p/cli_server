@@ -1,4 +1,4 @@
-// 构建同步校验：确保 Web 控制台、引擎与桌面端的构建产物都来自最新源码，
+// 构建同步校验：确保桌面渲染器、内嵌引擎与桌面端的构建产物都来自最新源码，
 // 并阻止把旧 Web / 旧引擎打进桌面便携目录、安装版或同版本产物。
 // 任一检查失败都会抛出 Error，由调用脚本打印并以非零退出码结束。
 // 特殊场景（例如显式用 --web/--dist 指向临时构建目录）可设 CLI_SERVER_DESKTOP_SKIP_SYNC_CHECK=1 跳过。
@@ -90,7 +90,7 @@ export function assertSameTree(leftDir, rightDir, { label, leftName, rightName, 
 
 /**
  * 读取桌面端版本信息：
- * - version（base）：三段基础版本，也是对外发布版本（如 0.1.2），用于界面、CLI、发布目录、安装包/便携包文件名与文件版本；
+ * - version（base）：三段基础版本，也是对外发布版本（如 0.1.2），用于界面、内嵌引擎、发布目录、安装包/便携包文件名与文件版本；
  * - versionSuffix：正整数内部小版本号，每次重新打包递增（如 1、2、3…）；
  * - full：内部构建版本（基础版本 + "." + 后缀小版本，如 0.1.2.2），仅用于内部标识；
  * 发布时去除小版本号，对外一律使用基础版本。
@@ -184,20 +184,20 @@ export function assertPackageInputs({ repoRoot, desktopDir, stage }) {
   }
   assertVersionConsistency({ desktopDir });
   assertFresh({
-    label: "Web 控制台产物",
+    label: "桌面渲染器产物",
     sources: [
       path.join(repoRoot, "web"),
       path.join(repoRoot, "vite.config.ts"),
       path.join(desktopDir, "shared", "connections-core.js"),
     ],
     buildFile: path.join(repoRoot, "public", "index.html"),
-    hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
+    hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",
   });
   assertFresh({
     label: "引擎产物",
     sources: [path.join(repoRoot, "src")],
     buildFile: path.join(repoRoot, "dist", "index.js"),
-    hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
+    hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",
   });
   assertFresh({
     label: "桌面端产物",
@@ -206,7 +206,7 @@ export function assertPackageInputs({ repoRoot, desktopDir, stage }) {
     hint: "请先运行 npm run desktop:build，或直接运行 npm run desktop:release。",
   });
   assertSameTree(path.join(stage, "public"), path.join(repoRoot, "public"), {
-    label: "broker 暂存目录的 Web 产物不是最新构建",
+    label: "broker 暂存目录的桌面渲染器产物不是最新构建",
     leftName: "desktop/build/broker/public",
     rightName: "public",
     hint: "请先运行 npm run desktop:assemble，或直接运行 npm run desktop:release。",
@@ -228,23 +228,23 @@ export function assertInstallerInputs({ repoRoot, desktopDir, prepackagedDir }) 
   const { base: baseVersion } = readDesktopVersionInfo(desktopDir);
   assertVersionConsistency({ desktopDir });
   assertFresh({
-    label: "Web 控制台产物",
+    label: "桌面渲染器产物",
     sources: [
       path.join(repoRoot, "web"),
       path.join(repoRoot, "vite.config.ts"),
       path.join(desktopDir, "shared", "connections-core.js"),
     ],
     buildFile: path.join(repoRoot, "public", "index.html"),
-    hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
+    hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",
   });
   assertFresh({
     label: "引擎产物",
     sources: [path.join(repoRoot, "src")],
     buildFile: path.join(repoRoot, "dist", "index.js"),
-    hint: "请先运行 npm run build，或直接运行 npm run desktop:release 完成整条同步链路。",
+    hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",
   });
   assertSameTree(path.join(prepackagedDir, "resources", "broker", "public"), path.join(repoRoot, "public"), {
-    label: "待生成安装版的便携目录未包含最新 Web 产物",
+    label: "待生成安装版的便携目录未包含最新桌面渲染器产物",
     leftName: "release 便携目录/resources/broker/public",
     rightName: "public",
     hint: "请先运行 npm run desktop:assemble && npm run desktop:package 重新生成便携目录，或直接运行 npm run desktop:release。",

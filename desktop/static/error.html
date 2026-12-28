@@ -6,40 +6,42 @@
   <title>CLI Server — 连接未就绪</title>
   <style>
     :root {
-      --bg: #0d1012;
-      --bg-soft: #15191b;
-      --panel: rgba(255, 255, 255, 0.025);
-      --text: #f2f4f3;
-      --text-2: #b3bcba;
-      --text-3: #7f8b88;
-      --line: rgba(255, 255, 255, 0.09);
-      --line-strong: rgba(255, 255, 255, 0.16);
-      --code-bg: rgba(0, 0, 0, 0.32);
-      --accent: #5eead4;
-      --accent-ink: #06231f;
-      --glow: rgba(45, 212, 191, 0.09);
-      --warn-bg: #fbbf24;
-      --warn-ink: #2b1a00;
-      --btn-hover: rgba(255, 255, 255, 0.08);
-      --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
-      --mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+      /* OpenCode 桌面端 oc-2 深色 */
+      --bg: #161616;
+      --bg-soft: #101010;
+      --panel: rgba(255, 255, 255, 0.04);
+      --text: #fafafa;
+      --text-2: #aeaeae;
+      --text-3: #808080;
+      --line: rgba(255, 255, 255, 0.1);
+      --line-strong: rgba(255, 255, 255, 0.2);
+      --code-bg: #101010;
+      --accent: #7698fd;
+      --accent-ink: #161616;
+      --glow: rgba(118, 152, 253, 0.1);
+      --warn-bg: #f2cf76;
+      --warn-ink: #161616;
+      --btn-hover: rgba(255, 255, 255, 0.06);
+      --font: "Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --mono: "OpenMono", "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
     }
     html[data-theme="light"] {
-      --bg: #f5f7f6;
-      --bg-soft: #ffffff;
-      --panel: rgba(16, 32, 29, 0.025);
-      --text: #13211e;
-      --text-2: #4b5b58;
-      --text-3: #788682;
-      --line: rgba(16, 32, 29, 0.1);
-      --line-strong: rgba(16, 32, 29, 0.18);
-      --code-bg: rgba(16, 32, 29, 0.045);
-      --accent: #0f766e;
+      /* OpenCode 桌面端 oc-2 浅色 */
+      --bg: #ffffff;
+      --bg-soft: #fafafa;
+      --panel: rgba(0, 0, 0, 0.03);
+      --text: #161616;
+      --text-2: #5c5c5c;
+      --text-3: #808080;
+      --line: rgba(0, 0, 0, 0.1);
+      --line-strong: rgba(0, 0, 0, 0.2);
+      --code-bg: #f2f2f2;
+      --accent: #3b5cf6;
       --accent-ink: #ffffff;
-      --glow: rgba(20, 184, 166, 0.08);
-      --warn-bg: #d97706;
-      --warn-ink: #ffffff;
-      --btn-hover: rgba(16, 32, 29, 0.06);
+      --glow: rgba(59, 92, 246, 0.06);
+      --warn-bg: #cb9f34;
+      --warn-ink: #161616;
+      --btn-hover: rgba(0, 0, 0, 0.04);
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
@@ -142,7 +144,7 @@
       gap: 8px;
       height: 40px;
       padding: 0 20px;
-      border-radius: 10px;
+      border-radius: 6px;
       border: 1px solid transparent;
       font: 600 14px/1 var(--font);
       letter-spacing: 0.01em;
@@ -151,8 +153,9 @@
     }
     button:active { transform: translateY(0.5px); }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    button.primary { background: var(--accent); color: var(--accent-ink); min-width: 112px; }
-    button.primary:hover { filter: brightness(1.05); }
+    /* 主按钮：oc-2 式墨色/纸色反相 */
+    button.primary { background: var(--text); color: var(--bg); min-width: 112px; }
+    button.primary:hover { opacity: 0.88; filter: none; }
     button.primary:disabled { opacity: 0.65; cursor: default; }
     button.secondary { background: transparent; color: var(--text); border-color: var(--line-strong); }
     button.secondary:hover { background: var(--btn-hover); }
@@ -173,7 +176,7 @@
       width: 100%;
       margin-top: 30px;
       border: 1px solid var(--line);
-      border-radius: 14px;
+      border-radius: 10px;
       background: var(--panel);
       overflow: hidden;
     }
@@ -223,7 +226,6 @@
   </style>
 </head>
 <body>
-  <div class="topbar"><img src="../assets/icon.png" alt="" draggable="false" /><strong>CLI Server</strong></div>
   <main>
     <section class="panel" role="alert" aria-live="assertive">
       <div class="mark" aria-hidden="true">

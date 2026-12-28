@@ -3,18 +3,18 @@
 本文件只记录仓库特有、容易踩坑的事实；通用规范以会话级指令为准。
 
 ## 项目结构与入口
-- Node.js 24+，根项目为 ESM TypeScript；CLI/HTTP/MCP 入口 `src/index.ts`，服务装配 `src/server/app.ts`；核心会话、游标、ring、journal、锁与租约在 `src/core/`；串口/PTY 适配器在 `src/adapters/`；会话生命周期、状态与自动重连在 `src/server/service.ts`；审计、事件、策略和 MCP 在 `src/server/`、`src/mcp/`。
-- `web/` 是 Vite + xterm 6 原生前端：`main.ts` 主逻辑、`window-tabs.ts` 应用内窗口、`agents.ts` 智能体面板、`connections.ts` 连接管理、`style.css`。Vite root 为 `web`、输出到 `public/`；`src/server/app.ts` 从**进程当前工作目录**下的 `public/` 提供 Web UI，因此启动/验证 broker 要在仓库根目录，改前端后要 `npm run build:web`。
+- Node.js 24+，根项目为 ESM TypeScript；桌面端内嵌引擎/HTTP/MCP 入口 `src/index.ts`，服务装配 `src/server/app.ts`；核心会话、游标、ring、journal、锁与租约在 `src/core/`；串口/PTY 适配器在 `src/adapters/`；会话生命周期、状态与自动重连在 `src/server/service.ts`；审计、事件、策略和 MCP 在 `src/server/`、`src/mcp/`。产品只发行 desktop 端，`src/` 与 `web/` 都是 desktop 内部组件。
+- `web/` 是 desktop 主窗口使用的内部渲染器源码：`main.ts` 主逻辑、`window-tabs.ts` 应用内窗口、`agents.ts` 智能体面板、`connections.ts` 连接管理、`style.css`。Vite root 为 `web`、输出到 `public/`；`src/server/app.ts` 从**进程当前工作目录**下的 `public/` 提供渲染器资源，因此启动/验证 broker 要在仓库根目录，改渲染器后要 `npm run desktop:renderer`。
 - `desktop/` 是 Windows Electron 桌面端：`src/main.ts` 主进程、`src/preload.ts`、`src/engine.ts` 内嵌 broker、`launcher/*.cs` 启动器/安装引导、`static/` 窗口页、`scripts/` 构建打包。`desktop/scripts/build.mjs` 把桌面 TS 编译为 CommonJS 到 `desktop/dist`；开发态优先使用 `desktop/build/broker` 暂存 broker（`desktop:assemble` 生成）。
 - `desktop/shared/connections-core.js`（及 `.d.ts`）同时被 `web/connections.ts` 和 `desktop/static/connections.html` 引用，是连接管理共享逻辑的单一来源；改动会同时影响两端，`sync-check` 也把它算作前端产物新鲜度来源。
 - 会话状态必须通过 `Session.setState` 变化才会触发事件、持久化和 WS 广播；`/ws/sessions/:id` 的 `init`/`state`/`chunk`（含 `sys` 连接事件）驱动网页标题栏 `.term-conn` 状态徽标和侧栏状态点，改状态逻辑时同时检查 `src/server/ws.ts` 与 `web/main.ts`。
 - 关于窗口统一由工作区 `#tabs` 内的 `aboutDialog` 承载：桌面应用菜单、侧栏「关于」、标题栏 i 按钮都打开同一个窗口；菜单通过 `desktop:about-info` 取桌面信息并触发 `#desktopAbout`。不要恢复独立的原生“关于”对话框（仅启动页/错误页保留 fallback）。
 
 ## 常用命令
-- 根项目：`npm install`；`npm run typecheck`；`npm test`；`npm run build`（= `build:cli` + `build:web`）；`npm run serve`。
+- 根项目：`npm install`；`npm run typecheck`；`npm test`；`npm run desktop:engine`（内嵌引擎）；`npm run desktop:renderer`（桌面渲染器）；`npm run desktop:assets`（两者）。不再提供通用 `build`、`serve` 或外部 CLI `bin`。
 - 单个测试：`npx vitest run test/xxx.test.ts`，加 `-t "名称"` 过滤用例；`vitest.config.ts` 只收集 `test/**/*.test.ts`，测试/hook 默认 15 秒超时。仓库没有 lint/formatter/CI 配置，以 `typecheck`、测试和相邻代码风格为准；文本统一 LF，仅 `.cmd`/`.ps1` 检出为 CRLF（`.gitattributes`）。
 - 桌面端：`npm run desktop:typecheck`；`npm run desktop:test`（会先重新编译 `desktop/dist`）；`npm run desktop:build`；`npm run desktop:assemble`；`npm run desktop:start`；`npm run desktop:package`；`npm run desktop:installer`；`npm run desktop:release -- [--force] [--with-tests] [--keep-intermediate]`。
-- 发布必须走 `npm run desktop:release`（或严格按 build → desktop:build → assemble → package → installer 顺序）；不要跳过前端构建手工拼装。`desktop:package` / `desktop:installer` 会校验 Web、引擎、桌面端与 broker 暂存目录是否最新，以及 `app.asar` 与版本是否一致，过期会直接失败。
+- 发布必须走 `npm run desktop:release`（或严格按 desktop:assets → desktop:build → assemble → package → installer 顺序）；不要跳过渲染器构建手工拼装。`desktop:package` / `desktop:installer` 会校验桌面渲染器、内嵌引擎、桌面端与 broker 暂存目录是否最新，以及 `app.asar` 与版本是否一致，过期会直接失败。
 
 ## 桌面端构建、版本与打包陷阱
 - 桌面端只支持 Windows x64 打包；前置需要仓库根和 `desktop/` 各自 `npm install`、.NET Framework 4.x `csc.exe`。首次打包依赖 `desktop/build/electron-cache`、`eb-cache`、`nsis-temp`。`release/desktop/v<version>/`（便携目录、zip、Setup、证书、`SHA256SUMS.txt`）、`dist/`、`public/`、`desktop/build/` 都被 `.gitignore` 忽略。
@@ -34,8 +34,9 @@
 - `.term-body` 的 padding 必须保持 0，padding 放在 `.xterm` 自身：FitAddon 读取父级 `.term-body` 的尺寸并自行扣除 `.xterm` 的 padding；改这两层会让终端尺寸算错。Terminal 的 `lineHeight` 必须保持 1（避免 TUI 块字符跨行出现黑线），`scrollback` 当前为 5000。
 - 会话连接状态不要只靠输入报错：服务端通过 `Session.setState` + WS `state` 推送 `reconnecting/running/failed/closed`，前端标题栏 `.term-conn` / `.term-conn-detail` 和侧栏 `li[data-state]` 需要同步更新；串口 `sys` 事件里的 `disconnected`/`reconnecting`/`connected`/`restore_failed` 提供断开原因和重试信息。
 - 实时保存（`web/live-save.ts`）不要改回每批 `createWritable({ keepExistingData: true })` + `close()`：每次都会复制整个文件并替换目标，日志变大后写入量按平方增长，Windows 上会以 `InvalidStateError`（state had changed since it was read from disk）中断。保持同一写入流、低频滚动提交、失败重建重放；桌面端退出收尾握手在 `desktop/src/preload.ts`（`desktop:before-quit`）与 `desktop/src/main.ts`（`flushRendererLiveSaves`）。
+- 会话设置（编辑）使用页面顶层模态弹窗（`showModal`），不参与 `window-tabs` 的窗口切换，关闭后保持当前终端；添加会话仍为工作区窗口；会话设置中的目录选择器作为上层模态弹窗，关闭后恢复为窗口形态。模态内的 Esc 需按层处理（先关自定义下拉或上层目录选择器，不能连带关闭下层的会话设置弹窗或后台窗口）；嵌套 modal 的第二个 `cancel` 事件在 Chrome 中可能 `cancelable=false`，需在 `keydown` 阶段拦截 Esc。旧对话框的异步 `close` 事件到达时若对话框已重新打开需忽略，避免清理新状态。
 
 ## 文档与仓库约定
 - [README.md](README.md) 只做简要介绍、核心特性、最短快速开始、文档导航、开发命令与目录速览；详细手册放 `docs/`，一篇一主题、kebab-case 文件名，并把新主题同时登记到 `docs/README.md` 与 README 文档导航（见 `docs/development.md`）。
-- 行为、API、CLI、配置、Web/桌面 UI 改动时同步对应文档（`docs/http-api.md`、`docs/configuration.md`、`docs/web-console.md`、`docs/desktop.md`、`docs/mcp*.md` 等）；不把本机绝对路径、真实 token、COM 口、profile 写进仓库文档，使用占位符（个人本地记录放 gitignored 的 `.ttyhub-local.md`）。
+- 行为、API、配置、内嵌引擎或桌面 UI 改动时同步对应文档（`docs/http-api.md`、`docs/configuration.md`、`docs/desktop.md`、`docs/mcp*.md` 等）；不把本机绝对路径、真实 token、COM 口、profile 写进仓库文档，使用占位符（个人本地记录放 gitignored 的 `.ttyhub-local.md`）。
 - `docs/design/` 与 `docs/superpowers/` 是设计历史/过程稿，部分内容与当前实现不一致（包括旧测试数量与旧截图）；以当前源码、脚本、测试与 `docs/` 现行手册为准。修改前看 `git status`/`git diff`，保留工作区已有未提交改动；不要提交 `dist/`、`public/`、`release/`、`desktop/build/`、`.ttyhub/`、`tmp*/`、`*.log` 和 `.ttyhub-local.md`。

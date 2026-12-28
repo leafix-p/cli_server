@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("CLI Server 独立桌面控制台")]
 [assembly: AssemblyProduct("CLI Server")]
 [assembly: AssemblyCompany("CLI Server")]
-[assembly: AssemblyVersion("0.1.2")]
-[assembly: AssemblyFileVersion("0.1.2")]
+[assembly: AssemblyVersion("0.1.3")]
+[assembly: AssemblyFileVersion("0.1.3")]
 
 namespace CliServerDesktop
 {

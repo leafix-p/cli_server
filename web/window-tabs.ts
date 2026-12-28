@@ -3,10 +3,14 @@
  *
  * - 所有 dialog.sheet（关闭会话的模态确认弹窗除外）在初始化时移入 #tabs，套用会话标签的 .tab 外框，并注入统一标题栏；
  * - 打开时使用非模态 dialog.show()，同一时间只显示一个窗口，可与终端会话标签来回切换；
- * - 侧栏「智能体接入」下方提供入口菜单：「添加会话」「智能体接入」强制固定；系统设置、关于、
- *   连接管理、会话设置可按「更多」折叠区里的图钉固定到侧栏；MCP 连接不常驻侧栏，仅由会话卡片的
- *   「MCP」按钮打开（标题带当前会话名）；其余已打开窗口临时列出，关闭即收起；
- *   Esc / 关闭按钮 / 关闭事件都会回到最近使用的目标。
+ * - 会话设置例外：编辑已打开会话时以页面顶层模态弹窗（showModal）覆盖显示，不切走当前终端/窗口；
+ *   它的工作目录选择器也作为上层模态弹窗。对话框暂时切到模态形态时移除 .window-tab 类并移出 #tabs，
+ *   关闭后再恢复为工作区窗口形态（供「添加会话」继续使用）；
+ * - 侧栏「智能体接入」下方提供入口菜单：「添加会话」「智能体接入」强制固定；系统设置、连接管理可按
+ *   「更多」折叠区里的图钉固定到侧栏；未固定的入口收在「更多」中，点开后临时移到外层并从「更多」
+ *   移出，关闭后收起回「更多」；会话设置只由会话卡片的设置按钮以模态弹窗打开，关于合并在系统设置
+ *   弹窗内，均不进入侧栏入口；MCP 连接不常驻侧栏，仅由会话卡片的「MCP」按钮打开（标题带当前会话名）；
+ *   其余已打开窗口临时列出，关闭即收起；Esc / 关闭按钮 / 关闭事件都会回到最近使用的目标。
  */
 
 type WindowHistoryEntry =
@@ -17,7 +21,7 @@ interface WindowRegistryEntry {
   title: HTMLElement;
 }
 
-type PinnableId = "session-settings" | "connections" | "settings" | "about";
+type PinnableId = "connections" | "settings";
 
 interface PinnableEntry {
   id: PinnableId;
@@ -35,21 +39,14 @@ export interface WindowTabsOptions {
   isDesktop: () => boolean;
   openConnections: () => void;
   openSettings: () => void;
-  openAbout: () => void;
-  openSessionSettings: () => void;
-  canOpenSessionSettings: () => boolean;
 }
 
 const PIN_STORAGE_KEY = "ttyhub.sidebar.pinned";
 
-const ICON_SESSION =
-  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="m7.5 9.5 3 2.8-3 2.8M13 15.2h3.5"/></svg>';
 const ICON_MCP =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3v4M15 3v4M7 7h10v3.5a5 5 0 0 1-10 0V7ZM12 15.5V21"/></svg>';
 const ICON_SETTINGS =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h9M17 17h3"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>';
-const ICON_ABOUT =
-  '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.2"/><circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none"/></svg>';
 const ICON_CONNECTIONS =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16.5V20"/><path d="M8.2 10.5a4.6 4.6 0 0 1 7.6 0M10.2 12.4a2 2 0 0 1 3.6 0"/></svg>';
 const ICON_WINDOW =
@@ -63,7 +60,7 @@ const ICON_MORE =
 const ICON_CARET =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8.5 10 3.5 3.5L15.5 10"/></svg>';
 
-const PINNABLE_IDS: PinnableId[] = ["session-settings", "connections", "settings", "about"];
+const PINNABLE_IDS: PinnableId[] = ["connections", "settings"];
 
 const registry = new Map<HTMLDialogElement, WindowRegistryEntry>();
 const history: WindowHistoryEntry[] = [];
@@ -241,16 +238,6 @@ function pinnableEntries(): PinnableEntry[] {
   const opts = options;
   return [
     {
-      id: "session-settings",
-      label: "会话设置",
-      icon: ICON_SESSION,
-      dialogId: "sessionDialog",
-      unavailableHint: "先打开一个可编辑的会话",
-      visible: () => true,
-      canOpen: () => opts.canOpenSessionSettings(),
-      open: () => opts.openSessionSettings(),
-    },
-    {
       id: "connections",
       label: "连接管理",
       icon: ICON_CONNECTIONS,
@@ -270,16 +257,6 @@ function pinnableEntries(): PinnableEntry[] {
       canOpen: () => true,
       open: () => opts.openSettings(),
     },
-    {
-      id: "about",
-      label: "关于",
-      icon: ICON_ABOUT,
-      dialogId: "aboutDialog",
-      unavailableHint: "当前不可用",
-      visible: () => true,
-      canOpen: () => true,
-      open: () => opts.openAbout(),
-    },
   ];
 }
 
@@ -288,19 +265,15 @@ function entryDialog(entry: PinnableEntry): HTMLDialogElement | null {
   return dialog && registry.has(dialog) ? dialog : null;
 }
 
-/** 会话设置与「添加会话」共用 sessionDialog：只有编辑态才算「会话设置」已打开 */
+/** 只有仍处于工作区窗口形态且打开的对话框才算窗口入口已打开（模态弹窗不进入窗口列表） */
 function entryIsOpen(entry: PinnableEntry): boolean {
   const dialog = entryDialog(entry);
-  if (!dialog || !dialog.open) return false;
-  if (entry.id === "session-settings") return dialog.dataset.windowMode === "edit";
-  return true;
+  return Boolean(dialog && dialog.open && dialog.classList.contains("window-tab"));
 }
 
 function entryIsActive(entry: PinnableEntry): boolean {
   const dialog = entryDialog(entry);
-  if (!dialog || activeDialog !== dialog) return false;
-  if (entry.id === "session-settings") return dialog.dataset.windowMode === "edit";
-  return true;
+  return Boolean(dialog && dialog.classList.contains("window-tab") && activeDialog === dialog);
 }
 
 function iconSpan(icon: string): HTMLSpanElement {
@@ -321,7 +294,12 @@ function setButtonActive(button: HTMLElement | null, active: boolean): void {
 /** 「添加会话」「智能体接入」强制固定：只同步选中态，不提供固定/关闭按钮 */
 function syncForcedEntries(): void {
   const sessionDialog = dialogById("sessionDialog");
-  const addActive = Boolean(sessionDialog && activeDialog === sessionDialog && sessionDialog.dataset.windowMode !== "edit");
+  const addActive = Boolean(
+    sessionDialog &&
+      sessionDialog.classList.contains("window-tab") &&
+      activeDialog === sessionDialog &&
+      sessionDialog.dataset.windowMode !== "edit",
+  );
   setButtonActive(document.getElementById("addSession"), addActive);
   setButtonActive(document.getElementById("openAgents"), activeDialog?.id === "agentsDialog");
 }
@@ -486,26 +464,27 @@ function renderSidebarNav(): void {
     );
   }
 
-  // 3. 其它已打开窗口（目录选择 / 确认 / 实时保存提示等）：只作为临时切换项
+  // 3. 其它已打开窗口（目录选择 / 确认 / 实时保存提示等）：只作为临时切换项；模态弹窗不进入工作区窗口列表
   for (const dialog of Array.from(registry.keys())) {
-    if (!dialog.open || represented.has(dialog)) continue;
+    if (!dialog.open || !dialog.classList.contains("window-tab") || represented.has(dialog)) continue;
     nav.appendChild(createDynamicRow(dialog));
   }
 
-  // 4. 「更多」折叠区：默认收起，展开后列出全部可固定入口并支持图钉固定/取消固定
-  if (entries.length === 0) return;
+  // 4. 「更多」折叠区只列出未固定且当前未打开的入口：已固定的只在外层；未固定但已打开的已临时显示在外层，不再重复列出
+  const moreEntries = entries.filter((entry) => !pinned.has(entry.id) && !entryIsOpen(entry));
+  if (moreEntries.length === 0) return;
   nav.appendChild(createMoreRow());
   if (!moreExpanded) return;
   const moreList = document.createElement("div");
   moreList.id = "toolMoreList";
   moreList.className = "tool-more-list";
-  for (const entry of entries) {
+  for (const entry of moreEntries) {
     moreList.appendChild(
       createEntryRow({
         entry,
-        active: entryIsActive(entry),
-        open: entryIsOpen(entry),
-        isPinned: pinned.has(entry.id),
+        active: false,
+        open: false,
+        isPinned: false,
         inMore: true,
       }),
     );
@@ -514,7 +493,7 @@ function renderSidebarNav(): void {
 }
 
 function activateDialog(dialog: HTMLDialogElement): void {
-  if (!registry.has(dialog)) return;
+  if (!registry.has(dialog) || !dialog.classList.contains("window-tab")) return;
   renderTitle(dialog);
   if (!dialog.open) dialog.show();
   const tabs = tabsEl();
@@ -556,6 +535,8 @@ function restorePreviousTarget(): void {
 }
 
 function handleDialogClosed(dialog: HTMLDialogElement): void {
+  // close 事件是异步派发的：若对话框在事件到达前已被重新打开，不能把新状态当成关闭清理
+  if (dialog.open) return;
   dialog.classList.remove("active");
   const wasActive = activeDialog === dialog;
   if (wasActive) activeDialog = null;
@@ -571,6 +552,8 @@ function handleDialogClosed(dialog: HTMLDialogElement): void {
 
 function handleKeydown(ev: KeyboardEvent): void {
   if (ev.key !== "Escape" || ev.isComposing || ev.defaultPrevented) return;
+  // 有顶层模态弹窗（会话设置/目录选择/关闭确认等）打开时，Esc 只由该弹窗处理，不能关闭后台窗口
+  if (document.querySelector("dialog.sheet[open]:not(.window-tab)")) return;
   const dialog = activeDialog;
   if (!dialog) return;
   const cancel = new Event("cancel", { cancelable: true });
@@ -601,6 +584,31 @@ export function initWindowTabs(nextOptions: WindowTabsOptions): void {
 /** 在工作区中以会话式窗口打开（或切回）一个面板 */
 export function openWindowTab(dialog: HTMLDialogElement): void {
   activateDialog(dialog);
+}
+
+/**
+ * 把已登记对话框从工作区窗口切到页面顶层模态弹窗形态（移出 #tabs、隐藏窗口顶栏）。
+ * 调用前应确保对话框已关闭；打开动作由调用方通过 showModal() 完成。
+ */
+export function detachDialogAsModal(dialog: HTMLDialogElement): void {
+  if (!registry.has(dialog)) return;
+  dialog.classList.remove("tab", "window-tab", "active");
+  dialog.classList.add("sheet-modal");
+  if (dialog.parentElement !== document.body) document.body.appendChild(dialog);
+  if (activeDialog === dialog) activeDialog = null;
+  renderSidebarNav();
+  updateEmptyState();
+}
+
+/** 把切到模态形态的对话框恢复为工作区窗口（不打开），供「添加会话」等工作区窗口继续使用 */
+export function attachDialogAsWindow(dialog: HTMLDialogElement): void {
+  if (!registry.has(dialog)) return;
+  dialog.classList.remove("sheet-modal");
+  dialog.classList.add("tab", "window-tab");
+  const tabs = tabsEl();
+  if (tabs && dialog.parentElement !== tabs) tabs.appendChild(dialog);
+  renderSidebarNav();
+  updateEmptyState();
 }
 
 /** 关闭指定窗口 */

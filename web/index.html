@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <meta name="theme-color" id="themeColor" content="#131313" />
+  <meta name="theme-color" id="themeColor" content="#161616" />
   <title>CLI Server</title>
   <link rel="stylesheet" href="/style.css" />
   <script>
@@ -25,22 +25,47 @@
       const light = stored ? stored === "light" : matchMedia("(prefers-color-scheme: light)").matches;
       document.documentElement.dataset.theme = light ? "light" : "dark";
       const meta = document.getElementById("themeColor");
-      if (meta) meta.setAttribute("content", light ? "#ffffff" : "#131313");
+      if (meta) meta.setAttribute("content", light ? "#ffffff" : "#161616");
+      // 首屏前应用已保存的界面字体，避免刷新时先闪默认字体；终端字体在 main.ts 中应用到 xterm。
+      try {
+        const rawUiFont = localStorage.getItem("ttyhub.uiFont");
+        if (rawUiFont) {
+          const cleaned = rawUiFont.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
+          if (cleaned) {
+            const generic = new Set([
+              "serif", "sans-serif", "monospace", "cursive", "fantasy",
+              "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded",
+              "emoji", "math", "fangsong",
+            ]);
+            const parts = cleaned
+              .split(",")
+              .map((part) => {
+                let name = part.trim();
+                if (!name) return "";
+                if (/^".*"$/.test(name) || /^'.*'$/.test(name)) name = name.slice(1, -1).trim();
+                if (!name) return "";
+                if (generic.has(name.toLowerCase())) return name;
+                return '"' + name.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+              })
+              .filter(Boolean);
+            if (parts.length) {
+              document.documentElement.style.setProperty(
+                "--font-ui",
+                parts.join(", ") +
+                  ', "Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif',
+              );
+            }
+          }
+        }
+      } catch {
+        /* 存不住或无 localStorage 时使用默认界面字体 */
+      }
     })();
   </script>
 </head>
 <body>
-  <!-- 桌面端专属原生标题栏：仅当 main.ts 检测到 window.cliServerDesktop 时显示，浏览器访问不渲染 -->
+  <!-- 桌面端专属原生标题栏：仅当 main.ts 检测到 window.cliServerDesktop 时显示 -->
   <div id="desktopTitlebar" class="desktop-only desktop-titlebar">
-    <span class="desktop-title-brand">
-      <span class="desktop-title-mark" aria-hidden="true">›_</span>
-      <strong>CLI Server</strong>
-    </span>
-    <button id="desktopProfile" class="desktop-profile" type="button" title="切换本地引擎或远程服务" aria-haspopup="dialog">
-      <span class="desktop-profile-dot" aria-hidden="true"></span>
-      <span id="desktopProfileLabel">本地引擎</span>
-      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4.2 6.2 8 10l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-    </button>
     <button id="desktopMenu" class="desktop-title-icon" type="button" title="应用菜单" aria-label="打开应用菜单" aria-haspopup="menu">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7.5h14M5 12h14M5 16.5h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
     </button>
@@ -54,34 +79,8 @@
         <path d="M20.4 14.8a8.6 8.6 0 0 1-11.2-11 8.6 8.6 0 1 0 11.2 11Z" />
       </svg>
     </button>
-    <button id="desktopAbout" class="desktop-title-icon desktop-title-about" type="button" title="关于 CLI Server" aria-label="关于 CLI Server" aria-haspopup="dialog" aria-controls="aboutDialog">
-      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7" />
-        <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        <circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none" />
-      </svg>
-    </button>
   </div>
   <header>
-    <span class="brand">
-      <span class="brand-mark" aria-hidden="true">›_</span>
-      <strong>CLI Server</strong>
-    </span>
-    <button
-      id="aboutBtn"
-      class="about-link"
-      type="button"
-      title="关于 CLI Server"
-      aria-label="关于 CLI Server"
-      aria-haspopup="dialog"
-      aria-controls="aboutDialog"
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7" />
-        <path d="M12 11v5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
-        <circle cx="12" cy="7.9" r="1.05" fill="currentColor" stroke="none" />
-      </svg>
-    </button>
     <span class="spacer"></span>
     <span id="status" class="status-chip">未登录</span>
     <button id="themeToggle" class="icon-btn" type="button" title="切换到浅色模式" aria-label="切换到浅色模式">
@@ -119,7 +118,7 @@
     </div>
   </section>
 
-  <!-- 仅桌面端自动取得会话失败时显示；不含 token 输入框或登录按钮，浏览器 Web 控制台永远不会显示它 -->
+  <!-- 仅桌面端自动取得会话失败时显示；独立浏览器控制台入口已取消 -->
   <section id="desktopAuthError" class="desktop-auth-error" role="alert" hidden>
     <div class="login-card">
       <h1>暂时无法进入桌面端</h1>
@@ -156,7 +155,6 @@
     <main id="tabs">
       <section id="emptyGuide" class="empty-guide" aria-labelledby="emptyGuideTitle">
         <div class="empty-guide-card">
-          <p class="empty-guide-eyebrow">CLI Server</p>
           <h2 id="emptyGuideTitle">开始使用</h2>
           <p class="empty-guide-sub">打开一个串口或本地终端，或把会话接入到你的智能体。</p>
           <ol class="empty-guide-steps">
@@ -178,7 +176,7 @@
             <button type="button" id="emptyOpenAgents" class="ghost">智能体接入</button>
             <button type="button" id="emptyOpenUsage" class="ghost">查看详细用法文档</button>
           </div>
-          <p class="empty-guide-doc">需要完整步骤、快捷键、CLI 命令、MCP 工具与排错说明？点击「查看详细用法文档」。</p>
+          <p class="empty-guide-doc">需要完整步骤、快捷键、桌面端入口、MCP 工具与排错说明？点击「查看详细用法文档」。</p>
         </div>
       </section>
     </main>
@@ -390,10 +388,114 @@
     <div class="sheet-form">
       <div class="sheet-head">
         <h2 id="settingsTitle">系统设置</h2>
-        <p class="sheet-sub">配置 broker 的技术设置；保存后立即生效并写入配置文件</p>
+        <p class="sheet-sub">配置界面外观、broker 的技术设置与关于信息；技术设置保存后立即生效并写入配置文件</p>
       </div>
+      <section id="settingsAppearance" class="settings-group settings-appearance" aria-labelledby="settingsAppearanceTitle">
+        <h3 id="settingsAppearanceTitle" class="settings-group-title">外观</h3>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-label" id="settingsThemeLabel">亮暗主题</span>
+              <div class="setting-desc">在暗色与亮色外观之间切换，立即生效并记住到当前浏览器。</div>
+            </div>
+            <button type="button" id="settingsThemeSwitch" class="theme-switch" role="switch" aria-checked="false" aria-labelledby="settingsThemeLabel">
+              <span class="theme-switch-track" aria-hidden="true"><span class="theme-switch-thumb"></span></span>
+              <span class="theme-switch-value" id="settingsThemeValue">暗色</span>
+            </button>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <label class="setting-label" for="settingsUiFont">界面字体</label>
+              <div class="setting-desc">影响界面文字显示（可填多个字体，用逗号分隔）；留空恢复默认界面字体。</div>
+            </div>
+            <input id="settingsUiFont" class="setting-control setting-text-input" type="text" list="uiFontSuggestions" placeholder="默认界面字体" maxlength="120" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <label class="setting-label" for="settingsTermFont">终端字体</label>
+              <div class="setting-desc">仅影响终端内显示的文字，与界面字体分开设置；留空恢复默认终端字体。</div>
+            </div>
+            <input id="settingsTermFont" class="setting-control setting-text-input" type="text" list="termFontSuggestions" placeholder="默认终端字体" maxlength="120" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+      </section>
       <div id="settingsBody" class="settings-body"></div>
       <div id="settingsErr" class="err" role="status" aria-live="polite"></div>
+      <section id="settingsAbout" class="settings-group settings-about" aria-labelledby="settingsAboutName">
+        <div class="about-head">
+          <span class="about-mark" aria-hidden="true">›_</span>
+          <div class="about-heading">
+            <h2 id="settingsAboutName">CLI Server</h2>
+            <p class="sheet-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
+          </div>
+        </div>
+        <dl class="about-facts">
+          <div class="about-fact">
+            <dt>版本</dt>
+            <dd id="settingsAboutVersion">—</dd>
+          </div>
+          <div class="about-fact">
+            <dt>运行方式</dt>
+            <dd id="settingsAboutRuntime">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>运行环境</dt>
+            <dd id="settingsAboutRuntimeEnv">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>当前连接</dt>
+            <dd id="settingsAboutConnection">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>内嵌引擎</dt>
+            <dd id="settingsAboutEngine">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>数据目录</dt>
+            <dd id="settingsAboutDataDir">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>关闭窗口时</dt>
+            <dd id="settingsAboutCloseAction">—</dd>
+          </div>
+          <div class="about-fact" data-settings-desktop-fact hidden>
+            <dt>窗口透明度</dt>
+            <dd id="settingsAboutOpacity">—</dd>
+          </div>
+        </dl>
+        <section class="about-repo" aria-labelledby="settingsAboutUsageTitle">
+          <div class="about-repo-text">
+            <h3 id="settingsAboutUsageTitle">详细用法文档</h3>
+            <p>会话操作、终端搜索、智能体接入与常用命令速查。</p>
+          </div>
+          <button type="button" id="settingsAboutOpenUsage" class="about-repo-link" title="打开详细用法文档">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path d="M3.5 1.5h6.2L13 4.8v9.7H3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              <path d="M9.7 1.5v3.3H13M5.8 8h4.4M5.8 10.6h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>查看详细用法文档</span>
+          </button>
+        </section>
+        <section class="about-repo" aria-labelledby="settingsAboutRepoTitle">
+          <div class="about-repo-text">
+            <h3 id="settingsAboutRepoTitle">GitHub 仓库</h3>
+            <p>查看源码、更新日志与问题反馈。</p>
+          </div>
+          <a
+            class="about-repo-link"
+            href="https://github.com/leafix-p/cli_server"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="在 GitHub 查看 CLI Server 仓库"
+            aria-label="在 GitHub 查看 CLI Server 仓库"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor" stroke="none" />
+            </svg>
+            <span>leafix-p/cli_server</span>
+          </a>
+        </section>
+      </section>
       <div class="sheet-foot settings-foot">
         <span id="settingsSaved" class="hint settings-saved" role="status" aria-live="polite"></span>
         <button type="button" class="primary" data-close>完成</button>
@@ -746,7 +848,7 @@
     </div>
   </dialog>
 
-  <!-- 连接管理（桌面端）：本机引擎与远程服务，应用内会话式窗口；浏览器访问时入口不可见 -->
+  <!-- 连接管理（桌面端）：本机引擎与远程服务，应用内会话式窗口；未注入桌面桥接时入口不可见 -->
   <dialog id="connectionsDialog" class="sheet connections-sheet" aria-labelledby="connectionsTitle" data-window-title="连接管理">
     <div class="sheet-form connections-shell">
       <div class="sheet-head">
@@ -835,8 +937,8 @@
             <li><strong>会话内搜索</strong>：按 <code>Ctrl+F</code>（macOS 为 <code>Cmd+F</code>）或点菜单「搜索」，终端底部显示搜索栏；有选中文本时自动带入选中内容。输入即查找并高亮当前匹配，<code>Enter</code> / <code>Shift+Enter</code> 切换下一个/上一个，点 <code>×</code> 或按 <code>Esc</code> 关闭并回到终端。</li>
             <li><strong>图片粘贴</strong>：Windows 下 Claude Code 等工具可直接按 <code>Alt+V</code>，终端会把组合键原样转发给程序，由程序读取剪贴板图片。</li>
             <li><strong>导出日志</strong>：标签工具栏「导出日志」下载本会话 <code>out</code> 方向历史的文本文件（按 seq 顺序，UTF-8 解码）。</li>
-            <li><strong>实时保存</strong>：浏览器支持 File System Access 且页面从 <code>localhost</code>/<code>https</code> 打开时，可把历史与后续输出持续写入本地文件；局域网 <code>http://IP:8848</code> 下请改用「导出日志」。</li>
-            <li><strong>网页连接断开</strong>：页面会自动按 500ms 起、上限 10 秒的指数退避重新订阅并回放快照，也可点「重新连接」手动触发。</li>
+            <li><strong>实时保存</strong>：桌面端会把历史与后续输出持续写入本地文件；远程连接环境不支持时请改用「导出日志」。</li>
+            <li><strong>连接断开</strong>：页面会自动按 500ms 起、上限 10 秒的指数退避重新订阅并回放快照，也可点「重新连接」手动触发。</li>
           </ul>
         </section>
         <section>
@@ -850,25 +952,22 @@
           </ul>
         </section>
         <section>
-          <h3>4. 常用命令行</h3>
-          <pre><code>node dist/index.js serve --bind 127.0.0.1 --port 8848
-node dist/index.js create serial COM11 -b 115200 --data-bits 8 --stop-bits 1 --parity none
-node dist/index.js create shell --shell pwsh -a -NoProfile
-node dist/index.js ls
-node dist/index.js read &lt;id&gt;
-node dist/index.js send &lt;id&gt; "命令"
-node dist/index.js token
-node dist/index.js mcp --url http://127.0.0.1:8848 --token &lt;token&gt;</code></pre>
-          <p class="usage-doc-note">Windows 也可直接用项目根目录的 <code>run.cmd</code> 启动；<code>run.cmd -Status</code> 查看状态、<code>run.cmd -Stop</code> 停止。</p>
+          <h3>4. 桌面端快捷入口</h3>
+          <ul>
+            <li><strong>应用菜单</strong>：点击标题栏左上角菜单按钮，可新建会话、管理连接、打开设置与日志、切换全屏或退出桌面端。</li>
+            <li><strong>连接管理</strong>：从侧栏「连接管理」、应用菜单或 <code>Ctrl+Shift+O</code> 打开，用于切换本地内嵌引擎与远程桌面服务。</li>
+            <li><strong>设置</strong>：按 <code>Ctrl+,</code> 或从应用菜单打开，可调整主题、字体、默认终端、默认工作目录、窗口透明度并查看关于信息。</li>
+            <li><strong>退出与保活</strong>：关闭窗口时可按设置询问、最小化到托盘保持 AI 连接，或直接退出并停止内嵌引擎。</li>
+          </ul>
         </section>
         <section>
           <h3>5. 详细文档索引</h3>
           <ul>
             <li><code>docs/README.md</code>：全部文档索引与常见路线。</li>
-            <li><code>docs/web-console.md</code>：网页控制台、应用内窗口、智能体接入与系统设置。</li>
+            <li><code>docs/desktop.md</code>：桌面端安装、连接、设置、应用内窗口、托盘与发布说明。</li>
             <li><code>docs/mcp-manual.md</code>：MCP 分步教程、各客户端配置、15 个工具示例与协作演练。</li>
             <li><code>docs/mcp.md</code> / <code>docs/http-api.md</code>：MCP 工具参数、模板字段与 REST/WS API 参考。</li>
-            <li><code>docs/cli.md</code> / <code>docs/configuration.md</code> / <code>docs/troubleshooting.md</code>：命令行、配置与数据落盘、排错。</li>
+            <li><code>docs/configuration.md</code> / <code>docs/troubleshooting.md</code>：配置、数据落盘与排错。</li>
           </ul>
         </section>
         <section>
@@ -887,88 +986,6 @@ node dist/index.js mcp --url http://127.0.0.1:8848 --token &lt;token&gt;</code><
     </div>
   </dialog>
 
-  <!-- 关于：页头/桌面标题栏的 i 入口打开；GitHub 仓库入口合并在关于界面中 -->
-  <dialog id="aboutDialog" class="sheet about-sheet" aria-labelledby="aboutTitle" data-window-title="关于 CLI Server">
-    <div class="sheet-form">
-      <div class="about-head">
-        <span class="about-mark" aria-hidden="true">›_</span>
-        <div class="about-heading">
-          <h2 id="aboutTitle">CLI Server</h2>
-          <p class="sheet-sub">终端与串口会话共享 · 人和 AI 看同一条设备流</p>
-        </div>
-      </div>
-      <dl class="about-facts">
-        <div class="about-fact">
-          <dt>版本</dt>
-          <dd id="aboutVersion">—</dd>
-        </div>
-        <div class="about-fact">
-          <dt>运行方式</dt>
-          <dd id="aboutRuntime">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>运行环境</dt>
-          <dd id="aboutRuntimeEnv">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>当前连接</dt>
-          <dd id="aboutConnection">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>内嵌引擎</dt>
-          <dd id="aboutEngine">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>数据目录</dt>
-          <dd id="aboutDataDir">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>关闭窗口时</dt>
-          <dd id="aboutCloseAction">—</dd>
-        </div>
-        <div class="about-fact" data-desktop-fact hidden>
-          <dt>窗口透明度</dt>
-          <dd id="aboutOpacity">—</dd>
-        </div>
-      </dl>
-      <section class="about-repo" aria-labelledby="aboutUsageTitle">
-        <div class="about-repo-text">
-          <h3 id="aboutUsageTitle">详细用法文档</h3>
-          <p>会话操作、终端搜索、智能体接入与常用命令速查。</p>
-        </div>
-        <button type="button" id="aboutOpenUsage" class="about-repo-link" title="打开详细用法文档">
-          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path d="M3.5 1.5h6.2L13 4.8v9.7H3.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-            <path d="M9.7 1.5v3.3H13M5.8 8h4.4M5.8 10.6h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>查看详细用法文档</span>
-        </button>
-      </section>
-      <section class="about-repo" aria-labelledby="aboutRepoTitle">
-        <div class="about-repo-text">
-          <h3 id="aboutRepoTitle">GitHub 仓库</h3>
-          <p>查看源码、更新日志与问题反馈。</p>
-        </div>
-        <a
-          class="about-repo-link"
-          href="https://github.com/leafix-p/cli_server"
-          target="_blank"
-          rel="noopener noreferrer"
-          title="在 GitHub 查看 CLI Server 仓库"
-          aria-label="在 GitHub 查看 CLI Server 仓库"
-        >
-          <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor" stroke="none" />
-          </svg>
-          <span>leafix-p/cli_server</span>
-        </a>
-      </section>
-      <div class="sheet-foot">
-        <button type="button" class="primary" data-close>关闭</button>
-      </div>
-    </div>
-  </dialog>
-
   <!-- 终端选区浮动菜单：挂在 body 顶层并 fixed 定位，不会被终端卡片的 overflow 裁切 -->
   <div id="termSelectionMenu" class="term-menu" role="group" aria-label="终端操作" hidden>
     <button type="button" id="termMenuCopy" class="term-menu-item" data-action="copy" title="复制选中的文本">复制</button>
@@ -977,6 +994,39 @@ node dist/index.js mcp --url http://127.0.0.1:8848 --token &lt;token&gt;</code><
     <button type="button" id="termMenuSelectAll" class="term-menu-item" data-action="select-all" title="全选终端缓冲区中的文本">全选</button>
     <button type="button" id="termMenuSearch" class="term-menu-item" data-action="search" title="搜索选中内容或整个会话（Ctrl+F）">搜索</button>
   </div>
+
+  <datalist id="uiFontSuggestions">
+    <option value="Inter"></option>
+    <option value="Segoe UI Variable Text"></option>
+    <option value="Segoe UI"></option>
+    <option value="Microsoft YaHei UI"></option>
+    <option value="Microsoft YaHei"></option>
+    <option value="微软雅黑"></option>
+    <option value="PingFang SC"></option>
+    <option value="Noto Sans SC"></option>
+    <option value="Source Han Sans SC"></option>
+    <option value="思源黑体"></option>
+    <option value="HarmonyOS Sans SC"></option>
+    <option value="MiSans"></option>
+    <option value="DengXian"></option>
+    <option value="等线"></option>
+  </datalist>
+  <datalist id="termFontSuggestions">
+    <option value="OpenMono"></option>
+    <option value="Cascadia Code"></option>
+    <option value="Cascadia Mono"></option>
+    <option value="Consolas"></option>
+    <option value="JetBrains Mono"></option>
+    <option value="Fira Code"></option>
+    <option value="Maple Mono"></option>
+    <option value="Sarasa Mono SC"></option>
+    <option value="更纱黑体等宽 SC"></option>
+    <option value="Noto Sans Mono CJK SC"></option>
+    <option value="Source Code Pro"></option>
+    <option value="SF Mono"></option>
+    <option value="Menlo"></option>
+    <option value="Courier New"></option>
+  </datalist>
 
   <script type="module" src="/main.ts"></script>
 </body>

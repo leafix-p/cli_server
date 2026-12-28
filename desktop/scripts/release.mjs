@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 一键同步构建并发布桌面端：
-//   Web 控制台（public/）→ 引擎（dist/）→ 桌面端（desktop/dist）→ broker 暂存目录
+//   桌面渲染器（public/）→ 内嵌引擎（dist/）→ 桌面端（desktop/dist）→ broker 暂存目录
 //   → 便携目录 → 安装版 Setup.exe → 便携 zip → 公钥证书 → SHA256SUMS.txt
 // 与分别手跑各脚本相比，它固定顺序并在失败时立即停止，避免“只 assembly 了 broker、没重新打包/生成安装版”。
 // 默认拒绝覆盖已存在的同版本安装程序，防止再次出现“版本号相同、内容却变了”；确需重打同版本时传 --force。
@@ -135,8 +135,8 @@ if (!force && existsSync(setupFile)) {
 }
 
 const start = Date.now();
-console.log(`桌面端 v${version} 同步发布：Web 控制台 → 引擎 → 桌面端 → 便携目录 → 安装版`);
-run("1/6 构建 CLI 与 Web 控制台（npm run build）", npmCmd, ["run", "build"]);
+console.log(`桌面端 v${version} 同步发布：桌面渲染器与内嵌引擎 → 桌面端 → 便携目录 → 安装版`);
+run("1/6 构建桌面渲染器与内嵌引擎（desktop:assets）", npmCmd, ["run", "desktop:assets"]);
 run("2/6 编译桌面端（desktop:build）", process.execPath, [path.join(desktopDir, "scripts", "build.mjs")]);
 if (withTests) {
   run("类型检查：根项目", npmCmd, ["run", "typecheck"]);

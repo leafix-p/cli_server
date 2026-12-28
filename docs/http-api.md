@@ -1,12 +1,12 @@
 # HTTP 与 WebSocket API
 
-> [文档索引](README.md) · [项目简介](../README.md) · [命令行参考](cli.md) · [AI 与 MCP 接入](mcp.md)
+> [文档索引](README.md) · [项目简介](../README.md) · [桌面端手册](desktop.md) · [AI 与 MCP 接入](mcp.md)
 
-CLI、MCP、网页控制台都是这套接口的客户端。写脚本或自己的客户端时直接按本页调用。
+桌面端渲染器、MCP 与外部 HTTP 客户端都通过这套接口访问内嵌引擎。写脚本或自己的客户端时直接按本页调用。
 
 ## 基地址与请求约定
 
-- HTTP API：`/api/v1`（下表中的路径都相对于它）。网页静态资源在 `/`，WebSocket 在 `/ws/sessions/:id`，**MCP Streamable HTTP 在根路径 `/mcp`**（均**没有** `/api/v1` 前缀）；`/mcp` 的协议与工具见 [AI 与 MCP 接入](mcp.md#mcp-streamable-http-入口-mcp)。
+- HTTP API：`/api/v1`（下表中的路径都相对于它）。桌面渲染器静态资源在 `/`，WebSocket 在 `/ws/sessions/:id`，**MCP Streamable HTTP 在根路径 `/mcp`**（均**没有** `/api/v1` 前缀）；`/mcp` 的协议与工具见 [AI 与 MCP 接入](mcp.md#mcp-streamable-http-入口-mcp)。
 - 请求与响应体都是 JSON（WebSocket 除外）。带请求体的请求必须设 `Content-Type: application/json`；`curl -d` 默认发 `application/x-www-form-urlencoded`，记得手动加头。
 - 请求体上限 1 MiB。
 - `GET /health` 匿名可用：
@@ -25,7 +25,7 @@ CLI、MCP、网页控制台都是这套接口的客户端。写脚本或自己�
 | `agent` | 读 + 写任意会话；只能删除/关闭**自己创建的**（`createdBy: "agent"`）会话；可浏览目录 |
 | `viewer` | 只读；一切写操作 403；不能浏览目录；WebSocket 写入被拒收 |
 
-token 查看/轮换与智能体连接说明见 [安装与启动](getting-started.md#静态三角色-token-与智能体连接)。
+token 与智能体连接说明见[配置、数据与限制](configuration.md#token智能体连接与权限)。
 
 除静态三角色 token 外，还有三类有效 Bearer 凭据（详见 [AI 与 MCP 接入](mcp.md#先选对凭据静态-token-还是智能体连接)）：
 
@@ -43,7 +43,7 @@ token 查看/轮换与智能体连接说明见 [安装与启动](getting-started
 
 ### 两种携带方式
 
-**1. CLI / MCP / curl / 远程智能体：Bearer token**
+**1. MCP / HTTP 客户端 / curl / 远程智能体：Bearer token**
 
 ```
 Authorization: Bearer <静态 token | 会话专属 token | ttyhub_ag_… 智能体连接 token>
@@ -51,7 +51,7 @@ Authorization: Bearer <静态 token | 会话专属 token | ttyhub_ag_… 智能�
 
 `/api/v1/whoami` 可随时确认当前身份、角色、`scope`、`limits` 与 `capabilities`（见下文「身份与管理 API」）。
 
-**2. 浏览器：登录换 cookie**
+**2. 桌面渲染器或 HTTP 客户端：登录换 cookie**
 
 `POST /login`（匿名）：
 
@@ -68,8 +68,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 
 ### WebSocket 身份
 
-- 浏览器：用登录后的 `ttyhub_session` cookie。
-- 非浏览器客户端（CLI attach）：在 URL 上带 `?token=<token>`。
+- 桌面渲染器：用登录后的 `ttyhub_session` cookie。
+- 原生或自动化客户端：在 URL 上带 `?token=<token>`。
 - 为了防浏览器页面借用 URL token，`?token=` 只对非浏览器 `User-Agent` 生效（UA 含 `Mozilla` / `Chrome` / `Safari` / `Firefox` / `Edg/` 时忽略 query token）。认证失败以关闭码 `4401` 关闭连接；会话不存在以 `4404` 关闭。WS 只接受静态与会话专属 token（`AgentConnection` 仅 Bearer REST/`/mcp`）；WS `input` 写入受 `writerPolicy` 门禁（见「写策略与租约」）。
 
 ## 错误响应
@@ -321,7 +321,7 @@ interface AuditRecord {
 
 ## 客户端接入模板：`GET|POST /api/v1/mcp/templates`
 
-- `GET /mcp/templates`：任意有效身份。返回 `{ targets: [{ target, transports, format, location }], tokenPlaceholder: "<YOUR_TTYHUB_TOKEN>", tokenEnvVar: "TTYHUB_TOKEN", network: { bind, port, lan: { available, url, addresses, reason? } } }`，目标顺序 `generic,dsh,claude-desktop,claude-code,codex,cursor`，无任何密钥。`network.port` 为实际监听端口（`req.socket.localPort || config.port`）；`network.lan` 按 `config.bind` 与当前设备网卡探测（不依赖请求 Host）：通配监听时为排序后的设备 IPv4 候选（实体网卡私有 IPv4 优先，虚拟/VPN/代理靠后；`url=addresses[0]`）；具体非回环监听时为 `http://<bind>:<port>`；回环监听或未探测到 IPv4 时 `{available:false,url:null,addresses:[],reason:"…"}`。网页模板「局域网 / 自定义地址」留空时即使用该 `lan.url`；目录响应仍 `Cache-Control: no-store`、不写审计。
+- `GET /mcp/templates`：任意有效身份。返回 `{ targets: [{ target, transports, format, location }], tokenPlaceholder: "<YOUR_TTYHUB_TOKEN>", tokenEnvVar: "TTYHUB_TOKEN", network: { bind, port, lan: { available, url, addresses, reason? } } }`，目标顺序 `generic,dsh,claude-desktop,claude-code,codex,cursor`，无任何密钥。`network.port` 为实际监听端口（`req.socket.localPort || config.port`）；`network.lan` 按 `config.bind` 与当前设备网卡探测（不依赖请求 Host）：通配监听时为排序后的设备 IPv4 候选（实体网卡私有 IPv4 优先，虚拟/VPN/代理靠后；`url=addresses[0]`）；具体非回环监听时为 `http://<bind>:<port>`；回环监听或未探测到 IPv4 时 `{available:false,url:null,addresses:[],reason:"…"}`。桌面端模板「局域网 / 自定义地址」留空时即使用该 `lan.url`；目录响应仍 `Cache-Control: no-store`、不写审计。
 - `POST /mcp/templates`：`auth.requireRead`；body 严格字段（未知字段 400）：`target`（必填）、`transport?`、`url?`、`command?`、`entry?`、`cwd?`、`serverName?`、`sessionId?`、`includeToken?`、`token?`、`tokenEnvVar?`。默认 `url` 取 `${req.protocol}://${req.headers.host}`，否则 `http://127.0.0.1:${config.port}`；`command=process.execPath`、`entry=process.argv[1] ?? "dist/index.js"`、`cwd=process.cwd()`。成功率 `200 { "templates": RenderedTemplate[] }`，`Content-Type: application/json`，`Cache-Control: no-store`。错误为 `400 BAD_REQUEST` / `403 FORBIDDEN`，消息不回显 token。
 - 默认 `includeToken:false`：输出占位符 `<YOUR_TTYHUB_TOKEN>`、`includesToken:false`；请求若带 `token` 被忽略且不回显。`includeToken:true`：必须实时 `role==="operator"`（否则 403），且 `token` 为非空、≤512 字符、不含空白/控制字符的字符串（否则 400）；输出真实 token 并 `includesToken:true`。对已有连接服务端无法找回明文，只能重新轮换或用占位符。
 - 该接口的请求/响应完全不写审计与普通日志，不落任何持久文件；响应含真实 token 时只应在内存展示/复制。模板的适用 transport 与完整片段见 [AI 与 MCP 接入](mcp.md#客户端接入模板)。
@@ -407,7 +407,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions \
 | `args` | string[] | shell：新的启动参数数组；非字符串数组 `BAD_REQUEST` |
 | `writerPolicy` | string | `shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`；仅 `operator` 可修改，`agent` 调用返回 `403 FORBIDDEN`。写入 `params.writerPolicy` 并**立即实际生效**（见「写策略与租约」），不清除已有租约；发 `session_reconfigured`（`changes` 含 `writerPolicy`） |
 
-只处理与当前会话类型匹配的连接参数字段（serial 看 `path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts`，shell 看 `shell`/`cwd`/`args`），其他字段忽略。**是否重开/重启只看字段有没有出现在请求体里，不看数值是否变化**：只发 `name` 不会重开；带了任一 serial 连接字段就会重开串口（即使和当前值相同），带了 `shell`/`cwd`/`args` 任一字段就会重启终端。调用方应只发送真正要改的字段（网页的会话设置就是这样做的）。
+只处理与当前会话类型匹配的连接参数字段（serial 看 `path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts`，shell 看 `shell`/`cwd`/`args`），其他字段忽略。**是否重开/重启只看字段有没有出现在请求体里，不看数值是否变化**：只发 `name` 不会重开；带了任一 serial 连接字段就会重开串口（即使和当前值相同），带了 `shell`/`cwd`/`args` 任一字段就会重启终端。调用方应只发送真正要改的字段（桌面端的会话设置就是这样做的）。
 
 - **只改名称**：不重开设备，不重启进程。
 - **改串口连接参数**（`path`/`baudRate`/`dataBits`/`stopBits`/`parity`/`rtscts` 任一出现）：先校验新端口未被其他会话占用（被占用 → `409 SESSION_EXISTS`，`detail.existingId`，原参数不变）；记 `sys` 事件 `reconfigure`，状态 `reconnecting`，关闭旧端口，按新参数打开。成功后更新 `params` 并把设备占用映射重绑到新端口，状态 `running`。**失败时**保留原参数，并按旧参数尝试重新打开原端口：恢复成功状态回 `running`，恢复失败置 `failed`；无论恢复与否都把新参数导致的错误返回给调用方。
@@ -543,7 +543,7 @@ GET 形式不支持 `bytes`、`idle`、`prompt` 条件；需要这些或复杂�
 
 写入流程与保护：
 
-- 角色为 `agent` 的写入记 `source: "agent"`，其余（operator 经 API/网页）记 `source: "human"`。
+- 角色为 `agent` 的写入记 `source: "agent"`，其余（operator 经 API/桌面端）记 `source: "human"`。
 - **半行保护**：如果人类正在这个会话里输入到一半（例如在终端里已键入字符但未回车），此时 AI 以 `mode: "line"` 写入，服务端会先补一个回车（`0x0D`）收尾人类那一行，再发送正文与行结束符，避免 `ps -ef` 和 `ls` 拼成 `ps -efls`。`raw` 模式不做保护。
 - 同一会话的写入经服务端串行锁按顺序执行；不同会话互不影响。
 - 写入数据会作为 `in` chunk 进入 ring 并写进 journal，然后送到串口或 PTY。
@@ -596,7 +596,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 - 响应 `Content-Type: text/plain; charset=utf-8`，`Content-Disposition: attachment; filename="<名字>"`。
 - 内容是服务端 journal 中所有 `dir: "out"` 的 chunk 按 `seq` 顺序拼接并用 UTF-8 解码后的文本（流式输出）；不包含 `in` / `sys`。
 - 默认文件名 `ttyhub-<id>-<YYYYMMDD-HHmmss>.log`（服务器本地时间）。`?name=` 只接受 `[A-Za-z0-9._-]{1,80}`，不符合（例如中文或空格）就回退默认文件名。
-- 这是一次性快照；持续保存到本地文件由网页端的「实时保存」完成。
+- 这是一次性快照；持续保存到本地文件由桌面端的「实时保存」完成。
 
 ## MCP 连接信息
 
@@ -619,7 +619,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 局域网地址规则：`bind=127.0.0.1`（或其他回环地址）时不可用；监听具体非回环地址时使用该地址；监听 `0.0.0.0` / `::` 时优先使用请求的非回环 `Host`，否则探测实体网卡的私有 IPv4（实体网卡优先，VMware/Hyper-V/VPN/代理等虚拟网卡靠后）。`local` 与 `lan` 只有 `--url` 不同。
 
-网页的「MCP 连接」弹窗就是调用此接口，默认把 token 显示为 `<token>` 打码；「复制本地配置」「复制局域网配置」分别使用 `local.config`、`lan.config` 的明文。注意响应本身包含真实 token，请只在可信环境传输和保存。
+桌面端的「MCP 连接」弹窗就是调用此接口，默认把 token 显示为 `<token>` 打码；「复制本地配置」「复制局域网配置」分别使用 `local.config`、`lan.config` 的明文。注意响应本身包含真实 token，请只在可信环境传输和保存。
 
 ### 配置会话 MCP 连接权限
 
@@ -667,7 +667,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 ### `GET /fs/dirs?path=`（operator / agent）
 
-浏览 **broker 主机**的目录，用于网页端选择终端工作目录。viewer 调用返回 `403`，匿名 `401`。GET 请求不要求 CSRF。
+浏览 **broker 主机**的目录，用于桌面端选择终端工作目录。viewer 调用返回 `403`，匿名 `401`。GET 请求不要求 CSRF。
 
 | 查询参数 | 说明 |
 | --- | --- |
@@ -705,8 +705,8 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 | type | 字段 | 说明 |
 | --- | --- | --- |
 | `init` | `state`、`head`、`next`、`snapshot`、`role` | 连接后的第一条消息。`snapshot` 是最近输出的 base64（最多取尾部约 8 KB，**只回放 `out` 输出**，不混入 `sys`/`in`） |
-| `state` | `state` | 订阅期间会话状态变化时实时推送（`reconnecting` / `running` / `failed` / `closed` 等），网页据此更新会话顶部状态徽标、断开原因与侧栏状态点 |
-| `chunk` | `seq`、`dir`、`source`、`data` | 实时新数据块；`data` 为原始字节 base64。订阅从连接时的 `lastSeq` 之后开始，不会与 `init.snapshot` 之外的旧块重复。注意 `dir` 可能是 `out`/`in`/`sys`，客户端应按需过滤（网页把 `out` 写进终端，并从 `sys` 的 disconnected/reconnecting/connected/restore_failed 事件提取连接详情显示在标题栏） |
+| `state` | `state` | 订阅期间会话状态变化时实时推送（`reconnecting` / `running` / `failed` / `closed` 等），渲染器据此更新会话顶部状态徽标、断开原因与侧栏状态点 |
+| `chunk` | `seq`、`dir`、`source`、`data` | 实时新数据块；`data` 为原始字节 base64。订阅从连接时的 `lastSeq` 之后开始，不会与 `init.snapshot` 之外的旧块重复。注意 `dir` 可能是 `out`/`in`/`sys`，客户端应按需过滤（桌面渲染器把 `out` 写进终端，并从 `sys` 的 disconnected/reconnecting/connected/restore_failed 事件提取连接详情显示在标题栏） |
 | `ack` | `seq` | 成功处理客户端 `input` 后返回，`seq` 为会话最后分配的序号 |
 | `pong` | — | 响应 `ping` |
 | `error` | `message` | 例如 `invalid json`、`viewer is read-only`，或写入失败原因 |
@@ -715,13 +715,13 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/sessions/<id>/write \
 
 | type | 字段 | 说明 |
 | --- | --- | --- |
-| `input` | `data`（base64 编码的原始输入字节；网页把键入的文本按 UTF-8 编码） | 向会话写入。`viewer` 发送会被拒绝并收到 `error: "viewer is read-only"`（不写入任何字节）。受 `writerPolicy` 门禁：`human-only` 下 agent 角色写被拒（回 `error` 含 `WRITER_POLICY_DENIED`）；`exclusive-lease` 下 agent 角色需持有自己的活跃租约；operator 角色豁免。`agent` 角色的写入记 `source: "agent"`，其余记 `human`；同时标记“人类正在输入”以供半行保护。成功回 `ack` |
+| `input` | `data`（base64 编码的原始输入字节；桌面渲染器把键入的文本按 UTF-8 编码） | 向会话写入。`viewer` 发送会被拒绝并收到 `error: "viewer is read-only"`（不写入任何字节）。受 `writerPolicy` 门禁：`human-only` 下 agent 角色写被拒（回 `error` 含 `WRITER_POLICY_DENIED`）；`exclusive-lease` 下 agent 角色需持有自己的活跃租约；operator 角色豁免。`agent` 角色的写入记 `source: "agent"`，其余记 `human`；同时标记“人类正在输入”以供半行保护。成功回 `ack` |
 | `resize` | `cols`、`rows` | 调整终端窗口大小；仅 operator/agent 可用（viewer 回 `error`），`cols`/`rows` 必须为 1–2000 / 1–1000 的整数；只对 shell 会话的 PTY 生效，串口会话忽略；非法值返回 `error: "invalid resize dimensions"`，不会断开连接 |
 | `ping` | — | 心跳，服务端回 `pong` |
 
 - 无法解析为 JSON 的消息忽略并返回 `error: "invalid json"`；未知 `type` 忽略。
 - WebSocket 只推最近约 8 KB 的 `out` 快照和连接后的新块，不提供完整历史回放。完整历史用 `GET /log`，完整输出下载用 `GET /export`。
-- 浏览器端订阅断开后会自动按 500ms 起、上限 10 秒的指数退避重连；重连成功回放快照前会清屏，也可点网页上的「重新连接」手动触发（或重新打开标签）。
+- 桌面渲染器订阅断开后会自动按 500ms 起、上限 10 秒的指数退避重连；重连成功回放快照前会清屏，也可点界面上的「重新连接」手动触发（或重新打开标签）。
 
 ## 配额与资源限制
 

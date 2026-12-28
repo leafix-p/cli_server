@@ -1,7 +1,7 @@
 // 备齐桌面端内嵌的 cli_server 引擎到 desktop/build/broker（不放进仓库、不进 asar）：
 //   dist/ + public/ + 生产依赖 node_modules/ + 自带 Node 运行时 runtime/node.exe + licenses/
 // 常规用法（在项目根目录）：
-//   1) npm run build                         # 生成 dist/ 与 public/
+//   1) npm run desktop:assets                # 生成 dist/ 与 public/
 //   2) node desktop/scripts/assemble-broker.mjs
 // 若当前环境的 npm 不能写入仓库内已有目录，可先把 Web 产物构到别处，再传 --web <目录>；
 // 引擎 dist 默认取仓库 dist/，也可传 --dist <目录>。
@@ -31,13 +31,13 @@ function must(file, message) {
   }
 }
 
-must(path.join(distSource, "index.js"), "请先在项目根执行 npm run build（或传 --dist 指向已构建的引擎产物）。");
-must(path.join(webSource, "index.html"), "请先在项目根执行 npm run build（或传 --web 指向已构建的 Web 产物）。");
+must(path.join(distSource, "index.js"), "请先在项目根执行 npm run desktop:assets（或传 --dist 指向已构建的引擎产物）。");
+must(path.join(webSource, "index.html"), "请先在项目根执行 npm run desktop:assets（或传 --web 指向已构建的桌面渲染器产物）。");
 
 mkdirSync(stage, { recursive: true });
 mkdirSync(path.join(desktopDir, "build"), { recursive: true });
 
-console.log("→ 复制引擎 dist/ 与 Web public/");
+console.log("→ 复制内嵌引擎 dist/ 与桌面渲染器 public/");
 rmSync(path.join(stage, "dist"), { recursive: true, force: true });
 rmSync(path.join(stage, "public"), { recursive: true, force: true });
 cpSync(distSource, path.join(stage, "dist"), { recursive: true });

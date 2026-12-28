@@ -2,13 +2,7 @@
 
 > [文档索引](README.md) · [项目简介](../README.md) · [配置、数据与限制](configuration.md)
 
-先跑两条自检命令确认服务与设备状态：
-
-```bash
-node dist/index.js doctor     # 本机串口（vid/pid）、服务健康、当前会话、配置路径
-node dist/index.js ports      # broker 主机串口及占用会话
-node dist/index.js ls         # 当前会话列表（含状态）
-```
+先在桌面端确认内嵌引擎状态：打开「连接管理」查看本地引擎地址与健康状态，并在会话列表确认串口或终端会话是否处于 `running` / `reconnecting` / `failed`。需要自动化检查时，可请求内嵌引擎的 `GET /api/v1/health`、`GET /api/v1/ports` 与 `GET /api/v1/sessions`。
 
 ## 串口相关
 
@@ -16,14 +10,14 @@ node dist/index.js ls         # 当前会话列表（含状态）
 
 含义是串口被占用、无权限或其它打开失败。按顺序排查：
 
-1. 确认不是 CLI Server 自己占着：`node dist/index.js ls` / `ports`，看有没有同一 `path` 的会话。已有会话可以直接复用：`open <port>`、创建时 `?reuse=true`（网页添加串口会自动复用），或先删掉旧会话（网页 `×`、`rm <id>`、`DELETE`）。
+1. 确认不是 CLI Server 自己占着：在桌面端会话列表或 `GET /api/v1/sessions` / `GET /api/v1/ports` 中查看有没有同一 `path` 的会话。已有会话可以继续使用；桌面端添加同一串口时会自动复用，或先点会话行右侧 `×`（也可调用 `DELETE /api/v1/sessions/:id`）再重新创建。
 2. 关掉 SecureCRT / PuTTY / QSerial 等其它占用该口的程序。Windows 无法可靠查出具体占用进程，只能逐个关闭候选程序。
 3. Linux 下检查当前用户是否有串口读写权限（如是否在 `dialout` 组）；无权限的 `EACCES` 也会被归为 `PORT_BUSY`，细节看错误的 `detail.cause`。
-4. 如果是串口会话自动重连失败或重配失败，确认设备已经重新插好、参数正确后，用网页「会话设置」再次保存、HTTP `PATCH` 或手动 `POST /reconnect` 重试。
+4. 如果是串口会话自动重连失败或重配失败，确认设备已经重新插好、参数正确后，在桌面端「会话设置」再次保存，或调用 HTTP `PATCH` / `POST /reconnect` 重试。
 
 ### 串口打不开：`PORT_NOT_FOUND`（404）
 
-设备节点不存在：端口名写错、USB 转串口没插好或驱动没装。用 `ports` / `doctor` 对照实际枚举到的设备名；Linux 下确认 `/dev/ttyUSB*`、`/dev/ttyACM*` 是否存在。
+设备节点不存在：端口名写错、USB 转串口没插好或驱动没装。在桌面端添加会话的串口列表中核对实际枚举到的设备名，或请求 `GET /api/v1/ports`；Linux 下确认 `/dev/ttyUSB*`、`/dev/ttyACM*` 是否存在。
 
 ### 提示 `SESSION_EXISTS`（409）
 
@@ -31,11 +25,11 @@ node dist/index.js ls         # 当前会话列表（含状态）
 
 ### 板子/设备没有输出
 
-- **波特率不对最常见**：先确认板子的调试波特率。改波特率用网页「会话设置」、PATCH 会话，或关闭后按正确波特率重建；重配会重开串口，日志继续写入同一会话。
-- **串口参数**：网页、CLI（`--data-bits` / `--stop-bits` / `--parity` / `--rtscts`）、MCP `create_session`/`reconfigure_session` 与 HTTP `POST`/`PATCH /sessions` 均可设置 `dataBits` / `stopBits` / `parity` / `rtscts`；设备要求非 8N1 或硬件流控时请确认参数一致，否则可能收不到数据。已有会话可在网页「会话设置」里修改后保存（会重开串口）。
-- **试探是否还在响应**：`node dist/index.js send <id> "" --wait-prompt` 发一个空行，看是否返回提示符。注意 `prompt` 检测对串口不可靠，串口更建议看默认静默等待返回的数据，或用 `pattern` 匹配已知输出。
-- **查看是否有写入与系统事件**：用 `GET /sessions/:id/log`（包含 `out` / `in` / `sys`）；`sys` 事件可以告诉你串口是否经历过 `disconnected` / `reconnecting` / `connected`。网页终端和网页「导出日志」只呈现 `out` 方向，看不到 `sys` / `in`。
-- **是否打开了错的端口**：`ls --json` 或 `GET /sessions/:id` 检查 `params.path`、`params.baudRate`。
+- **波特率不对最常见**：先确认板子的调试波特率。改波特率用桌面端「会话设置」、PATCH 会话，或关闭后按正确波特率重建；重配会重开串口，日志继续写入同一会话。
+- **串口参数**：桌面端、MCP `create_session`/`reconfigure_session` 与 HTTP `POST`/`PATCH /sessions` 均可设置 `dataBits` / `stopBits` / `parity` / `rtscts`；设备要求非 8N1 或硬件流控时请确认参数一致，否则可能收不到数据。已有会话可在桌面端「会话设置」里修改后保存（会重开串口）。
+- **试探是否还在响应**：在桌面终端发送空行，或通过 MCP `write_session` / HTTP `POST /sessions/:id/write` 发送空行并等待返回。注意 `prompt` 检测对串口不可靠，串口更建议看默认静默等待返回的数据，或用 `pattern` 匹配已知输出。
+- **查看是否有写入与系统事件**：用 `GET /sessions/:id/log`（包含 `out` / `in` / `sys`）；`sys` 事件可以告诉你串口是否经历过 `disconnected` / `reconnecting` / `connected`。桌面终端和「导出日志」只呈现 `out` 方向，看不到 `sys` / `in`。
+- **是否打开了错的端口**：在桌面端会话设置或 `GET /sessions/:id` 检查 `params.path`、`params.baudRate`。
 
 ### 中文乱码
 
@@ -46,40 +40,40 @@ node dist/index.js ls         # 当前会话列表（含状态）
 
 ### 终端预设解析不对（如 `bash` 进了 WSL）
 
-Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到才回退 PATH 里的 `bash.exe`（可能是 `System32` 的 WSL）。用 `node dist/index.js shells` 看实际解析到的路径；需要精确指定时直接传可执行文件绝对路径（例如 `create shell --shell "<Git 安装目录>/bin/bash.exe"` 或 HTTP 的 `"shell"` 字段）。`pwsh` 未安装时也会显示不可用，可用 `powershell`（5.1）或 `cmd`。
+Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到才回退 PATH 里的 `bash.exe`（可能是 `System32` 的 WSL）。在桌面端「添加会话」的终端列表可看到实际可用项；需要精确指定时选择「自定义可执行路径」并填写绝对路径（例如 `<Git 安装目录>/bin/bash.exe`），或通过 HTTP `"shell"` 字段指定。`pwsh` 未安装时也会显示不可用，可用 `powershell`（5.1）或 `cmd`。
 
-## 服务与启动
+## 桌面端与内嵌引擎
 
-### 启动提示「已有 CLI Server 实例监听 <port>」
+### 启动时提示已有内嵌引擎
 
-`serve` 启动时探测 `http://127.0.0.1:<port>/api/v1/health`，发现已有 CLI Server 就退出，避免误启动第二份。换端口：`node dist/index.js serve --port 8849`；或停掉旧实例。Windows 一键脚本 `run.cmd` 遇到已有实例会询问停止/保留，`-Status` 只查看，`-Stop` 停止。
+桌面端启动内嵌引擎时会探测健康接口；若本机已有同款引擎且配置的 token 一致，会直接复用，否则从首选端口向后寻找空闲端口。需要切换时打开「连接管理」查看当前本地引擎状态。
 
 ### 端口被其他程序占用
 
-`serve` 只识别 CLI Server 实例；若端口被别的程序占用，Fastify 监听会失败（`EADDRINUSE` 一类错误）。换一个空闲端口即可。`run.cmd` 在未指定 `-Port` 时会从配置端口起自动向后找空闲端口并把新端口写回 `config.json`；手工指定 `-Port` 时不顺延。
+桌面端会从配置端口起自动探测可用的本机端口。若端口范围均不可用，关闭占用端口的程序后重启桌面端，检查桌面用户数据目录 `logs/engine.log` 中的 `EADDRINUSE` 等错误。
 
-### 打开 `http://<IP>:8848` 没有网页 / 404
+### 主窗口显示连接失败或远程桌面打开 404
 
-- 服务只能从**启动时当前目录**下的 `public/` 提供网页。请先在项目根目录执行 `npm run build`，并在项目根目录启动（`cd` 到仓库根再运行 `node dist/index.js serve`；`run.cmd` 已自动切目录）。
-- 确认浏览器访问的是正确的主机 IP 与端口；`--bind 127.0.0.1` 时只有本机能访问，局域网访问需要绑定 `0.0.0.0` 或对应网卡地址。
-- 防火墙可能拦了入站端口。
+- 本地连接失败时，先退出桌面端并重新启动；若仍失败，在「连接管理」查看错误原因并检查 `logs/engine.log`。
+- 远程桌面连接返回 404 通常表示目标服务不是完整的 CLI Server 桌面端内嵌引擎，或安装包缺少渲染器资源；升级目标桌面端后重试。
+- 局域网连接还需确认目标桌面端已在「连接管理」中开启局域网访问，并检查防火墙是否允许对应端口。
 
 ### 重启后会话不见了
 
-符合未启用恢复时的设计：不带 `--restore` 的 `serve` 重启后会话不恢复、`seq` 从 1 重新计数，需要重新创建串口/终端会话。需要跨重启保留会话时使用 `serve --restore`：仍活跃的会话会复用原 id 与参数恢复（本地终端启动新的 PTY、串口重新打开，最近历史回放并续接 `seq`），已自然退出或删除的会话不会恢复；桌面端内嵌引擎默认启用该参数，关闭应用后重开会自动恢复会话，并重新打开上次的终端标签。无论是否恢复，磁盘 journal 仍在，`GET /sessions/:id/log` 可按原会话 id 查历史（`/export` 只对当前进程里仍存在的会话有效）。`run.cmd -Restart` 默认不带 `--restore`，会提示将断开全部会话。
+桌面端内嵌引擎默认启用恢复：仍活跃的会话会复用原 id 与参数恢复（本地终端启动新的 PTY、串口重新打开，最近历史回放并续接 `seq`），已自然退出或删除的会话不会恢复；关闭应用后重新打开会恢复会话并重新打开上次的终端标签。磁盘 journal 始终保留，`GET /sessions/:id/log` 可按原会话 id 查历史（`/export` 只对当前进程中仍存在的会话有效）。
 
 ### 停止与强制退出
 
-前台 `serve` 用 Ctrl+C 停止；后台或 MCP 拉起的用 `run.cmd -Stop`，或按端口找 PID 结束（见 [安装与启动](getting-started.md#停止服务)）。强制杀进程时串口句柄由系统回收；终端子进程可能不会立即结束，极端情况下需要手工清理残留的 shell 进程。需要保留最新日志时优先用正常关闭/删除会话。
+优先从托盘菜单或应用菜单选择「退出 CLI Server」正常停止桌面端与内嵌引擎；若关闭窗口行为设为「最小化到托盘」，关闭按钮不会停止服务。强制结束进程时串口句柄由系统回收，但终端子进程可能不会立即结束，需要手工清理残留 shell 进程。
 
 ## 鉴权：401 / 403
 
 ### 401 `UNAUTHORIZED`
 
 - token 缺失、拼错，或与服务启动时加载的 token 不一致。
-- 刚用 `token rotate` 轮换过：**重启 serve** 才生效，重启前新 token 不被认可；重启后旧 token 失效，需要更新客户端/MCP 配置里的 token。
-- 用 `--url` 连另一台 broker 时，本机配置的 token 与远端不一致；`mcp` 用 `--token` 指定，其它 CLI 让本机配置或 `TTYHUB_TOKEN_*` 与远端一致。
-- 网页上记住的 token 失效时会提示重新输入；重新粘贴当前有效 token。
+- 手工修改过静态 token 后，需要退出并重启桌面端才会生效；重启后旧 token 失效，需要更新客户端与 MCP 配置里的 token。
+- 连接另一台桌面服务时，本机配置的 token 与远端不一致；在「连接管理」重新保存远程 token，或更新客户端模板中的 token。
+- 远程连接页面提示凭据失效时，在「连接管理」中更新当前有效 token。
 - 使用的是 `AgentConnection` token 且刚被轮换：旧 token 立即失效（不需要重启），改用创建/轮换响应里保存的新 token；如果新明文丢了，以 operator 在「智能体接入」重新轮换一次。
 - `/mcp` 请求带了 cookie 或 query token 但没带 `Authorization: Bearer`：HTTP MCP 只接受 Bearer 头，401 会带 `WWW-Authenticate: Bearer realm="ttyhub"`。`/login` 返回 401 也可能是试图用 `AgentConnection` token 登录——它不能换 cookie。
 
@@ -91,8 +85,8 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 - `viewer` token 试图写入、删除、重配、重连或访问 `/fs/dirs`：换用 `operator` / `agent`。
 - `agent` token 试图删除或关闭 `operator` 创建的会话：agent 只能删除自己创建的。用 operator 角色操作，或让 agent 自己创建会话。
-- 用 cookie 手工调接口时没有带 `X-CSRF-Token`、值与 `ttyhub_csrf` cookie 不一致，或 `Origin` 与 `Host` 不同源。用 `Authorization: Bearer <token>` 的 curl 不受此限制；浏览器页面会自动带 CSRF 头。
-- MCP 的 `close_session` 返回 `isError` 且信息含 `FORBIDDEN`：多半是默认 agent token 在关 operator 创建的会话。改用网页 operator 登录后生成的配置，或 `mcp --token <operator-token>`。
+- 用 cookie 手工调接口时没有带 `X-CSRF-Token`、值与 `ttyhub_csrf` cookie 不一致，或 `Origin` 与 `Host` 不同源。用 `Authorization: Bearer <token>` 的 curl 不受此限制；桌面渲染器会自动带 CSRF 头。
+- MCP 的 `close_session` 返回 `isError` 且信息含 `FORBIDDEN`：多半是默认 agent token 在关 operator 创建的会话。改用桌面端 operator 身份生成的配置。
 - 错误信息含 `viewer is read-only`（WebSocket 的 `error` 消息）：当前连接是只读角色，输入被丢弃。
 - `403 SESSION_OUT_OF_SCOPE`：用的是 `AgentConnection`，目标会话不在它的 scope。`owned` 只能操作自己创建的；`selected` 还需要把会话 id 加入 `sessionIds`；`all` 才可见全部。以 operator 修改该连接的 scope/sessionIds，或换有权限的连接。
 - `403 WRITER_POLICY_DENIED`：会话 `writerPolicy="human-only"` 且调用者是 agent 角色（静态 agent、agent 角色的 `AgentConnection`/会话 token）。用 operator 角色写入，或把会话策略改回 `shared`/`exclusive-lease` 后再按租约写。被拒不产生任何字节，不要循环重试。
@@ -156,11 +150,11 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 - `audit.jsonl` 默认在配置文件同目录（`~/.ttyhub/audit.jsonl`，`serve -c` 时为该文件同目录）；未传 `configFile`/`auditFile` 的嵌入式 `buildApp` 是纯内存。重启后文件仍在；手动损坏尾行会被跳过，新记录自动从新行开始。当前文件超过 `limits.auditMaxBytes`（默认 10 MiB）时轮转为 `audit.jsonl.1` 并只保留 1 份旧备份；`GET /api/v1/audit` 会同时查询 `.1` 与当前文件。仍建议停服后定期归档。
 - 写入内容只记 `dataPreview`（前 200 个 Unicode 码点 + 是否截断）；token/请求头不会出现在审计，`ttyhub_ag_…` 字面量会被替换为 `[REDACTED_TOKEN]`。
 
-## 网页控制台
+## 桌面端界面
 
 ### 「实时保存不可用」或点了没反应
 
-浏览器只允许安全上下文（`http://localhost` / `http://127.0.0.1` 或 HTTPS）使用 File System Access API。通过局域网地址 `http://<IP>:8848` 打开时该 API 通常不可用，页面会弹出「实时保存不可用」，点「导出完整日志」即可下载同样的 `out` 输出；或在本机用 `http://127.0.0.1:8848` 打开页面再做实时保存。其它不支持该 API 的浏览器同理。
+实时保存依赖 Chromium 的 File System Access API。桌面端本地连接通常可以使用；通过远程地址加载渲染器、运行环境不支持或文件权限受限时，页面会弹出「实时保存不可用」，点「导出完整日志」即可下载同样的 `out` 输出。
 
 **导出日志**与**实时保存**的区别：导出是一次性下载服务端 journal 里已有的完整输出；实时保存是持续把历史 + 后续新输出追加到本地文件，直到点「停止保存」（关闭会话标签或桌面端正常退出时也会自动收尾提交）。
 
@@ -168,11 +162,11 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 早期版本每约 250 ms 就重新打开一次 File System Access 写入流，每次都会把整个文件复制到临时交换文件再替换目标；日志变大后写入量按平方增长，Windows 上还可能在替换文件时抛出 `InvalidStateError: An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.`。现在实时保存每个会话只保持一个长期写入流，按文件大小自适应低频滚动提交；遇到该状态错误时会自动丢弃坏流、从上次成功提交的文件重建并重放未提交数据，状态栏短暂显示「保存重试中」而不是立刻中断。
 
-若仍持续失败并显示「保存中断」，通常意味着目标文件被其他程序占用/替换、磁盘空间不足或权限被收回。错误提示会带上原始原因和已提交字节数；已提交到该文件的部分仍在，可用标签栏的「导出日志」重新导出完整输出后另存。浏览器直接关闭整个标签页时，最后一段尚未滚动提交的缓冲可能来不及写入，建议先点「停止保存」；桌面端正常退出会自动等待收尾（最多 5 秒）。
+若仍持续失败并显示「保存中断」，通常意味着目标文件被其他程序占用/替换、磁盘空间不足或权限被收回。错误提示会带上原始原因和已提交字节数；已提交到该文件的部分仍在，可用标签栏的「导出日志」重新导出完整输出后另存。强制结束渲染器进程时，最后一段尚未滚动提交的缓冲可能来不及写入，建议先点「停止保存」；桌面端正常退出会自动等待收尾（最多 5 秒）。
 
 ### 终端不动了 / 不刷新
 
-网页的 WebSocket 断开后会自动按 500ms 起、上限 10 秒的指数退避重新订阅，状态栏会显示重连提示；也可点该标签的「重新连接」手动触发。手动重连本地终端只重建订阅并回放快照，不重启进程；串口会关闭并重开一次端口。若服务已停止，先重新启动并创建会话。刚在会话设置里改了连接参数时，标签栏会显示「串口配置已更新」/「终端配置已更新」。
+桌面端渲染器的 WebSocket 断开后会自动按 500ms 起、上限 10 秒的指数退避重新订阅，状态栏会显示重连提示；也可点该标签的「重新连接」手动触发。手动重连本地终端只重建订阅并回放快照，不重启进程；串口会关闭并重开一次端口。若内嵌引擎已停止，先重新启动桌面端。刚在会话设置里改了连接参数时，标签栏会显示「串口配置已更新」/「终端配置已更新」。
 
 ### 添加会话看不到串口 / 串口列表没更新
 
@@ -180,26 +174,22 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### 目录选择器报错 / 看不到某个盘
 
-选择器浏览的是 **broker 主机**的目录，不是打开浏览器的这台电脑的目录。错误提示如「目录不存在」「没有权限访问目录」「路径不是目录」时，可点「重试」或「回到默认目录」；初始目录失败时无法确认，先改用输入框手填或修正输入框里的路径再打开。Windows 上断开或超时的网络盘不会出现在盘符快捷按钮里。`viewer` 不能浏览目录。目录选择器只在你点击「选择当前文件夹」时把路径填进输入框，之后还要点「创建」或「保存」才会生效。
+选择器浏览的是**当前活动内嵌引擎所在机器**的目录；连接远程桌面服务时，它不是本机目录。错误提示如「目录不存在」「没有权限访问目录」「路径不是目录」时，可点「重试」或「回到默认目录」；初始目录失败时无法确认，先改用输入框手填或修正输入框里的路径再打开。Windows 上断开或超时的网络盘不会出现在盘符快捷按钮里。`viewer` 不能浏览目录。目录选择器只在你点击「选择当前文件夹」时把路径填进输入框，之后还要点「创建」或「保存」才会生效。
 
 ### 选区菜单的粘贴/复制异常
 
-- 点「粘贴」提示读取剪贴板被拒绝、剪贴板为空或不可用：浏览器剪贴板权限或页面来源限制，改用键盘 `Ctrl+V`（只读角色不能粘贴）。终端连接断开时不会粘贴并会提示。
+- 点「粘贴」提示读取剪贴板被拒绝、剪贴板为空或不可用：系统剪贴板权限或页面来源限制，改用键盘 `Ctrl+V`（只读角色不能粘贴）。终端连接断开时不会粘贴并会提示。
 - 终端里粘贴图片：本应用不读取剪贴板图片、不保存图片到本地，也不会拦截 `Alt+V`。Windows 下 Claude Code 直接按原生快捷键 `Alt+V` 即可粘贴剪贴板图片（xterm 会把 `Alt+V` 映射为 `ESC v` 发给终端程序，由 Claude Code 自己读取系统剪贴板）；其他终端工具请按其提示使用各自的图片粘贴快捷键。
 - `Ctrl+V` 与右键「粘贴」是文本粘贴入口，保持换行归一化与 bracketed paste；图片请使用终端程序自身快捷键（如 Claude Code 的 `Alt+V`），应用不读取也不保存剪贴板图片。
 - 复制失败提示无法写入剪贴板：手动选中终端里的文本用系统复制；`Ctrl+C` 在终端里是发给远端的输入，不是复制。
 - 「剪切」不会删除终端里的输出，只清除选区；这是有意的设计。
-
-### `attach` 按 Ctrl-C 没退出
-
-在 attach 的 raw 模式下，`Ctrl-C` 是发给远端的中断字节（`0x03`）。要脱离本地终端用 `Ctrl-A` 然后 `d`（会话保留）；要关闭会话用 `Ctrl-A` 然后 `q`（删除会话）。`Ctrl-A` 后的其它字节会被原样发送到会话。
 
 ## 会话状态与重配
 
 ### 会话状态一直是 `failed` 或 `closed`
 
 - `failed`：串口重配/手动重连失败，或终端重配启动新进程失败。检查设备连接、端口是否被占用、参数与 shell 路径后重试。串口重配失败时服务端已尝试用旧参数恢复原端口，恢复不了才 `failed`。
-- `closed`：终端进程已退出。`POST /reconnect`（网页「重新连接」）对本地终端**不会**重启进程；在「会话设置」里重新保存终端配置（可改回同样的 shell/cwd）会重启一个新终端进程，或直接删除后新建会话。
+- `closed`：终端进程已退出。`POST /reconnect`（桌面端「重新连接」）对本地终端**不会**重启进程；在「会话设置」里重新保存终端配置（可改回同样的 shell/cwd）会重启一个新终端进程，或直接删除后新建会话。
 - 串口**意外断开**时适配器会按 `serial.reconnect` 配置自动重连，记录 `sys` 事件并更新会话 `state`（重连中 `reconnecting`、成功 `running`、关闭重连时 `failed`）；也可看 `/log` 里有没有 `connected`，或直接读/写试探。手动「重新连接」串口会强制关闭再重开一次。
 
 ### 保存会话设置后命令被中断
@@ -208,17 +198,17 @@ Windows 上 `bash` 预设优先找 Git 安装目录下的 Git Bash，找不到�
 
 ### 关闭会话失败
 
-网页侧栏显示「关闭失败: …」：`viewer` 无权关闭；`agent` 不能关闭 operator 创建的会话（agent 只能关闭自己创建的会话）；会话可能已被另一个客户端删除（404）。换有权限的角色操作即可。
+桌面端会话列表显示「关闭失败: …」：`viewer` 无权关闭；`agent` 不能关闭 operator 创建的会话（agent 只能关闭自己创建的会话）；会话可能已被另一个客户端删除（404）。换有权限的角色操作即可。
 
 ## MCP 与 AI 接入
 
-### `--ensure-server` 拉不起服务
+### 客户端无法连接内嵌引擎
 
-确保已执行 `npm run build` 生成 `dist/index.js`；保证 `node dist/index.js serve` 能手工启动成功。`--ensure-server` 先探测 `<url>/api/v1/health`，不是 CLI Server 才在后台 spawn `serve` 并最多等约 5 秒；它使用配置里的端口与 token。自定义端口或跨机场景请先手动启动 broker 并让 `--url` 指向它。端口被占、构建缺失或配置损坏时都会失败，错误为 `无法启动 ttyhub serve，请手动运行`。可以用 `node scripts/mcp-probe.mjs` 做基础探测（需已构建且 broker 在运行）。
+先确认 CLI Server 桌面端仍在运行，且没有选择「退出 CLI Server」；若已最小化到托盘，内嵌引擎会继续提供连接。跨机关联时还要在「连接管理」开启局域网访问，并确认防火墙允许对应端口。客户端配置优先从桌面端「智能体接入」直接复制，避免手工填写错误端口或 token。
 
 ### 工具返回 `missing id`
 
-当前 MCP 没有设置默认会话且调用没传 `id`。先 `list_sessions` 拿 id 再显式传；或在启动参数/客户端配置里加 `--session <会话id>`（网页「MCP 连接」弹窗生成的配置已包含）。
+当前 MCP 没有设置默认会话且调用没传 `id`。先 `list_sessions` 拿 id 再显式传；或在启动参数/客户端配置里加 `--session <会话id>`（桌面端「MCP 连接」弹窗生成的配置已包含）。
 
 ### 工具返回 `isError` 文本
 
@@ -233,21 +223,21 @@ MCP 工具出错时返回 `isError: true` 的文本（例如 `ApiError: FORBIDDE
 
 ### AI 看到的会话删不掉 / 关不掉
 
-默认 `mcp` 用静态 `agent` token，只能删除 `createdBy:"agent"` 的会话。推荐在网页「智能体接入」给每个 AI 建独立 `AgentConnection`：`role:"agent"` 时只能删该连接自己创建的会话；`scope:"owned"/"selected"` 可能看不到 operator 或其他连接创建的会话（得到 `SESSION_OUT_OF_SCOPE` 或列表里没有），需要时把连接 PATCH 为合适的 scope 或 `role:"operator"`（授予 operator 等于管理员并豁免写策略，谨慎）。旧方式也可以在 operator 登录网页后从「MCP 连接」复制配置或在弹窗把该会话旧连接的权限改为 operator（内存态，重启失效）。提醒：不要把 operator 角色的凭据交给不受信智能体。
+默认 MCP 连接使用静态 `agent` token，只能删除 `createdBy:"agent"` 的会话。推荐在桌面端「智能体接入」给每个 AI 建独立 `AgentConnection`：`role:"agent"` 时只能删该连接自己创建的会话；`scope:"owned"/"selected"` 可能看不到 operator 或其他连接创建的会话（得到 `SESSION_OUT_OF_SCOPE` 或列表里没有），需要时把连接 PATCH 为合适的 scope 或 `role:"operator"`（授予 operator 等于管理员并豁免写策略，谨慎）。旧方式也可以从桌面端「MCP 连接」复制配置或在弹窗把该会话旧连接的权限改为 operator（内存态，重启失效）。提醒：不要把 operator 角色的凭据交给不受信智能体。
 
 ### 中文输出乱码
 
 同上文[中文乱码](#中文乱码)：创建会话时用 `encoding` 指定 `utf8` / `gbk` / `binary`；历史 `/log`、`/export` 仍按 UTF-8 解码。
 
-## 构建与运行
+## 桌面端构建与运行
 
-### `npm run build` / `node dist/index.js` 报错
+### `npm run desktop:assets` 或桌面端启动报错
 
 - 确认 Node.js 版本为 24+：`node -v`。
 - 先执行 `npm install`；若原生模块（`serialport` / `node-pty`）加载失败，重新安装以获取与当前平台/Node 版本匹配的预编译二进制。
-- 报找不到 `dist/index.js` 或网页 404：先 `npm run build`，并从项目根目录启动。
-- 运行 `node dist/index.js token` 或轮换 token 后配置行为异常：检查 `~/.ttyhub/config.json` 是否为合法 JSON；损坏的配置会被当作空配置重建并生成新 token。
+- 报找不到 `dist/index.js` 或 `public/index.html`：先运行 `npm run desktop:assets`，再运行 `npm run desktop:assemble`。
+- 启动提示缺少 Electron：先运行 `npm --prefix desktop install`，再使用 `npm run desktop:start`。
 
 ### 看到 `AttachConsole failed` 堆栈
 
-node-pty 的 ConPTY 辅助进程在非交互/后台会话中可能崩溃并打印该堆栈。这不影响 PTY 主功能，但可能留下未清理的子进程；前台正常运行时一般不出现。可用 `run.cmd -Foreground` 前台运行观察。更多边界见 [已知限制](configuration.md#已知限制)。
+node-pty 的 ConPTY 辅助进程在非交互/后台会话中可能崩溃并打印该堆栈。这不影响 PTY 主功能，但可能留下未清理的子进程；可通过桌面用户数据目录中的 `logs/engine.log` 观察。更多边界见 [已知限制](configuration.md#已知限制)。

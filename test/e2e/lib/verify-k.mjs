@@ -59,11 +59,12 @@ export async function registerGroupK(ctx, h) {
   group("K. 文档抽查与实现一致、环境隔离与最终凭据卫生");
   const opTok = TOKENS.operator;
 
-  await test("K1", "文档抽查：docs/mcp.md 的 15 工具/模板规则/DSH 示例/Codex env/Cursor/Claude Code/通用 JSON 与实现一致；README、http-api、web-console、configuration 索引与关键字一致", async () => {
+  await test("K1", "文档抽查：docs/mcp.md 的 15 工具/模板规则/DSH 示例/Codex env/Cursor/Claude Code/通用 JSON 与实现一致；README、http-api、desktop、mcp-manual、configuration 索引与关键字一致", async () => {
     const mcpDoc = readFileSync(path.join(REPO, "docs", "mcp.md"), "utf8");
     const readme = readFileSync(path.join(REPO, "README.md"), "utf8");
     const httpDoc = readFileSync(path.join(REPO, "docs", "http-api.md"), "utf8");
-    const webDoc = readFileSync(path.join(REPO, "docs", "web-console.md"), "utf8");
+    const desktopDoc = readFileSync(path.join(REPO, "docs", "desktop.md"), "utf8");
+    const mcpManual = readFileSync(path.join(REPO, "docs", "mcp-manual.md"), "utf8");
     const cfgDoc = readFileSync(path.join(REPO, "docs", "configuration.md"), "utf8");
     for (const t of EXPECTED_TOOLS) if (!mcpDoc.includes("`" + t + "`")) throw new Error(`docs/mcp.md does not document tool ${t}`);
     for (const needle of ["## MCP Streamable HTTP 入口 `/mcp`", "只接受 `Authorization: Bearer <token>`", "## MCP stdio 入口", "`--ensure-server`", "missing id：当前 MCP 没有 --session 默认会话", "writerPolicy", "exclusive-lease", "human-only", "lease_session", "wait_events", "read_log", "## 客户端接入模板", "GET /api/v1/mcp/templates", "POST /api/v1/mcp/templates"]) {
@@ -90,13 +91,14 @@ export async function registerGroupK(ctx, h) {
     if (!(mcpDoc.includes('"type":"stdio"') || mcpDoc.includes('"type": "stdio"') || mcpDoc.includes('type:"stdio"'))) throw new Error("docs/mcp.md does not document claude-code stdio type");
     if (!(mcpDoc.includes("TTYHUB_TOKEN") && mcpDoc.includes("$env:TTYHUB_TOKEN") && mcpDoc.includes("export TTYHUB_TOKEN"))) throw new Error("docs Codex env PowerShell/bash instructions missing");
     if (!(mcpDoc.includes("含真实 token") && mcpDoc.includes("不写审计") && mcpDoc.includes('实时 `role==="operator"`'))) throw new Error("docs real-token template permission/audit secrecy statement missing");
-    for (const needle of ["docs/mcp.md", "docs/http-api.md", "docs/web-console.md", "docs/configuration.md", "AgentConnection", "/mcp", "15 个工具", "智能体接入"]) if (!readme.includes(needle)) throw new Error(`README missing ${needle}`);
+    for (const needle of ["docs/mcp.md", "docs/http-api.md", "docs/desktop.md", "docs/configuration.md", "AgentConnection", "/mcp", "15 个工具", "智能体接入"]) if (!readme.includes(needle)) throw new Error(`README missing ${needle}`);
     for (const needle of ["`GET /agents`", "`POST /agents`", "rotate-token", "### `GET /whoami`", "`GET /api/v1/audit`", "`GET /api/v1/events`", "POST /sessions/:id/lease/claim", "`GET|POST /api/v1/mcp/templates`", "SESSION_OUT_OF_SCOPE", "AGENT_LIMIT_REACHED", "LEASE_REQUIRED", "WRITER_POLICY_DENIED", "AGENT_REVOKED"]) {
       if (!httpDoc.includes(needle)) throw new Error(`docs/http-api.md missing ${needle}`);
     }
-    if (!(webDoc.includes("智能体接入") && webDoc.includes("审计") && webDoc.includes("吊销"))) throw new Error("docs/web-console.md agents panel docs incomplete");
+    if (!desktopDoc.includes("智能体接入")) throw new Error("docs/desktop.md agents panel entry docs incomplete");
+    if (!(mcpManual.includes("审计") && mcpManual.includes("吊销"))) throw new Error("docs/mcp-manual.md agent connection audit/revocation docs incomplete");
     if (!(cfgDoc.includes("agents.json") && cfgDoc.includes("audit.jsonl") && cfgDoc.includes("maxSessions"))) throw new Error("docs/configuration.md agents/audit/limits docs incomplete");
-    return { toolsDocumented: EXPECTED_TOOLS.length, dshSampleParsedMatchesGenerated: true, httpTemplateSnippetsChecked: 10, codexEnvInstructions: true, docsChecked: ["README.md", "docs/mcp.md", "docs/http-api.md", "docs/web-console.md", "docs/configuration.md"] };
+    return { toolsDocumented: EXPECTED_TOOLS.length, dshSampleParsedMatchesGenerated: true, httpTemplateSnippetsChecked: 10, codexEnvInstructions: true, docsChecked: ["README.md", "docs/mcp.md", "docs/http-api.md", "docs/desktop.md", "docs/mcp-manual.md", "docs/configuration.md"] };
   });
 
   await test("K2", "环境隔离：临时 config/data 位于本次运行目录；隔离 broker 端口非 8848；真实 ~/.ttyhub 自脚本启动前未变化；package.json 版本维持 0.1.0", async () => {

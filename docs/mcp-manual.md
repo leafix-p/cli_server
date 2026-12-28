@@ -2,32 +2,32 @@
 
 > [文档索引](README.md) · [项目简介（根 README）](../README.md) · [MCP 接口参考](mcp.md) · [HTTP 与 WebSocket API](http-api.md) · [排错](troubleshooting.md)
 
-这是面向使用者的 **MCP 详细用法手册**：从一个正在运行的 broker 开始，教你把 DSH、Claude Desktop、Claude Code、Codex、Cursor 等 MCP 客户端接进来，给每个智能体独立身份，用 15 个工具读写串口/终端会话，并让多个智能体安全地协作。
+这是面向使用者的 **MCP 详细用法手册**：从已经运行的 CLI Server 桌面端开始，教你把 DSH、Claude Desktop、Claude Code、Codex、Cursor 等 MCP 客户端接进桌面端内嵌引擎，给每个智能体独立身份，用 15 个工具读写串口/终端会话，并让多个智能体安全地协作。
 
 - 只想最快跑通：看根 README 的 [MCP 基础用法](../README.md#mcp-基础用法)，或本文 [第 2 节](#2-五步跑通推荐路径)。
 - 要查每个字段的精确含义、完整错误码和 REST 签名：查 [AI 与 MCP 接入](mcp.md) 与 [HTTP 与 WebSocket API](http-api.md)。本手册侧重“怎么做”。
 
 ## 1. 先理解：谁在管会话，谁在调用 MCP
 
-CLI Server 的 broker 进程独占串口/PTY 并持有会话。人通过网页或 CLI 操作，智能体通过 MCP 工具操作，大家看到的是同一条输出流；每个订阅者有自己的游标，不会互相吞字节。
+CLI Server 桌面端内嵌的 broker 进程独占串口/PTY 并持有会话。人在桌面端操作，智能体通过 MCP 工具操作，大家看到的是同一条输出流；每个订阅者有自己的游标，不会互相吞字节。
 
 ```text
-        浏览器 / CLI（人）
+           Windows 桌面端（人）
                │
-DSH（stdio）───┼──→  broker :8848  ──→ 串口会话 / 本地终端（PTY）会话
+DSH（stdio）───┼──→  内嵌 broker  ──→ 串口会话 / 本地终端（PTY）会话
 Claude Code ───┘      ├─ /mcp        （Streamable HTTP，直接接入）
-（HTTP /mcp）         └─ /api/v1     （REST；stdio 桥与网页也走这里）
+（HTTP /mcp）         └─ /api/v1     （REST；stdio 桥与桌面渲染器也走这里）
 Codex / Cursor / Claude Code 等支持 HTTP 的客户端直接连 /mcp；
-DSH、Claude Desktop 这类只用 stdio 的客户端，由客户端拉起 `dist/index.js mcp` 作为本机 stdio 桥。
+DSH、Claude Desktop 这类只用 stdio 的客户端，直接复制桌面端生成的配置，由客户端拉起安装包内的 mcp 桥。
 ```
 
 **两种 MCP 入口，同一套能力：**
 
 | | Streamable HTTP `/mcp` | stdio（`ttyhub mcp`） |
 | --- | --- | --- |
-| 接入地址/命令 | `http://<broker-host>:8848/mcp` | `node <项目目录>/dist/index.js mcp --url http://<broker-host>:8848 --token <token>` |
-| 客户端要求 | 支持 Streamable HTTP 的 MCP 客户端 | 支持 stdio 子进程的 MCP 客户端；客户端所在机器要有 Node 与 cli_server 文件 |
-| 远程使用 | 客户端机器**无需**安装 Node / cli_server | 需要能访问本机 Node、入口与 broker（跨机时可在有 Node 的机器上做桥接） |
+| 接入方式 | 桌面端生成的本机或局域网 `http://<broker-host>:<port>/mcp` | 桌面端生成的完整 stdio 命令、入口路径、地址与 token |
+| 客户端要求 | 支持 Streamable HTTP 的 MCP 客户端 | 支持 stdio 子进程的 MCP 客户端；按桌面端生成的本机安装路径配置 |
+| 远程使用 | 客户端机器**无需**安装 CLI Server | 需要能访问生成配置中指定的本机运行时与入口；跨机场景优先使用 HTTP |
 | 工具与指令 | 同一套 15 个工具与 `instructions` | 同一套 15 个工具与 `instructions` |
 | 默认会话 | 没有；带 `id` 的工具必须显式传 `id` | 可选 `--session <会话id>`：省略 `id` 时作用于默认会话 |
 
@@ -35,28 +35,19 @@ MCP 客户端通常会在启动时自动完成协议握手（`initialize`、`too
 
 ## 2. 五步跑通（推荐路径）
 
-### 第 1 步：启动/更新 broker
+### 第 1 步：启动/更新桌面端
 
-```bash
-# 在项目根目录，首次或升级后
-npm install
-npm run build
-node dist/index.js serve --bind 127.0.0.1 --port 8848   # 只给本机客户端用
-# 或局域网可访问（远程客户端需要）
-node dist/index.js serve --bind 0.0.0.0 --port 8848
-```
+从 Releases 安装或启动 `cli-server-desktop`。桌面端会自动拉起内嵌引擎，无需单独安装 Node、运行 CLI 或打开浏览器。给局域网内的 AI 客户端使用时，在「连接管理」中开启“允许局域网访问内嵌引擎”。
 
-Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动、把 operator token 复制到剪贴板）。启动日志会打印静态三角色 token，也可用 `node dist/index.js token` 查看。
+> **升级提示**：替换或更新桌面端后需退出并重新启动应用，才会加载新引擎；重启会断开当前内存中的租约、事件与 HTTP MCP 会话（`AgentConnection`、审计与历史 journal 保留）。关闭前先确认当前会话可恢复或可舍弃。
 
-> **升级提示**：部署新代码后必须重启 `serve` 才会加载新后端；重启会断开并清空当前内存中的会话、租约、事件与 HTTP MCP 会话（`AgentConnection`、审计与历史 journal 保留）。当前还有旧版本 `serve` 在跑时，请先在网页确认会话可舍弃或另行安排重启时机。
+### 第 2 步：确认桌面端身份与连接
 
-### 第 2 步：用 operator 身份登录网页
-
-浏览器打开 `http://<broker-host>:8848`，粘贴静态 **operator** token 登录。静态 token 查看/轮换用 `node dist/index.js token`；静态 token 轮换后仍需重启 `serve`。
+桌面端本地连接会自动进入工作区，不需要手动粘贴 operator token。使用远程连接时，在「连接管理」中保存远程桌面服务的地址与 token。MCP 客户端使用桌面端生成的独立连接配置，不依赖浏览器登录。
 
 ### 第 3 步：准备会话（可选）
 
-可以在网页「添加会话」里先建好终端或串口会话，也可以稍后让智能体自己用 `create_session` 创建。注意：人工在网页/CLI 创建的会话，默认不属于某个智能体连接；要让智能体操作它们，新建连接时 scope 选 `selected` 并勾选会话，或选 `all`。
+可以在桌面端「添加会话」里先建好终端或串口会话，也可以稍后让智能体自己用 `create_session` 创建。注意：人工在桌面端创建的会话，默认不属于某个智能体连接；要让智能体操作它们，新建连接时 scope 选 `selected` 并勾选会话，或选 `all`。
 
 ### 第 4 步：为智能体新建独立连接
 
@@ -86,8 +77,8 @@ Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动�
 
 | 凭据 | 适合谁 | 关键点 |
 | --- | --- | --- |
-| 静态 `operator` / `agent` / `viewer` token | 自己登录网页、旧脚本、旧单会话 MCP 配置 | 长期有效，在 `config.json`；权限是全局旧语义；不区分多个智能体是谁做的 |
-| **`AgentConnection` token**（`ttyhub_ag_…`） | **每个独立智能体/MCP 客户端（推荐）** | 网页「智能体接入」或 REST 创建；独立角色、范围、配额、审计与吊销；重启后仍有效；明文只出现一次、服务端只存 sha256 |
+| 静态 `operator` / `agent` / `viewer` token | 桌面端本地连接、旧脚本、旧单会话 MCP 配置 | 长期有效，在 `config.json`；权限是全局旧语义；不区分多个智能体是谁做的 |
+| **`AgentConnection` token**（`ttyhub_ag_…`） | **每个独立智能体/MCP 客户端（推荐）** | 桌面端「智能体接入」或 REST 创建；独立角色、范围、配额、审计与吊销；重启后仍有效；明文只出现一次、服务端只存 sha256 |
 | 旧单会话「MCP 连接」弹窗的会话专属 token | 只想给某一个会话临时快速接入 | 仅内存；随会话删除或 serve 重启失效；不支持范围/配额/持久化/HTTP 模板；与 `AgentConnection` 互不通用 |
 
 **推荐做法**：每个智能体一条 `AgentConnection`，用最小权限；不要多个智能体共用同一个 token（共享 token 会共享 actor、租约 owner 与配额，审计分不清谁做的）。静态 `agent` token 仍是旧的全局权限，要严格隔离请改用独立连接。
@@ -113,7 +104,7 @@ Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动�
 
 修改 `role`、`scope`、`maxSessions` **不需要轮换 token**，下一个请求立即生效（已建立的 HTTP MCP 会话也实时按新身份执行）。
 
-### 3.3 网页「智能体接入」面板能做什么
+### 3.3 桌面端「智能体接入」面板能做什么
 
 用 operator 登录后可见完整管理能力：
 
@@ -128,7 +119,7 @@ Windows 也可以直接运行 `run.cmd`（自动挑空闲端口、后台启动�
 
 ### 3.4 用 REST 管理连接（可选）
 
-不使用网页时，operator 也可以调 REST（Windows PowerShell 可把 `curl` 换成 `curl.exe`）：
+不使用桌面端界面时，operator 也可以调 REST（Windows PowerShell 可把 `curl` 换成 `curl.exe`）：
 
 ```bash
 OP=<静态-operator-token>
@@ -160,7 +151,7 @@ curl -s "$BASE/whoami" -H "authorization: Bearer <AGENT_TOKEN>"
 ### 3.5 token 生命周期速查
 
 - 格式 `ttyhub_ag_` 开头；明文只在**创建**和**轮换**响应里出现，列表/详情/审计/日志均无明文或哈希。
-- 客户端只用 `Authorization: Bearer <token>`；`AgentConnection` token 不能用于网页 `/login` cookie、WebSocket 或旧单会话 `/sessions/:id/mcp`。
+- 客户端只用 `Authorization: Bearer <token>`；`AgentConnection` token 不能用于 `/login` cookie、WebSocket 或旧单会话 `/sessions/:id/mcp`。
 - 轮换：旧 token 立即失效，已建立的 HTTP MCP 会话也被关闭；客户端配置换新 token 后重新接入（HTTP 需重新 `initialize`）。
 - 吊销：同上，并拒绝后续认证（MCP 工具调用返回 `ApiError: AGENT_REVOKED` 类错误）。已吊销连接仍占名称。
 - 修改角色/范围/配额不改变 token；降为 `viewer` 后下一次写操作立即被拒。
@@ -181,9 +172,9 @@ curl -s "$BASE/whoami" -H "authorization: Bearer <AGENT_TOKEN>"
 
 > 各客户端会随版本调整配置位置/字段，以上为模板采用的通用格式；以你安装的客户端文档为准。模板只生成可粘贴文本，不自动安装或改写客户端文件。
 
-### 4.2 最省事：让网页生成完整配置
+### 4.2 最省事：让桌面端生成完整配置
 
-1. 以 operator 登录网页 →「智能体接入」。
+1. 打开桌面端 →「智能体接入」。
 2. 新建连接（或轮换已有连接），选择客户端类型；创建后顶部会直接显示完整配置。
 3. 默认配置已按目标客户端选择传输方式：支持 HTTP 的客户端（通用 / Claude Code / Codex / Cursor）**默认就是 Streamable HTTP**——远端/Linux 机器无需 Node 或 cli_server，也不会生成 Windows 路径；DSH / Claude Desktop 仅 stdio。回环页面会自动优先使用当前设备局域网 IP。需要改地址、服务名或限定单会话时，点「高级选项…」展开模板页高级选项（也可手动选当前访问地址或自定义 origin）。
 4. 点「复制完整配置」；Codex HTTP 会把 token 单独放进环境变量区，再复制 PowerShell/Bash 环境变量设置命令。
@@ -248,7 +239,7 @@ curl -s "$BASE/whoami" -H "authorization: Bearer <AGENT_TOKEN>"
 说明：
 
 - `command` 建议写 Node 的**绝对路径**（Windows 用 `node.exe`；Linux/macOS 用 `which node` 的结果），部分桌面客户端不继承终端 PATH。Windows 路径在 JSON 中可用正斜杠或双反斜杠。
-- 入口 `<项目目录>/dist/index.js` 也写客户端可访问的绝对路径；网页模板会按 broker 当前进程的真实路径自动填好。跨机器复制时必须改成客户端所在机器的实际路径。
+- 入口使用桌面端安装目录内客户端可访问的绝对路径；桌面端模板会按当前内嵌引擎的真实路径自动填好。跨机器复制时必须使用目标机器上桌面端生成的模板。
 - 客户端必须在 broker 所在机器（或能访问这些本机文件与 broker 的机器）上运行；完全不想安装 Node/cli_server 的远程客户端请改用支持 HTTP 的客户端。
 - `--url`、`--token` 显式指定 broker 与凭据；都给出时不会读写本机 `~/.ttyhub/config.json`。只传 `--ensure-server` 的旧写法仍可用：服务未运行时按本机默认配置/端口自动拉起 `serve`，约 5 秒内健康检查不通过则报错。
 - 可选 `--session <会话id>`：设为默认会话，`read_session`、`write_session`、`signal_session`、`close_session`、`rename_session`、`reconnect_session`、`reconfigure_session`、`read_log`、`lease_session` 省略 `id` 时作用于它；显式 `id` 始终优先。不是“锁定在这个会话”，仍可用显式 `id` 操作范围内其他会话并创建新会话。
@@ -333,7 +324,7 @@ claude mcp add --transport http ttyhub http://<broker-host>:8848/mcp \
   --header "Authorization: Bearer <YOUR_TTYHUB_TOKEN>"
 ```
 
-本机 stdio 则把条目换成 `"type":"stdio"` + `"command"` + `"args"`（参考 4.4 或直接用网页生成的 `claude-code` stdio 模板）。保存后重启 Claude Code 或按其提示重新加载 MCP 配置。
+本机 stdio 则把条目换成 `"type":"stdio"` + `"command"` + `"args"`（参考 4.4 或直接用桌面端生成的 `claude-code` stdio 模板）。保存后重启 Claude Code 或按其提示重新加载 MCP 配置。
 
 ### 4.8 Codex（stdio / HTTP，TOML）
 
@@ -377,7 +368,7 @@ args = [
 ]
 ```
 
-保存后新开 Codex 会话使其加载配置。网页生成的 `codex` 模板会自动填入路径；HTTP 模板的环境变量值放在单独 env 区，提供 PowerShell / Bash 复制按钮。
+保存后新开 Codex 会话使其加载配置。桌面端生成的 `codex` 模板会自动填入路径；HTTP 模板的环境变量值放在单独 env 区，提供 PowerShell / Bash 复制按钮。
 
 ### 4.9 Cursor（stdio / HTTP）
 
@@ -675,9 +666,9 @@ operator 清理掉线持有者的租约：
 
 ### 6.3 完整协作演练：两个智能体共用一个人工打开的终端
 
-1. 人工在网页建好一个终端会话（如名为 `build`），用 operator 记下它的 `id`。
+1. 人工在桌面端建好一个终端会话（如名为 `build`），用 operator 记下它的 `id`。
 2. operator 新建两个 `AgentConnection`：`builder-a` 与 `builder-b`，都设 `role:"agent"`、`scope:"selected"`、`sessionIds:["<该会话id>"]`、`maxSessions` 按需；各自保存一次性 token 并配置到对应客户端。
-3. operator 把该会话设为 `writerPolicy:"exclusive-lease"`（可用 `reconfigure_session`，或网页编辑会话设置/HTTP PATCH；若希望从创建时就用，也可 HTTP `POST /sessions` 带 `writerPolicy`）。
+3. operator 把该会话设为 `writerPolicy:"exclusive-lease"`（可用 `reconfigure_session`，或桌面端编辑会话设置/HTTP PATCH；若希望从创建时就用，也可 HTTP `POST /sessions` 带 `writerPolicy`）。
 4. 让 `builder-a` 执行任务：它在写之前先 `lease_session {id, action:"claim"}`，拿到租约后 `write_session` 执行命令；长任务等待期间服务端自动续租；任务完成后 `lease_session {id, action:"release"}`。
 5. 同时 `builder-b` 仍然可以 `read_session`/`tailLines` 读同一会话的输出与日志，但若它在 A 持租约时直接 `write_session`/`signal_session`，会得到 `423 LEASE_HELD`（若无人持租约则是 `423 LEASE_REQUIRED`）；它可以先 `status` 查看持有者。
 6. 若 A 掉线/卡住，operator 可 `lease_session {id, action:"release", force:true}` 立即收回，让 B 领取；否则等 TTL 过期。审计里可按连接看到谁在何时领租、写入、释放。
@@ -692,9 +683,9 @@ operator 清理掉线持有者的租约：
 
 ### 6.4 范围、配额与审计的实际表现
 
-- **范围过滤**：`list_sessions` 与 `/events` 只反映调用者 scope 可见的会话；对可见范围外的会话做读、写、信号、日志、导出、租约、改名/重配/删除等返回 `403 SESSION_OUT_OF_SCOPE`（不泄露其内容）。`owned` 连接看不到人工在网页创建的会话是常见“为什么 list_sessions 是空的”原因——改用 `selected`/`all`，或让它自己 `create_session`。
+- **范围过滤**：`list_sessions` 与 `/events` 只反映调用者 scope 可见的会话；对可见范围外的会话做读、写、信号、日志、导出、租约、改名/重配/删除等返回 `403 SESSION_OUT_OF_SCOPE`（不泄露其内容）。`owned` 连接看不到人工在桌面端创建的会话是常见“为什么 list_sessions 是空的”原因——改用 `selected`/`all`，或让它自己 `create_session`。
 - **配额**：`AgentConnection` 新建会话时统计该连接名下 `starting/running/reconnecting` 的会话，达到该连接的 `limits.maxSessions` 返回 `429 AGENT_LIMIT_REACHED`；关闭自己的会话或等终端退出（`closed`）即释放额度。`reuse:true` 复用已有串口不占新额。另有全局会话配额（配置项 `limits.maxSessions`，默认 16；超出返回 `429 QUOTA_EXCEEDED`）。
-- **审计**：记录写/读/管理/租约动作与 MCP 工具调用（`mcp.tool_call`），包含 actor、连接、动作、会话、结果、错误码等；不记录 token；`session.write` 的 `dataPreview` 保留写入内容前约 200 码点。operator 可在网页审计页或 `GET /api/v1/audit` 分页筛选。`audit.jsonl` 只追加、不自动轮转，长期运行请保护并定期归档；`tmp/` 不属交付，但 `audit.jsonl` 可能含业务内容，不应随意分享。
+- **审计**：记录写/读/管理/租约动作与 MCP 工具调用（`mcp.tool_call`），包含 actor、连接、动作、会话、结果、错误码等；不记录 token；`session.write` 的 `dataPreview` 保留写入内容前约 200 码点。operator 可在桌面端审计页或 `GET /api/v1/audit` 分页筛选。`audit.jsonl` 只追加、不自动轮转，长期运行请保护并定期归档；`audit.jsonl` 可能含业务内容，不应随意分享。
 
 ## 7. 场景配方（可直接改写的提示词）
 
@@ -768,7 +759,7 @@ operator 清理掉线持有者的租约：
 6. **租约与写策略的边界**：`exclusive-lease`/`human-only` 只约束 agent 角色的写入/信号；不限制改名、重配、重连/关闭与租约管理。`shared` 下服务端只保证单次写入原子串行，不阻止多个智能体交叉输入；需要协作请显式使用 `exclusive-lease`。自动续租为 1 秒节拍最佳努力；过期无事件（懒判定）。
 7. **`/mcp` 会话**：默认空闲 10 分钟回收；重启 broker、轮换或吊销凭据都需要客户端重新初始化；同一凭据默认每分钟最多 600 次请求（`limits.mcpRequestsPerMinute`，`0` 关闭）。GET SSE 仅协议兼容，broker 不推送资源通知，协作事件用 `wait_events`。
 8. **审计**：`audit.jsonl` 按 `limits.auditMaxBytes`（默认 10 MiB）轮转为 `audit.jsonl.1` 并只保留 1 份备份（`0` 关闭），没有按时间清理；异步写盘失败可能缺条，损坏行跳过不修复；`dataPreview` 含写入内容前约 200 码点，可能敏感。请保护并归档审计文件。
-9. **旧单会话 MCP 与会话专属 token**：只存在内存，随会话删除或 serve 重启失效；不含范围/配额/持久化/HTTP 模板。静态 token 轮换后仍需重启 serve 才生效。
+9. **旧单会话 MCP 与会话专属 token**：只存在内存，随会话删除或桌面端重启失效；不含范围/配额/持久化/HTTP 模板。静态 token 轮换后仍需重启桌面端才生效。
 10. **其他边界**：历史 `/log`、`/export` 仍按 UTF-8 解码原始字节；`stripEcho`、会话输出编码、`--restore`、`idleTimeoutMs`、串口重连配置、journal/audit 按大小轮转（保留 1 份 `.1`）均已实现。串口硬件与真实第三方桌面客户端未纳入自动化端到端验证，详见 [配置、数据与限制的已知限制](configuration.md#已知限制) 与 [最终验收报告 §6](superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)。
 
 ### 8.3 上线前的快速检查清单
@@ -782,4 +773,4 @@ operator 清理掉线持有者的租约：
 
 ---
 
-**相关文档**：[MCP 接口参考（工具参数/错误码/模板字段）](mcp.md) · [HTTP 与 WebSocket API](http-api.md) · [网页控制台：智能体接入面板](web-console.md#智能体接入面板) · [配置、数据与限制](configuration.md) · [排错](troubleshooting.md) · [最终验收交付报告](superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)
+**相关文档**：[桌面端手册](desktop.md) · [MCP 接口参考（工具参数/错误码/模板字段）](mcp.md) · [HTTP 与 WebSocket API](http-api.md) · [配置、数据与限制](configuration.md) · [排错](troubleshooting.md) · [最终验收交付报告](superpowers/specs/2026-12-15-mcp-multi-client-acceptance.md)

@@ -31,6 +31,8 @@ import {
   MIN_OPACITY,
   normalizeCloseAction,
   normalizeBrokerUrl,
+  normalizeFontInput,
+  normalizeFontPrefs,
   normalizeOpacity,
   QUIT_REQUEST_FLAG,
   isQuitRequestArg,
@@ -379,10 +381,16 @@ function applyNativeTheme(theme: "dark" | "light"): void {
     if (isWin) {
       mainWindow.setTitleBarOverlay({
         color: theme === "light" ? WINDOW_BG_LIGHT : WINDOW_BG_DARK,
-        symbolColor: theme === "light" ? "#282828" : "#dcdcdc",
+        symbolColor: theme === "light" ? "#3a3a3a" : "#dbdbdb",
         height: TITLEBAR_HEIGHT,
       });
     }
+  }
+  if (connectionsWindow && !connectionsWindow.isDestroyed()) {
+    connectionsWindow.setBackgroundColor(theme === "light" ? "#ffffff" : "#161616");
+  }
+  if (preferencesWindow && !preferencesWindow.isDestroyed()) {
+    preferencesWindow.setBackgroundColor(theme === "light" ? "#ffffff" : "#161616");
   }
 }
 
@@ -442,7 +450,7 @@ async function createMainWindow(): Promise<BrowserWindow> {
     autoHideMenuBar: true,
     titleBarStyle: isWin ? "hidden" : "default",
     titleBarOverlay: isWin
-      ? { color: theme === "light" ? WINDOW_BG_LIGHT : WINDOW_BG_DARK, symbolColor: theme === "light" ? "#282828" : "#dcdcdc", height: TITLEBAR_HEIGHT }
+      ? { color: theme === "light" ? WINDOW_BG_LIGHT : WINDOW_BG_DARK, symbolColor: theme === "light" ? "#3a3a3a" : "#dbdbdb", height: TITLEBAR_HEIGHT }
       : undefined,
     webPreferences: {
       preload: preloadPath,
@@ -589,7 +597,7 @@ function showErrorPage(info: { title: string; message: string; detail?: string }
 
 function updateConnectionsTheme(): void {
   if (!connectionsWindow || connectionsWindow.isDestroyed()) return;
-  connectionsWindow.setBackgroundColor(pageTheme === "light" ? "#f6f6f4" : "#121416");
+  connectionsWindow.setBackgroundColor(pageTheme === "light" ? "#ffffff" : "#161616");
 }
 
 function closeConnectionsWindow(): void {
@@ -612,7 +620,7 @@ function openStandaloneConnectionsWindow(): void {
     parent: mainWindow ?? undefined,
     modal: isWin && !!mainWindow,
     show: false,
-    backgroundColor: pageTheme === "light" ? "#f6f6f4" : "#121416",
+    backgroundColor: pageTheme === "light" ? "#ffffff" : "#161616",
     title: "连接 · CLI Server",
     icon: existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
@@ -636,7 +644,9 @@ function openStandaloneConnectionsWindow(): void {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  void win.loadFile(connectionsHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION } });
+  void win.loadFile(connectionsHtml, {
+    query: { theme: pageTheme, version: DESKTOP_VERSION, uiFont: store.prefs.uiFont ?? "" },
+  });
   updateConnectionsTheme();
 }
 
@@ -689,9 +699,20 @@ interface SettingsConnection {
   name: string;
 }
 
+interface DesktopAboutInfo {
+  runtime: string;
+  connection: string;
+  engine: string;
+  dataDir: string;
+  closeAction: string;
+  opacity: string;
+}
+
 interface DesktopPreferencesPayload {
   theme: "dark" | "light";
   version: string;
+  fonts: { ui: string; term: string };
+  about: DesktopAboutInfo;
   /** 设置窗口加载时的活动连接目标标识；保存时回传，用于拒绝向已切换的连接写入旧表单。 */
   targetKey: string | null;
   opacity: { value: number; min: number; max: number; default: number };
@@ -781,6 +802,8 @@ function buildPreferencesPayload(
   const base = {
     theme: pageTheme,
     version: DESKTOP_VERSION,
+    fonts: normalizeFontPrefs({ ui: store.prefs.uiFont, term: store.prefs.termFont }),
+    about: buildDesktopAboutInfo(),
     targetKey: options.targetKey,
     opacity: { value: store.prefs.opacity, min: MIN_OPACITY, max: MAX_OPACITY, default: DEFAULT_OPACITY },
   };
@@ -846,11 +869,21 @@ function closePreferencesWindow(): void {
   if (preferencesWindow && !preferencesWindow.isDestroyed()) preferencesWindow.close();
 }
 
-function openPreferencesWindow(): void {
+function openPreferencesWindow(section?: "about"): void {
   if (preferencesWindow && !preferencesWindow.isDestroyed()) {
     if (preferencesWindow.isMinimized()) preferencesWindow.restore();
     preferencesWindow.show();
     preferencesWindow.focus();
+    if (section) {
+      const target = preferencesWindow;
+      if (target.webContents.isLoading()) {
+        target.webContents.once("did-finish-load", () => {
+          if (!target.isDestroyed()) target.webContents.send("preferences:show-section", section);
+        });
+      } else {
+        target.webContents.send("preferences:show-section", section);
+      }
+    }
     return;
   }
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -862,7 +895,7 @@ function openPreferencesWindow(): void {
     parent: mainWindow,
     modal: isWin,
     show: false,
-    backgroundColor: pageTheme === "light" ? "#f6f6f4" : "#121416",
+    backgroundColor: pageTheme === "light" ? "#ffffff" : "#161616",
     title: "设置 · CLI Server",
     icon: existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
@@ -886,9 +919,12 @@ function openPreferencesWindow(): void {
     // 关闭设置窗口时丢弃未保存的透明度预览，恢复为已保存值。
     applyWindowOpacity();
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalUrl(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  void win.loadFile(preferencesHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION } });
+  void win.loadFile(preferencesHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION, section: section ?? "" } });
 }
 
 // ---------------------------------------------------------------- 引擎与连接切换
@@ -1117,9 +1153,11 @@ async function bootstrapPayload(): Promise<{
   profile: { id: string; name: string; kind: "local" | "remote"; subtitle: string };
   version: string;
   platform: string;
+  fonts: { ui: string; term: string };
 }> {
   const target = activeTarget;
   if (!target) throw new Error("桌面端尚未选择连接");
+  const fonts = normalizeFontPrefs({ ui: store.prefs.uiFont, term: store.prefs.termFont });
   let token: string;
   if (target.kind === "local") {
     const endpoint = engine.getEndpoint();
@@ -1133,6 +1171,7 @@ async function bootstrapPayload(): Promise<{
       profile: { id: target.id, name: target.name, kind: "local", subtitle: endpoint.mode === "reused" ? `复用本机已在运行的服务 · ${endpoint.url}` : `内嵌引擎 · ${endpoint.url}` },
       version: DESKTOP_VERSION,
       platform: process.platform,
+      fonts,
     };
   }
   token = store.remoteToken(target.id);
@@ -1141,6 +1180,7 @@ async function bootstrapPayload(): Promise<{
     profile: { id: target.id, name: target.name, kind: "remote", subtitle: target.url },
     version: DESKTOP_VERSION,
     platform: process.platform,
+    fonts,
   };
 }
 
@@ -1192,14 +1232,7 @@ async function openLogsFolder(): Promise<void> {
   else await dialog.showMessageBox(options);
 }
 
-function buildDesktopAboutInfo(): {
-  runtime: string;
-  connection: string;
-  engine: string;
-  dataDir: string;
-  closeAction: string;
-  opacity: string;
-} {
+function buildDesktopAboutInfo(): DesktopAboutInfo {
   const endpoint = engine.getEndpoint();
   return {
     runtime: `Electron ${process.versions.electron} / Chromium ${process.versions.chrome} / Node ${process.versions.node}`,
@@ -1231,18 +1264,13 @@ async function showNativeAbout(): Promise<void> {
   else await dialog.showMessageBox(options);
 }
 
-/** 菜单「关于 CLI Server」与侧栏、标题栏入口统一：在控制台打开同一个关于窗口，仅在启动页/错误页回退原生对话框。 */
+/** 应用菜单「关于 CLI Server」统一打开设置窗口的关于分区；主窗口不可用时回退原生对话框。 */
 function showAbout(): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
-    void mainWindow.webContents
-      .executeJavaScript("(() => { const b = document.getElementById('desktopAbout'); if (b) { b.click(); return true; } return false; })()", true)
-      .then((opened) => {
-        if (!opened) void showNativeAbout();
-      })
-      .catch(() => void showNativeAbout());
+    openPreferencesWindow("about");
     return;
   }
   void showNativeAbout();
@@ -1263,7 +1291,7 @@ function buildApplicationMenu(): Menu {
       submenu: [
         { label: "新建会话", accelerator: "CmdOrCtrl+N", click: triggerNewSession },
         { label: "连接管理…", accelerator: "CmdOrCtrl+Shift+O", click: openConnectionsWindow },
-        { label: "设置…", accelerator: "CmdOrCtrl+,", click: openPreferencesWindow },
+        { label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openPreferencesWindow() },
         { label: "关闭窗口时", submenu: buildCloseActionSubmenu() },
         { type: "separator" },
         { label: "打开日志文件夹", click: () => void openLogsFolder() },
@@ -1320,7 +1348,7 @@ function popupAppMenu(): void {
   const menu = Menu.buildFromTemplate([
     { label: "新建会话", accelerator: "CmdOrCtrl+N", click: triggerNewSession },
     { label: "连接管理…", accelerator: "CmdOrCtrl+Shift+O", click: openConnectionsWindow },
-    { label: "设置…", accelerator: "CmdOrCtrl+,", click: openPreferencesWindow },
+    { label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openPreferencesWindow() },
     { type: "separator" },
     { label: "重新加载页面", role: "reload" },
     { label: "切换全屏", role: "togglefullscreen" },
@@ -1333,6 +1361,84 @@ function popupAppMenu(): void {
     { label: "退出 CLI Server", role: "quit" },
   ]);
   menu.popup({ window: mainWindow });
+}
+
+type AppMenuEntry =
+  | { kind: "separator" }
+  | { kind: "group"; label: string }
+  | {
+      id: string;
+      label: string;
+      kind?: "item" | "radio";
+      shortcut?: string;
+      checked?: boolean;
+      danger?: boolean;
+    };
+
+/** 标题栏自绘应用菜单的项目数据：动作与快捷键和原生菜单栏保持一致。 */
+function buildAppMenuPayload(): { items: AppMenuEntry[] } {
+  const mod = process.platform === "darwin" ? "⌘" : "Ctrl+";
+  const closeAction = store.prefs.closeAction;
+  return {
+    items: [
+      { id: "new-session", label: "新建会话", shortcut: `${mod}N` },
+      { id: "open-connections", label: "连接管理…", shortcut: `${mod}Shift+O` },
+      { id: "open-preferences", label: "设置…", shortcut: `${mod},` },
+      { kind: "separator" },
+      { id: "reload", label: "重新加载页面" },
+      { id: "toggle-fullscreen", label: "切换全屏" },
+      { kind: "separator" },
+      { id: "open-logs", label: "打开日志文件夹" },
+      { id: "about", label: "关于 CLI Server" },
+      { kind: "separator" },
+      { kind: "group", label: "关闭窗口时" },
+      { id: "close-action:ask", kind: "radio", label: "每次关闭时询问", checked: closeAction === "ask" },
+      { id: "close-action:tray", kind: "radio", label: "最小化到托盘（服务继续运行）", checked: closeAction === "tray" },
+      { id: "close-action:quit", kind: "radio", label: "直接退出（停止服务）", checked: closeAction === "quit" },
+      { kind: "separator" },
+      { id: "quit", label: "退出 CLI Server", danger: true },
+    ],
+  };
+}
+
+async function runAppMenuAction(id: string): Promise<void> {
+  switch (id) {
+    case "new-session":
+      triggerNewSession();
+      return;
+    case "open-connections":
+      await openConnectionsWindow();
+      return;
+    case "open-preferences":
+      openPreferencesWindow();
+      return;
+    case "reload":
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+      return;
+    case "toggle-fullscreen":
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      return;
+    case "open-logs":
+      await openLogsFolder();
+      return;
+    case "about":
+      showAbout();
+      return;
+    case "close-action:ask":
+      setCloseAction("ask");
+      return;
+    case "close-action:tray":
+      setCloseAction("tray");
+      return;
+    case "close-action:quit":
+      setCloseAction("quit");
+      return;
+    case "quit":
+      app.quit();
+      return;
+    default:
+      return;
+  }
 }
 
 // ---------------------------------------------------------------- IPC
@@ -1349,6 +1455,15 @@ function registerIpc(): void {
   ipcMain.handle("desktop:open-menu", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
     popupAppMenu();
+  });
+  ipcMain.handle("desktop:app-menu", async (event) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    return buildAppMenuPayload();
+  });
+  ipcMain.handle("desktop:app-menu-action", async (event, id: unknown) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    if (typeof id !== "string") return;
+    await runAppMenuAction(id);
   });
   ipcMain.handle("desktop:about-info", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
@@ -1504,6 +1619,77 @@ function registerIpc(): void {
   ipcMain.handle("preferences:get", async (event) => {
     if (!isPreferencesSender(event)) throw new Error("unauthorized");
     return desktopPreferencesPayload();
+  });
+
+  ipcMain.handle("preferences:set-theme", async (event, theme: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    if (theme !== "light" && theme !== "dark") return { ok: false, error: "主题设置不正确" };
+    const previousTheme = store.prefs.theme;
+    if (store.prefs.theme !== theme) {
+      store.prefs.theme = theme;
+      try {
+        store.save();
+      } catch (err) {
+        store.prefs.theme = previousTheme;
+        return { ok: false, error: `保存主题偏好失败：${(err as Error).message}` };
+      }
+    }
+    applyNativeTheme(theme);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("desktop:theme-changed", theme);
+    }
+    return { ok: true, theme };
+  });
+
+  ipcMain.handle("preferences:set-fonts", async (event, input: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, error: "字体设置格式不正确" };
+    const raw = input as { ui?: unknown; term?: unknown };
+    if (raw.ui !== undefined && typeof raw.ui !== "string") return { ok: false, error: "界面字体必须是文本" };
+    if (raw.term !== undefined && typeof raw.term !== "string") return { ok: false, error: "终端字体必须是文本" };
+    const next = normalizeFontPrefs({
+      ui: raw.ui !== undefined ? raw.ui : store.prefs.uiFont,
+      term: raw.term !== undefined ? raw.term : store.prefs.termFont,
+    });
+    const previous = { ui: store.prefs.uiFont, term: store.prefs.termFont };
+    store.prefs.uiFont = next.ui || undefined;
+    store.prefs.termFont = next.term || undefined;
+    try {
+      store.save();
+    } catch (err) {
+      store.prefs.uiFont = previous.ui;
+      store.prefs.termFont = previous.term;
+      return { ok: false, error: `保存字体偏好失败：${(err as Error).message}` };
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("desktop:fonts-changed", next);
+    }
+    if (connectionsWindow && !connectionsWindow.isDestroyed()) {
+      connectionsWindow.webContents.send("connections:fonts-changed", next);
+    }
+    return { ok: true, fonts: next };
+  });
+
+  ipcMain.handle("preferences:open-usage", async (event) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    const openUsage = () => {
+      if (win.isDestroyed()) return;
+      void win.webContents
+        .executeJavaScript(
+          "(() => { const b = document.getElementById('settingsAboutOpenUsage'); if (b) { b.click(); return true; } return false; })()",
+          true,
+        )
+        .catch(() => false);
+    };
+    const prefWin = preferencesWindow;
+    if (prefWin && !prefWin.isDestroyed()) {
+      prefWin.once("closed", openUsage);
+      prefWin.close();
+    } else {
+      openUsage();
+    }
   });
 
   ipcMain.handle("preferences:preview-opacity", async (event, opacity: unknown) => {

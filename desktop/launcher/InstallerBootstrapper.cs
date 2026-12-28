@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("CLI Server 安装程序自举入口：选择可写临时目录与安装位置后启动 NSIS 向导")]
 [assembly: AssemblyProduct("CLI Server")]
 [assembly: AssemblyCompany("CLI Server")]
-[assembly: AssemblyVersion("0.1.2")]
-[assembly: AssemblyFileVersion("0.1.2")]
+[assembly: AssemblyVersion("0.1.3")]
+[assembly: AssemblyFileVersion("0.1.3")]
 
 namespace CliServerInstaller
 {

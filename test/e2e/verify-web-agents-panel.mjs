@@ -157,7 +157,7 @@ const CLIP_SPY = `(() => {
 
 let ev;
 async function main() {
-  if (!existsSync(DIST_INDEX)) throw new Error("dist/index.js missing; run npm run build");
+  if (!existsSync(DIST_INDEX)) throw new Error("dist/index.js missing; run npm run desktop:assets");
   await startBroker();
   console.log(`isolated web broker: ${baseUrl} runDir=${path.relative(REPO, RUN_DIR)}`);
   // 预置 130 条较早的审计记录（agents.list），让面板默认第一页（100 条）之外仍有更早分页可加载；

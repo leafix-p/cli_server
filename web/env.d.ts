@@ -16,12 +16,13 @@ interface Window {
   showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;
 }
 
-/** CLI Server 桌面端预加载脚本注入的桥接 API；浏览器直接访问时不存在。 */
+/** CLI Server 桌面端预加载脚本注入的桥接 API；未注入桌面桥接时不存在。 */
 interface DesktopBootstrap {
   token: string;
   profile: { id: string; name: string; kind: "local" | "remote"; subtitle: string };
   version: string;
   platform: string;
+  fonts?: { ui: string; term: string };
 }
 
 /** 连接管理（本地引擎 / 远程服务）的 IPC 类型；返回值只含视图字段，不含 token。 */
@@ -109,12 +110,37 @@ interface DesktopAboutInfo {
   opacity: string;
 }
 
+/** 桌面端标题栏应用菜单（自绘，opencode 菜单规范）；由主进程提供项目与动作执行。 */
+interface DesktopAppMenuItem {
+  id: string;
+  label: string;
+  kind?: "item" | "radio";
+  shortcut?: string;
+  checked?: boolean;
+  danger?: boolean;
+}
+
+type DesktopAppMenuEntry =
+  | { kind: "separator" }
+  | { kind: "group"; label: string }
+  | DesktopAppMenuItem;
+
+interface DesktopAppMenuPayload {
+  items: DesktopAppMenuEntry[];
+}
+
 interface CliServerDesktopBridge {
   getBootstrap(): Promise<DesktopBootstrap>;
   openConnections(): Promise<void>;
   openMenu(): Promise<void>;
+  getAppMenu?(): Promise<DesktopAppMenuPayload>;
+  runAppMenuAction?(id: string): Promise<void>;
   getAboutInfo(): Promise<DesktopAboutInfo>;
   setTheme(theme: "dark" | "light"): void;
+  /** 监听桌面设置窗口切换的亮暗主题，并同步当前页面与本地主题记忆 */
+  onThemeChanged?(callback: (theme: "dark" | "light") => void): () => void;
+  /** 监听桌面设置窗口修改的界面/终端字体，并同步当前页面与终端 */
+  onFontsChanged?(callback: (fonts: { ui: string; term: string }) => void): () => void;
   setWindowTitle(title: string): void;
   connections?: DesktopConnectionsBridge;
   retry(): Promise<void>;

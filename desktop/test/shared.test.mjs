@@ -6,6 +6,8 @@ const {
   normalizeBrokerUrl,
   normalizeProfileInput,
   normalizeCloseAction,
+  normalizeFontInput,
+  normalizeFontPrefs,
   normalizeOpacity,
   migrateLegacyOpacity,
   PREFS_SCHEMA_VERSION,
@@ -29,7 +31,7 @@ const {
 } = shared;
 
 test("桌面端版本与标题栏高度常量保持约定", () => {
-  assert.equal(DESKTOP_VERSION, "0.1.2");
+  assert.equal(DESKTOP_VERSION, "0.1.3");
   assert.equal(APP_NAME, "CLI Server");
   assert.equal(TITLEBAR_HEIGHT, 44);
 });
@@ -189,6 +191,20 @@ test("日志尾部裁剪保留最后几行并限制长度", () => {
   assert.equal(tail, ["line-45", "line-46", "line-47", "line-48", "line-49"].join("\n"));
   assert.equal(tailText("x".repeat(50), 10, 12), "x".repeat(12));
   assert.equal(tailText("a\r\nb\n\n", 10), "a\nb");
+});
+
+test("字体偏好输入：去掉控制字符并压缩空白，空值表示使用默认字体", () => {
+  assert.equal(normalizeFontInput("  Microsoft   YaHei UI \n"), "Microsoft YaHei UI");
+  assert.equal(normalizeFontInput("JetBrains Mono,\tmonospace"), "JetBrains Mono, monospace");
+  assert.equal(normalizeFontInput(undefined), "");
+  assert.equal(normalizeFontInput(null), "");
+  assert.equal(normalizeFontInput(" ".repeat(10)), "");
+  assert.equal(normalizeFontInput("x".repeat(200)).length, 120);
+  assert.deepEqual(normalizeFontPrefs({ ui: " Microsoft YaHei UI ", term: " Cascadia Mono " }), {
+    ui: "Microsoft YaHei UI",
+    term: "Cascadia Mono",
+  });
+  assert.deepEqual(normalizeFontPrefs({}), { ui: "", term: "" });
 });
 
 test("窗口位置恢复：首次居中、离屏回退、多屏负坐标保留、最小尺寸约束", () => {

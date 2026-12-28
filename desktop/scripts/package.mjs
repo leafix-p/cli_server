@@ -27,8 +27,8 @@ requirePath(path.join(desktopDir, "dist", "main.js"), "请先运行：node deskt
 requirePath(path.join(desktopDir, "dist", "preload-settings.js"), "缺少设置窗口预加载脚本，请先运行：node desktop/scripts/build.mjs");
 requirePath(path.join(desktopDir, "assets", "icon.ico"), "缺少应用图标 desktop/assets/icon.ico");
 requirePath(path.join(desktopDir, "static", "splash.html"), "缺少启动页 static/splash.html");
-requirePath(path.join(stage, "dist", "index.js"), "请先运行：node desktop/scripts/assemble-broker.mjs（或在项目根执行 npm run build 后重新组装）");
-requirePath(path.join(stage, "public", "index.html"), "broker 暂存目录缺少 public/index.html，请重新组装或传入已构建的 Web 产物");
+requirePath(path.join(stage, "dist", "index.js"), "请先运行：node desktop/scripts/assemble-broker.mjs（或在项目根执行 npm run desktop:assets 后重新组装）");
+requirePath(path.join(stage, "public", "index.html"), "broker 暂存目录缺少 public/index.html，请重新组装或传入已构建的桌面渲染器产物");
 requirePath(path.join(stage, "node_modules", "fastify", "package.json"), "broker 暂存目录缺少生产依赖，请重新组装");
 if (process.platform === "win32") requirePath(path.join(stage, "runtime", "node.exe"), "broker 暂存目录缺少自带 Node 运行时 runtime/node.exe，请重新组装");
 // broker 运行时可能在暂存目录留下空的临时工作区，不随发行物分发
@@ -42,7 +42,7 @@ try {
   console.error(`构建同步校验失败：${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 }
-console.log(`→ 打包使用的 Web 资源：${htmlAssetSummary(path.join(stage, "public", "index.html"))}`);
+console.log(`→ 打包使用的桌面渲染器资源：${htmlAssetSummary(path.join(stage, "public", "index.html"))}`);
 
 // 清理历史中断遗留的临时打包目录（仅匹配本脚本前缀，保留 broker 暂存与缓存）。
 const buildRoot = path.join(desktopDir, "build");

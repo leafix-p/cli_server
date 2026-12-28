@@ -9,9 +9,12 @@ import { createConfirmDialog, createModalConfirmDialog } from "./confirm-dialog"
 import { buildCloseConfirmOptions, needsCloseConfirm } from "./session-close";
 import { consumeTouchScroll } from "./touch-scroll";
 import { patchXtermSelectionAnchor } from "./xterm-selection-anchor";
+import { initDesktopAppMenu } from "./app-menu";
 import { LiveSaveSession } from "./live-save";
 import { applySessionOrder, parseSessionOrder } from "./session-order";
 import {
+  attachDialogAsWindow,
+  detachDialogAsModal,
   forgetTerminal,
   hasActiveWindow,
   initWindowTabs,
@@ -91,6 +94,8 @@ const STORAGE_SHELL = "ttyhub.lastShell";
 const STORAGE_SHELL_ARGS = "ttyhub.lastShellArgs";
 const STORAGE_KIND = "ttyhub.lastKind";
 const STORAGE_THEME = "ttyhub.theme";
+const STORAGE_UI_FONT = "ttyhub.uiFont";
+const STORAGE_TERM_FONT = "ttyhub.termFont";
 /** 「记住 token」存在这里；只有用户主动勾选并登录成功才写入 */
 const STORAGE_TOKEN = "ttyhub.token";
 /** 上次打开的终端标签与活动标签：桌面端退出/页面刷新后恢复现场 */
@@ -99,9 +104,9 @@ const STORAGE_ACTIVE_TAB = "ttyhub.activeTab";
 /** 左侧会话卡片拖拽后的顺序（本机浏览器偏好） */
 const STORAGE_SESSION_ORDER = "ttyhub.sessionOrder";
 
-/** 仅在 CLI Server 桌面端存在：预加载脚本通过 contextBridge 注入，浏览器直接访问时为 undefined。 */
+/** 仅在 CLI Server 桌面端存在：预加载脚本通过 contextBridge 注入，未注入桌面桥接时为 undefined。 */
 const desktopBridge = window.cliServerDesktop;
-/** 桌面端主进程 bootstrap 返回的应用版本；浏览器访问时为空，关于界面回退为构建注入的版本。 */
+/** 桌面端主进程 bootstrap 返回的应用版本；未注入桌面桥接时为空，关于界面回退为构建注入的版本。 */
 let desktopAppVersion = "";
 if (desktopBridge) {
   document.documentElement.classList.add("desktop-shell");
@@ -114,52 +119,52 @@ if (desktopBridge) {
 
 /** xterm 主题：深色/浅色各一套，颜色值和 style.css 的令牌保持一致。 */
 const TERM_THEME_DARK: ITheme = {
-  background: "#303030",
-  foreground: "#dcdcdc",
-  cursor: "#f3f3f3",
-  cursorAccent: "#303030",
-  selectionBackground: "rgba(255, 255, 255, 0.22)",
-  black: "#3a3d44",
-  red: "#ff6b6b",
-  green: "#5ee08a",
-  yellow: "#ffd60a",
-  blue: "#6cb6ff",
-  magenta: "#c98bff",
-  cyan: "#5adfff",
-  white: "#e7e9ee",
-  brightBlack: "#7a7f88",
-  brightRed: "#ff9a9a",
-  brightGreen: "#8ff0ae",
-  brightYellow: "#ffe45c",
-  brightBlue: "#a3d0ff",
-  brightMagenta: "#dcb0ff",
-  brightCyan: "#9cecff",
+  background: "#101010",
+  foreground: "#fafafa",
+  cursor: "#ededed",
+  cursorAccent: "#101010",
+  selectionBackground: "rgba(118, 152, 253, 0.32)",
+  black: "#5c5c5c",
+  red: "#f17471",
+  green: "#6bd586",
+  yellow: "#f2cf76",
+  blue: "#7698fd",
+  magenta: "#f799c6",
+  cyan: "#65d9eb",
+  white: "#dbdbdb",
+  brightBlack: "#808080",
+  brightRed: "#f29b96",
+  brightGreen: "#96e3a6",
+  brightYellow: "#f3da9b",
+  brightBlue: "#a2bcff",
+  brightMagenta: "#9e99f7",
+  brightCyan: "#a3e4ef",
   brightWhite: "#ffffff",
 };
 
 const TERM_THEME_LIGHT: ITheme = {
-  background: "#f9f9f9",
-  foreground: "#282828",
-  cursor: "#181818",
-  cursorAccent: "#f9f9f9",
-  selectionBackground: "rgba(24, 24, 24, 0.18)",
-  black: "#1c1c1e",
-  red: "#c4271f",
-  green: "#1a7f37",
-  yellow: "#8a6100",
-  blue: "#0550ae",
-  magenta: "#8250df",
-  cyan: "#0f766e",
-  // 亮底上 ANSI white / brightWhite 必须反向压暗：原来的近白 #d0d0d6 在 #f9f9f9 上仅约 1.46:1。
-  white: "#4a4a52",
-  brightBlack: "#5a5a63",
-  brightRed: "#d13a30",
-  brightGreen: "#1f9a45",
-  brightYellow: "#a37200",
-  brightBlue: "#0a63c9",
-  brightMagenta: "#a24fd0",
-  brightCyan: "#1488a0",
-  brightWhite: "#3f3f48",
+  background: "#fafafa",
+  foreground: "#161616",
+  cursor: "#171717",
+  cursorAccent: "#fafafa",
+  selectionBackground: "rgba(59, 92, 246, 0.2)",
+  black: "#242424",
+  red: "#b82d35",
+  green: "#198b43",
+  yellow: "#8e7231",
+  blue: "#3250df",
+  magenta: "#c83d8b",
+  cyan: "#007d9b",
+  // 亮底上 ANSI white / brightWhite 必须反向压暗，保证在 #fafafa 上可读。
+  white: "#5c5c5c",
+  brightBlack: "#808080",
+  brightRed: "#d92e3c",
+  brightGreen: "#2eaf5a",
+  brightYellow: "#ac8833",
+  brightBlue: "#3b5cf6",
+  brightMagenta: "#e4429e",
+  brightCyan: "#0096b8",
+  brightWhite: "#242424",
 };
 
 const lightScheme = window.matchMedia("(prefers-color-scheme: light)");
@@ -177,20 +182,129 @@ function termTheme(): ITheme {
 function applyTheme(mode: "light" | "dark"): void {
   document.documentElement.dataset.theme = mode;
   const meta = document.getElementById("themeColor");
-  if (meta) meta.setAttribute("content", mode === "light" ? "#ffffff" : "#131313");
-    const toggle = document.getElementById("themeToggle");
-    if (toggle) {
-      const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
-      toggle.title = label;
-      toggle.setAttribute("aria-label", label);
-    }
-    const desktopToggle = document.getElementById("desktopTheme");
-    if (desktopToggle) {
-      const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
-      desktopToggle.title = label;
-      desktopToggle.setAttribute("aria-label", label);
-    }
+  if (meta) meta.setAttribute("content", mode === "light" ? "#ffffff" : "#161616");
+  const toggle = document.getElementById("themeToggle");
+  if (toggle) {
+    const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
+    toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+  }
+  const desktopToggle = document.getElementById("desktopTheme");
+  if (desktopToggle) {
+    const label = mode === "light" ? "切换到深色模式" : "切换到浅色模式";
+    desktopToggle.title = label;
+    desktopToggle.setAttribute("aria-label", label);
+  }
+  const settingsThemeSwitch = document.getElementById("settingsThemeSwitch");
+  if (settingsThemeSwitch) {
+    settingsThemeSwitch.setAttribute("aria-checked", String(mode === "light"));
+    const settingsThemeValue = document.getElementById("settingsThemeValue");
+    if (settingsThemeValue) settingsThemeValue.textContent = mode === "light" ? "亮色" : "暗色";
+  }
   for (const rec of terminals.values()) rec.term.options.theme = termTheme();
+}
+
+const DEFAULT_UI_FONT =
+  '"Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+const DEFAULT_TERM_FONT =
+  '"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace';
+const GENERIC_FONT_FAMILIES = new Set([
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-serif",
+  "ui-sans-serif",
+  "ui-monospace",
+  "ui-rounded",
+  "emoji",
+  "math",
+  "fangsong",
+]);
+
+function normalizeFontInput(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
+}
+
+function buildFontStack(value: string, fallback: string): string {
+  const normalized = normalizeFontInput(value);
+  if (!normalized) return "";
+  const parts = normalized
+    .split(",")
+    .map((part) => {
+      let name = part.trim();
+      if (!name) return "";
+      if (/^".*"$/.test(name) || /^'.*'$/.test(name)) name = name.slice(1, -1).trim();
+      if (!name) return "";
+      if (GENERIC_FONT_FAMILIES.has(name.toLowerCase())) return name;
+      return `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    })
+    .filter(Boolean);
+  return parts.length ? `${parts.join(", ")}, ${fallback}` : "";
+}
+
+function readStoredFont(key: string): string {
+  try {
+    return normalizeFontInput(localStorage.getItem(key) ?? "");
+  } catch {
+    return "";
+  }
+}
+
+let uiFontSetting = readStoredFont(STORAGE_UI_FONT);
+let termFontSetting = readStoredFont(STORAGE_TERM_FONT);
+
+function persistFontStorage(ui: string, term: string): void {
+  try {
+    if (ui) localStorage.setItem(STORAGE_UI_FONT, ui);
+    else localStorage.removeItem(STORAGE_UI_FONT);
+    if (term) localStorage.setItem(STORAGE_TERM_FONT, term);
+    else localStorage.removeItem(STORAGE_TERM_FONT);
+  } catch {
+    /* 存不住也不影响本次应用 */
+  }
+}
+
+/** 终端字体：用户自定义名称/字体栈优先，后面追加默认终端字体栈兜底。 */
+function terminalFontFamily(): string {
+  return buildFontStack(termFontSetting, DEFAULT_TERM_FONT) || DEFAULT_TERM_FONT;
+}
+
+function applyUiFont(): void {
+  const stack = buildFontStack(uiFontSetting, DEFAULT_UI_FONT);
+  if (stack) document.documentElement.style.setProperty("--font-ui", stack);
+  else document.documentElement.style.removeProperty("--font-ui");
+}
+
+function applyTerminalFont(): void {
+  const family = terminalFontFamily();
+  for (const rec of terminals.values()) {
+    if (!terminalAlive(rec)) continue;
+    if (rec.term.options.fontFamily !== family) rec.term.options.fontFamily = family;
+    if (rec.tab.classList.contains("active")) {
+      requestAnimationFrame(() => {
+        if (terminalAlive(rec) && rec.tab.classList.contains("active")) rec.fit.fit();
+      });
+    }
+  }
+}
+
+function syncFontInputs(): void {
+  const uiInput = document.getElementById("settingsUiFont") as HTMLInputElement | null;
+  if (uiInput && document.activeElement !== uiInput) uiInput.value = uiFontSetting;
+  const termInput = document.getElementById("settingsTermFont") as HTMLInputElement | null;
+  if (termInput && document.activeElement !== termInput) termInput.value = termFontSetting;
+}
+
+function applyFontSettings(ui: string, term: string): void {
+  uiFontSetting = normalizeFontInput(ui);
+  termFontSetting = normalizeFontInput(term);
+  applyUiFont();
+  applyTerminalFont();
+  syncFontInputs();
 }
 
 let csrf = "";
@@ -1348,9 +1462,9 @@ function hideSelectionMenu(): void {
 
 /** fixed 菜单按视口夹紧：默认在指针右下，放不下就翻到左侧/上方，最后再兜底夹进视口 */
 function positionSelectionMenu(menu: HTMLElement, clientX: number, clientY: number): void {
-  const margin = 8;
-  const offsetX = 8;
-  const offsetY = 12;
+  const margin = 4;
+  const offsetX = 4;
+  const offsetY = 6;
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
   const vw = window.innerWidth;
@@ -2325,8 +2439,7 @@ function createTab(s: SessionInfo): TabRecord {
   const term = new Terminal({
     convertEol: false,
     fontSize: 13,
-    fontFamily:
-      '"SF Mono", SFMono-Regular, ui-monospace, "Cascadia Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei UI", monospace',
+    fontFamily: terminalFontFamily(),
     // 必须保持 1：行高大于 1 时每个字符单元格底部会留出背景缝隙，
     // TUI 用 ▀▄█ 等块字符跨行拼出的图形中间会出现一条“黑线”。
     lineHeight: 1,
@@ -2569,6 +2682,15 @@ function dialogEl(): HTMLDialogElement {
   return $("sessionDialog") as HTMLDialogElement;
 }
 
+/** 关闭弹窗并等待 close 事件与窗口清理完成，用于工作区窗口与顶层模态弹窗之间的形态切换 */
+async function closeDialogAndWait(dialog: HTMLDialogElement): Promise<void> {
+  if (!dialog.open) return;
+  await new Promise<void>((resolve) => {
+    dialog.addEventListener("close", () => resolve(), { once: true });
+    dialog.close();
+  });
+}
+
 function syncSheetKind(): void {
   $("serialFields").hidden = sheetKind !== "serial";
   $("shellFields").hidden = sheetKind !== "shell";
@@ -2608,11 +2730,29 @@ function syncBaudPreset(): void {
   syncEnhancedSelect(select);
 }
 
-/** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填 */
+/** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填；编辑会话使用顶层模态弹窗，不切走当前终端。 */
 async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise<void> {
-  sheet = { mode, session: target ?? null };
-  dialogEl().dataset.windowMode = mode;
+  const dialog = dialogEl();
   const editing = mode === "edit" && target ? target : null;
+  const wantModal = mode === "edit";
+
+  // 先收起可能打开的工作目录选择器，避免跨形态切换后残留在后台
+  const picker = $("cwdPickerDialog") as HTMLDialogElement;
+  if (picker.open) {
+    await new Promise<void>((resolve) => {
+      picker.addEventListener("close", () => resolve(), { once: true });
+      closeCwdPicker("trigger");
+    });
+  }
+
+  // 会话设置以页面顶层模态弹窗显示；添加会话仍使用工作区窗口
+  const currentlyModal = dialog.classList.contains("sheet-modal");
+  if (dialog.open && currentlyModal !== wantModal) await closeDialogAndWait(dialog);
+  if (wantModal) detachDialogAsModal(dialog);
+  else attachDialogAsWindow(dialog);
+
+  sheet = { mode, session: target ?? null };
+  dialog.dataset.windowMode = mode;
 
   $("sheetTitle").textContent = editing ? "会话设置" : "添加会话";
   $("sheetSub").textContent = editing
@@ -2696,7 +2836,13 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   syncShellCustomFields();
   syncEnhancedSelect(shellSelect);
 
-  openWindowTab(dialogEl());
+  if (wantModal) {
+    lastCustomSelectEscapeAt = 0;
+    lastCwdModalCancelAt = 0;
+    if (!dialog.open) dialog.showModal();
+  } else {
+    openWindowTab(dialog);
+  }
   startPortPolling();
   const portSelect = $("sheetPortSelect") as HTMLSelectElement;
   const focusTarget =
@@ -3035,10 +3181,35 @@ async function loadCwdDir(requestedPath?: string): Promise<void> {
   }
 }
 
-function openCwdPicker(): void {
+async function openCwdPicker(): Promise<void> {
   // viewer 不会进入可编辑弹窗；这里再守一道，避免任何程序化调用绕过只读限制
   if (role !== "operator" && role !== "agent") return;
+  const host = dialogEl();
+  const hostModal = host.open && host.classList.contains("sheet-modal");
   const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  if (hostModal) {
+    // 会话设置是顶层模态弹窗：目录选择器也切到模态形态并叠在它上面
+    if (dialog.open) {
+      if (dialog.classList.contains("sheet-modal")) return;
+      await closeDialogAndWait(dialog);
+    }
+    cwdPickerFocusOnClose = "trigger";
+    cwdPickerView = null;
+    cwdPickerError = "";
+    cwdPickerLastRequested = undefined;
+    cwdPickerLoading = true;
+    renderCwdPicker();
+    detachDialogAsModal(dialog);
+    lastCwdModalCancelAt = 0;
+    if (!dialog.open) dialog.showModal();
+    const initial = ($("sheetCwd") as HTMLInputElement).value;
+    void loadCwdDir(initial === "" ? undefined : initial);
+    return;
+  }
+  if (dialog.classList.contains("sheet-modal")) {
+    await closeDialogAndWait(dialog);
+    attachDialogAsWindow(dialog);
+  }
   if (dialog.open) {
     openWindowTab(dialog);
     return;
@@ -3049,23 +3220,29 @@ function openCwdPicker(): void {
   cwdPickerLastRequested = undefined;
   cwdPickerLoading = true;
   renderCwdPicker();
+  attachDialogAsWindow(dialog);
   openWindowTab(dialog);
   const initial = ($("sheetCwd") as HTMLInputElement).value;
   void loadCwdDir(initial === "" ? undefined : initial);
 }
 
 function finishCwdPickerClose(): void {
+  const picker = $("cwdPickerDialog") as HTMLDialogElement;
+  // close 事件可能延迟到重新打开之后才到达：此时保留新打开的目录选择器状态
+  if (picker.open) return;
   cwdPickerSeq++;
   cwdPickerLoading = false;
   cwdPickerView = null;
   cwdPickerError = "";
   cwdPickerLastRequested = undefined;
   renderCwdPicker();
+  // 目录选择器关闭后恢复为工作区窗口形态，供「添加会话」继续复用
+  attachDialogAsWindow(picker);
   const wantInput = cwdPickerFocusOnClose === "input";
   cwdPickerFocusOnClose = "trigger";
   // 外层会话窗口仍开着才恢复焦点；确认后落在工作目录输入框，其余情况回到文件夹按钮
   if (!dialogEl().open) return;
-  if (!dialogEl().classList.contains("active")) openWindowTab(dialogEl());
+  if (dialogEl().classList.contains("window-tab") && !dialogEl().classList.contains("active")) openWindowTab(dialogEl());
   if (wantInput) {
     const input = $("sheetCwd") as HTMLInputElement;
     if (!input.isConnected) return;
@@ -3098,7 +3275,7 @@ function confirmCwdPicker(): void {
 }
 
 function initCwdPicker(): void {
-  $("sheetCwdBrowse").addEventListener("click", openCwdPicker);
+  $("sheetCwdBrowse").addEventListener("click", () => void openCwdPicker());
   $("cwdPickerCancel").addEventListener("click", () => closeCwdPicker("trigger"));
   $("cwdPickerConfirm").addEventListener("click", confirmCwdPicker);
   $("cwdPickerUp").addEventListener("click", () => {
@@ -3108,7 +3285,27 @@ function initCwdPicker(): void {
   $("cwdPickerRetry").addEventListener("click", () => void loadCwdDir(cwdPickerLastRequested));
   $("cwdPickerDefault").addEventListener("click", () => void loadCwdDir(undefined));
   const dialog = $("cwdPickerDialog") as HTMLDialogElement;
+  dialog.addEventListener(
+    "keydown",
+    (ev) => {
+      if (!dialog.classList.contains("sheet-modal") || ev.key !== "Escape") return;
+      // 在 keydown 阶段阻止浏览器关闭 watcher，再手动只关闭上层目录选择器，避免同一次 Esc 连带关闭下层会话设置弹窗
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeCwdPicker("trigger");
+    },
+    true,
+  );
+  dialog.addEventListener("keydown", (ev) => {
+    if (dialog.classList.contains("sheet-modal")) ev.stopPropagation();
+  });
   dialog.addEventListener("cancel", (ev) => {
+    if (dialog.classList.contains("sheet-modal")) {
+      // 模态叠在会话设置之上时交给浏览器原生关闭；记录时间戳，阻止同一次 Esc 继续关闭下层会话设置弹窗
+      cwdPickerFocusOnClose = "trigger";
+      lastCwdModalCancelAt = Date.now();
+      return;
+    }
     ev.preventDefault();
     closeCwdPicker("trigger");
   });
@@ -3123,7 +3320,6 @@ function initCwdPicker(): void {
  * 圆角实色浮层、分组标题、选中项对勾 + 高亮、分隔线后带图标的操作项。
  */
 const CUSTOM_SELECT_ICONS = {
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   terminal: SESSION_ICON_TERMINAL,
   serial: SESSION_ICON_SERIAL,
@@ -3155,135 +3351,139 @@ interface CustomSelectController {
 }
 
 const customSelects = new Map<HTMLSelectElement, CustomSelectController>();
+/** 自定义下拉刚被 Esc 收起的时间戳；模态会话设置据此拦截同一次 Esc 触发的原生 cancel，避免连带关闭整个弹窗 */
+let lastCustomSelectEscapeAt = 0;
+/** 上层模态目录选择器刚因 Esc 触发 cancel 的时间戳；阻止同一次 Esc 继续关闭下层的会话设置弹窗 */
+let lastCwdModalCancelAt = 0;
 const customSelectConfigs = new Map<string, CustomSelectConfig>([
   [
     "sheetPortSelect",
     {
-      heading: "SERIAL PORTS",
+      heading: "串口设备",
       optionIcon: CUSTOM_SELECT_ICONS.serial,
       actionValues: new Set([PORT_MANUAL_VALUE]),
       placeholder: "选择串口设备",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "sheetBaudPreset",
     {
-      heading: "BAUD RATES",
+      heading: "波特率",
       optionIcon: "",
       actionValues: new Set([BAUD_CUSTOM_VALUE]),
       placeholder: "选择波特率",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "sheetShell",
     {
-      heading: "SHELLS",
+      heading: "终端",
       optionIcon: CUSTOM_SELECT_ICONS.terminal,
       actionValues: new Set([SHELL_CUSTOM_VALUE]),
       placeholder: "选择终端",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "mcpPermission",
     {
-      heading: "MCP PERMISSION",
+      heading: "连接权限",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择连接权限",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "agentsClient",
     {
-      heading: "CLIENT TYPE",
+      heading: "客户端类型",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择客户端类型",
-      minWidth: 240,
+      minWidth: 160,
     },
   ],
   [
     "agentsRole",
     {
-      heading: "ROLE",
+      heading: "角色",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择角色",
-      minWidth: 220,
+      minWidth: 160,
     },
   ],
   [
     "agentsScope",
     {
-      heading: "SESSION SCOPE",
+      heading: "会话范围",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择会话范围",
-      minWidth: 240,
+      minWidth: 160,
     },
   ],
   [
     "agentsRevealTarget",
     {
-      heading: "AGENT TOOLS",
+      heading: "智能体工具",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择智能体工具",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "agentsTplTarget",
     {
-      heading: "TEMPLATE TARGET",
+      heading: "目标客户端",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "选择目标客户端",
-      minWidth: 260,
+      minWidth: 160,
     },
   ],
   [
     "auditOk",
     {
-      heading: "RESULT",
+      heading: "结果",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "全部结果",
-      minWidth: 180,
+      minWidth: 160,
     },
   ],
   [
     "auditRole",
     {
-      heading: "ROLE",
+      heading: "角色",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "全部角色",
-      minWidth: 180,
+      minWidth: 160,
     },
   ],
   [
     "auditAction",
     {
-      heading: "ACTION",
+      heading: "动作",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "全部动作",
-      minWidth: 240,
+      minWidth: 160,
     },
   ],
   [
     "auditLimit",
     {
-      heading: "PAGE SIZE",
+      heading: "每页条数",
       optionIcon: "",
       actionValues: new Set<string>(),
       placeholder: "每页条数",
-      minWidth: 180,
+      minWidth: 160,
     },
   ],
 ]);
@@ -3347,16 +3547,21 @@ function rebuildCustomSelectMenu(c: CustomSelectController): void {
     el.setAttribute("aria-selected", String(selected));
     if (option.disabled) el.setAttribute("aria-disabled", "true");
 
-    const icon = document.createElement("span");
-    icon.className = "ui-select-option-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = selected ? CUSTOM_SELECT_ICONS.check : action ? CUSTOM_SELECT_ICONS.plus : c.config.optionIcon;
+    // 前导图标只放业务含义（串口/终端/自定义动作）；当前值由行末对勾标记（见 .ui-select-option::after）
+    const iconMarkup = action ? CUSTOM_SELECT_ICONS.plus : c.config.optionIcon;
+    if (iconMarkup) {
+      const icon = document.createElement("span");
+      icon.className = "ui-select-option-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = iconMarkup;
+      el.append(icon);
+    }
 
     const text = document.createElement("span");
     text.className = "ui-select-option-label";
     text.textContent = option.textContent ?? option.label;
     el.title = text.textContent;
-    el.append(icon, text);
+    el.append(text);
     c.menu.append(el);
     c.optionEls.push(el);
   });
@@ -3408,7 +3613,7 @@ function positionCustomSelectMenu(c: CustomSelectController): void {
   const rect = c.trigger.getBoundingClientRect();
   const vw = document.documentElement.clientWidth;
   const vh = window.innerHeight;
-  const gap = 8;
+  const gap = 4;
   const edge = 8;
   const width = Math.min(Math.max(rect.width, c.config.minWidth), Math.max(160, vw - edge * 2));
   const left = Math.min(Math.max(rect.left, edge), Math.max(edge, vw - width - edge));
@@ -3510,6 +3715,7 @@ function handleCustomSelectKey(c: CustomSelectController, ev: KeyboardEvent): vo
     if (c.open) {
       ev.preventDefault();
       ev.stopPropagation();
+      lastCustomSelectEscapeAt = Date.now();
       closeCustomSelect(c, true);
     }
     return;
@@ -3569,7 +3775,7 @@ function enhanceCustomSelect(select: HTMLSelectElement, config: CustomSelectConf
   const chevrons = document.createElement("span");
   chevrons.className = "ui-select-chevrons";
   chevrons.setAttribute("aria-hidden", "true");
-  chevrons.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9.5 5-5 5 5M7 14.5l5 5 5-5"/></svg>';
+  chevrons.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   trigger.append(valueEl, chevrons);
 
   const menu = document.createElement("div");
@@ -3741,7 +3947,7 @@ function syncMcpPermissionControl(): void {
   // 服务端只允许 operator 修改；其他角色打开时只读展示这条连接的实际权限
   const canEditPermission = role === "operator" && (info.permissions?.length ?? 0) > 0;
   select.disabled = !canEditPermission;
-  if (role === "operator" && !canEditPermission) hint.textContent = "当前运行的服务尚未加载权限配置接口，重启 serve 后可用";
+  if (role === "operator" && !canEditPermission) hint.textContent = "当前运行的服务尚未加载权限配置接口，重启桌面端后可用";
   else if (role === "operator") hint.textContent = "仅影响这条 MCP 连接；修改后立即生效";
   else if (role === "agent") hint.textContent = "仅 operator 可修改连接权限；当前只读展示";
   else hint.textContent = "只读角色只能查看；连接权限仅 operator 可修改";
@@ -3763,7 +3969,7 @@ function normalizeMcpInfo(raw: any, sessionId: string): McpInfo {
       url: null,
       args: [],
       config: null,
-      reason: "当前运行的服务尚未加载局域网配置接口，重启 serve 后可用",
+      reason: "当前运行的服务尚未加载局域网配置接口，重启桌面端后可用",
     },
   };
 }
@@ -4055,10 +4261,30 @@ function enqueueOpenPathTarget(target: DesktopOpenPathTarget): void {
 if (desktopBridge) {
   // 桌面端：主进程已经托管连接与 token，这里只向它取本次会话凭据并直接登录，
   // 不把 token 写进 localStorage（桌面端连接管理窗口用系统安全存储加密保存远程凭据）。
-  const profileBtn = $("desktopProfile");
-  const profileLabel = $("desktopProfileLabel");
-  profileBtn.addEventListener("click", () => openConnectionsDialog());
-  $("desktopMenu").addEventListener("click", () => void desktopBridge.openMenu());
+  const desktopMenuBtn = $("desktopMenu") as HTMLButtonElement;
+  const getAppMenu = desktopBridge.getAppMenu?.bind(desktopBridge);
+  const runAppMenuAction = desktopBridge.runAppMenuAction?.bind(desktopBridge);
+  if (getAppMenu && runAppMenuAction) {
+    // 标题栏应用菜单使用页面内自绘菜单（opencode 菜单规范）；原生菜单栏与托盘菜单保持不变。
+    initDesktopAppMenu(desktopMenuBtn, {
+      getAppMenu: () => getAppMenu(),
+      runAppMenuAction: (id) => runAppMenuAction(id),
+    });
+  } else {
+    desktopMenuBtn.addEventListener("click", () => void desktopBridge.openMenu());
+  }
+  desktopBridge.onThemeChanged?.((theme) => {
+    try {
+      localStorage.setItem(STORAGE_THEME, theme);
+    } catch {
+      /* 存不住也不影响这次切换 */
+    }
+    applyTheme(theme);
+  });
+  desktopBridge.onFontsChanged?.((fonts) => {
+    persistFontStorage(fonts.ui, fonts.term);
+    applyFontSettings(fonts.ui, fonts.term);
+  });
   desktopBridge.onOpenPath?.((target) => enqueueOpenPathTarget(target));
   const retryBtn = $("desktopRetryBtn") as HTMLButtonElement;
   const manageBtn = $("desktopManageBtn") as HTMLButtonElement;
@@ -4080,9 +4306,10 @@ if (desktopBridge) {
       const boot = await desktopBridge.getBootstrap();
       desktopAppVersion = boot.version;
       desktopProfileKind = boot.profile.kind;
-      profileLabel.textContent = boot.profile.kind === "local" ? "本地引擎" : boot.profile.name;
-      profileBtn.title = `当前：${boot.profile.name} · ${boot.profile.subtitle}（点击切换连接）`;
-      profileBtn.setAttribute("aria-label", `切换连接，当前为${boot.profile.name}`);
+      if (boot.fonts) {
+        persistFontStorage(boot.fonts.ui, boot.fonts.term);
+        applyFontSettings(boot.fonts.ui, boot.fonts.term);
+      }
       enableInlineConnections();
       await login(boot.token, false);
       $("loginErr").textContent = "";
@@ -4125,26 +4352,48 @@ if (desktopBridge) {
   }
 }
 
-const toggleTheme = () => {
-  const next = currentTheme() === "dark" ? "light" : "dark";
+const setTheme = (mode: "light" | "dark"): void => {
   try {
-    localStorage.setItem(STORAGE_THEME, next);
+    localStorage.setItem(STORAGE_THEME, mode);
   } catch {
     /* 存不住也不影响这次切换 */
   }
-  applyTheme(next);
+  applyTheme(mode);
 };
+const toggleTheme = (): void => setTheme(currentTheme() === "dark" ? "light" : "dark");
 $("themeToggle").onclick = toggleTheme;
 const desktopThemeToggle = document.getElementById("desktopTheme");
 if (desktopThemeToggle) desktopThemeToggle.addEventListener("click", toggleTheme);
+$("settingsThemeSwitch").addEventListener("click", toggleTheme);
 
-// 关于界面：应用菜单、侧栏入口、浏览器页头与桌面标题栏的 i 按钮统一打开同一个关于窗口；
-// 桌面端在基础信息之外按需补齐运行环境、当前连接、内嵌引擎、数据目录与窗口偏好。
-const aboutDialog = $<HTMLDialogElement>("aboutDialog");
-async function openAbout(): Promise<void> {
+const settingsUiFontInput = $("settingsUiFont") as HTMLInputElement;
+const settingsTermFontInput = $("settingsTermFont") as HTMLInputElement;
+function commitFontInput(kind: "ui" | "term"): void {
+  const input = kind === "ui" ? settingsUiFontInput : settingsTermFontInput;
+  const normalized = normalizeFontInput(input.value);
+  input.value = normalized;
+  const nextUi = kind === "ui" ? normalized : uiFontSetting;
+  const nextTerm = kind === "term" ? normalized : termFontSetting;
+  persistFontStorage(nextUi, nextTerm);
+  applyFontSettings(nextUi, nextTerm);
+}
+settingsUiFontInput.addEventListener("change", () => commitFontInput("ui"));
+settingsTermFontInput.addEventListener("change", () => commitFontInput("term"));
+for (const input of [settingsUiFontInput, settingsTermFontInput]) {
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      input.blur();
+    }
+  });
+}
+
+// 关于分区合并在系统设置弹窗内：同步版本、运行方式与桌面端附加信息。
+async function refreshSettingsAbout(): Promise<void> {
+  const about = $("settingsAbout");
   const version = desktopBridge && desktopAppVersion ? desktopAppVersion : __APP_VERSION__;
-  $("aboutVersion").textContent = `v${version}`;
-  $("aboutRuntime").textContent = desktopBridge ? "桌面端" : "浏览器 Web 控制台";
+  $("settingsAboutVersion").textContent = `v${version}`;
+  $("settingsAboutRuntime").textContent = "桌面端";
   let desktopInfo: DesktopAboutInfo | null = null;
   if (desktopBridge?.getAboutInfo) {
     try {
@@ -4153,24 +4402,21 @@ async function openAbout(): Promise<void> {
       desktopInfo = null;
     }
   }
-  for (const row of aboutDialog.querySelectorAll<HTMLElement>("[data-desktop-fact]")) row.hidden = !desktopInfo;
+  for (const row of about.querySelectorAll<HTMLElement>("[data-settings-desktop-fact]")) row.hidden = !desktopInfo;
   if (desktopInfo) {
     const setFact = (id: string, value: string) => {
       const el = document.getElementById(id);
       if (el) el.textContent = value;
     };
-    setFact("aboutRuntimeEnv", desktopInfo.runtime);
-    setFact("aboutConnection", desktopInfo.connection);
-    setFact("aboutEngine", desktopInfo.engine);
-    setFact("aboutDataDir", desktopInfo.dataDir);
-    setFact("aboutCloseAction", desktopInfo.closeAction);
-    setFact("aboutOpacity", desktopInfo.opacity);
+    setFact("settingsAboutRuntimeEnv", desktopInfo.runtime);
+    setFact("settingsAboutConnection", desktopInfo.connection);
+    setFact("settingsAboutEngine", desktopInfo.engine);
+    setFact("settingsAboutDataDir", desktopInfo.dataDir);
+    setFact("settingsAboutCloseAction", desktopInfo.closeAction);
+    setFact("settingsAboutOpacity", desktopInfo.opacity);
   }
-  openWindowTab(aboutDialog);
 }
-$("aboutBtn").addEventListener("click", () => void openAbout());
-document.getElementById("desktopAbout")?.addEventListener("click", () => void openAbout());
-$("aboutOpenUsage").addEventListener("click", () => openWindowTab($<HTMLDialogElement>("usageDialog")));
+$("settingsAboutOpenUsage").addEventListener("click", () => openWindowTab($<HTMLDialogElement>("usageDialog")));
 
 document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { passive: true });
 window.addEventListener("resize", updateAsideFades);
@@ -4260,7 +4506,7 @@ $("mcpDialog").addEventListener("close", () => {
 
 // 左下角已登录身份区：点击（或键盘 Enter/空格）打开系统设置。设置弹窗由可复用组件挂载。
 let settingsUi: ReturnType<typeof mountSettingsDialog> | null = null;
-function openSystemSettings(): void {
+async function openSystemSettingsInternal(): Promise<void> {
   if (!role) return;
   if (!settingsUi) {
     settingsUi = mountSettingsDialog({
@@ -4273,7 +4519,7 @@ function openSystemSettings(): void {
           return (await api("/api/v1/settings")) as SettingsView;
         } catch (err) {
           if (/404|not found/i.test((err as Error).message)) {
-            throw new Error("当前运行的服务尚未加载系统设置接口，请重启 serve 后使用");
+            throw new Error("当前运行的服务尚未加载系统设置接口，请重启桌面端后使用");
           }
           throw err;
         }
@@ -4287,7 +4533,10 @@ function openSystemSettings(): void {
       roleLabel: () => role || "未登录",
     });
   }
-  void settingsUi.open();
+  await Promise.all([settingsUi.open(), refreshSettingsAbout()]);
+}
+function openSystemSettings(): void {
+  void openSystemSettingsInternal();
 }
 const statusTrigger = $("status");
 statusTrigger.addEventListener("click", openSystemSettings);
@@ -4302,7 +4551,46 @@ statusTrigger.addEventListener("keydown", (ev) => {
 // 点遮罩关闭已移除：应用内窗口改为工作区内的非模态会话式标签，不再有遮罩。
 
 const sheetDialog = dialogEl();
+// 模态会话设置内的按键不冒泡到后台窗口的全局快捷键；若有打开的自定义下拉，Esc 先只收起下拉并阻止连带关闭弹窗
+sheetDialog.addEventListener("keydown", (ev) => {
+  if (!sheetDialog.classList.contains("sheet-modal")) return;
+  if (ev.key === "Escape") {
+    // 新的一次 Esc 先清掉上一次下拉/目录选择器的连带关闭标记；否则下拉收起后 250ms 内再按 Esc 会被误判为重复事件吞掉
+    lastCustomSelectEscapeAt = 0;
+    lastCwdModalCancelAt = 0;
+    const openSelect = Array.from(customSelects.values()).find((c) => c.open);
+    if (openSelect) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      lastCustomSelectEscapeAt = Date.now();
+      closeCustomSelect(openSelect, true);
+      return;
+    }
+  }
+  ev.stopPropagation();
+});
+sheetDialog.addEventListener("cancel", (ev) => {
+  if (!sheetDialog.classList.contains("sheet-modal")) return;
+  const picker = $("cwdPickerDialog") as HTMLDialogElement;
+  // 上层模态目录选择器仍打开或刚被本次 Esc 收起时，不连带关闭下层会话设置弹窗
+  if (picker.open && picker.classList.contains("sheet-modal")) {
+    ev.preventDefault();
+    return;
+  }
+  if (Date.now() - lastCwdModalCancelAt < 250) {
+    lastCwdModalCancelAt = 0;
+    ev.preventDefault();
+    return;
+  }
+  // 下拉刚被 Esc 收起时不连带关闭整个会话设置弹窗；没有打开的下拉时 Esc 正常关闭弹窗
+  if (Date.now() - lastCustomSelectEscapeAt < 250) {
+    lastCustomSelectEscapeAt = 0;
+    ev.preventDefault();
+  }
+});
 sheetDialog.addEventListener("close", () => {
+  // 对话框可能在异步 close 事件到达前已重新打开（例如关闭设置后立即点「添加会话」），跳过清理旧状态
+  if (sheetDialog.open) return;
   closeCustomSelects();
   stopPortPolling();
   // 外层会话弹窗被程序化关闭时，别把目录选择器留在顶层成为孤儿
@@ -4314,6 +4602,7 @@ sheetDialog.addEventListener("close", () => {
 });
 
 applyTheme(currentTheme());
+applyFontSettings(uiFontSetting, termFontSetting);
 initBaudOptions();
 initCustomSelects();
 initTerminalSelectionMenu();
@@ -4328,13 +4617,6 @@ initWindowTabs({
   isDesktop: () => Boolean(desktopBridge),
   openConnections: () => openConnectionsDialog(),
   openSettings: () => openSystemSettings(),
-  openAbout: () => void openAbout(),
-  openSessionSettings: () => {
-    const target = activeId ? lastSessions.find((s) => s.id === activeId) : undefined;
-    if (target) void openSheet("edit", target);
-  },
-  canOpenSessionSettings: () =>
-    (role === "operator" || role === "agent") && Boolean(activeId && lastSessions.some((s) => s.id === activeId)),
 });
 
 // 工作区窗口确认（智能体面板）与关闭运行中会话的页面顶层模态确认弹窗各自独立，互不覆盖。

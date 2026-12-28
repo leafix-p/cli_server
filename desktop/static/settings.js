@@ -24,6 +24,61 @@
   const saveState = $("saveState");
   const saveBtn = $("saveBtn");
   const cancelBtn = $("cancelBtn");
+  const themeSwitch = $("themeSwitch");
+  const themeValue = $("themeSwitchValue");
+  const uiFontInput = $("uiFontInput");
+  const termFontInput = $("termFontInput");
+  const UI_FONT_FALLBACK =
+    '"Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif';
+  const GENERIC_FONT_FAMILIES = new Set([
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "emoji",
+    "math",
+    "fangsong",
+  ]);
+  let fonts = { ui: "", term: "" };
+
+  function normalizeFontInput(value) {
+    if (typeof value !== "string") return "";
+    return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
+  }
+
+  function buildFontStack(value, fallback) {
+    const normalized = normalizeFontInput(value);
+    if (!normalized) return "";
+    const parts = normalized
+      .split(",")
+      .map((part) => {
+        let name = part.trim();
+        if (!name) return "";
+        if (/^".*"$/.test(name) || /^'.*'$/.test(name)) name = name.slice(1, -1).trim();
+        if (!name) return "";
+        if (GENERIC_FONT_FAMILIES.has(name.toLowerCase())) return name;
+        return `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+      })
+      .filter(Boolean);
+    return parts.length ? `${parts.join(", ")}, ${fallback}` : "";
+  }
+
+  function applyUiFont(value) {
+    const stack = buildFontStack(value, UI_FONT_FALLBACK);
+    if (stack) document.documentElement.style.setProperty("--font", stack);
+    else document.documentElement.style.removeProperty("--font");
+  }
+
+  function syncFontInputs() {
+    if (uiFontInput && document.activeElement !== uiFontInput) uiFontInput.value = fonts.ui;
+    if (termFontInput && document.activeElement !== termFontInput) termFontInput.value = fonts.term;
+  }
 
   let model = null;
   let busy = false;
@@ -45,6 +100,124 @@
   function showError(text) {
     notice.textContent = text;
     notice.hidden = false;
+  }
+
+  function renderThemeSwitch() {
+    const light = document.documentElement.dataset.theme === "light";
+    if (themeSwitch) themeSwitch.setAttribute("aria-checked", String(light));
+    if (themeValue) themeValue.textContent = light ? "亮色" : "暗色";
+  }
+
+  async function toggleTheme() {
+    if (!api) return;
+    const previous = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+    const next = previous === "dark" ? "light" : "dark";
+    if (typeof api.setTheme !== "function") {
+      showError("当前环境不支持在设置窗口切换主题");
+      return;
+    }
+    document.documentElement.dataset.theme = next;
+    renderThemeSwitch();
+    try {
+      const result = await api.setTheme(next);
+      if (!result || !result.ok) {
+        document.documentElement.dataset.theme = previous;
+        renderThemeSwitch();
+        showError((result && result.error) || "切换主题失败");
+        return;
+      }
+      clearError();
+    } catch (err) {
+      document.documentElement.dataset.theme = previous;
+      renderThemeSwitch();
+      showError(`切换主题失败：${(err && err.message) || err}`);
+    }
+  }
+  themeSwitch?.addEventListener("click", () => void toggleTheme());
+  renderThemeSwitch();
+
+  async function saveFonts(next) {
+    if (!api || typeof api.setFonts !== "function") {
+      showError("当前环境不支持在设置窗口修改字体");
+      return false;
+    }
+    try {
+      const result = await api.setFonts(next);
+      if (!result || !result.ok) {
+        showError((result && result.error) || "保存字体设置失败");
+        return false;
+      }
+      const saved = result.fonts || next;
+      fonts = { ui: normalizeFontInput(saved.ui), term: normalizeFontInput(saved.term) };
+      syncFontInputs();
+      clearError();
+      return true;
+    } catch (err) {
+      showError(`保存字体设置失败：${(err && err.message) || err}`);
+      return false;
+    }
+  }
+
+  async function commitFontInput(kind) {
+    const input = kind === "ui" ? uiFontInput : termFontInput;
+    if (!input) return;
+    const normalized = normalizeFontInput(input.value);
+    if (normalized === fonts[kind]) {
+      input.value = normalized;
+      return;
+    }
+    const previous = { ui: fonts.ui, term: fonts.term };
+    const next = { ui: fonts.ui, term: fonts.term };
+    next[kind] = normalized;
+    input.value = normalized;
+    if (kind === "ui") applyUiFont(normalized);
+    const ok = await saveFonts(next);
+    if (!ok) {
+      fonts = previous;
+      input.value = previous[kind];
+      if (kind === "ui") applyUiFont(previous.ui);
+    }
+  }
+
+  for (const [kind, input] of [
+    ["ui", uiFontInput],
+    ["term", termFontInput],
+  ]) {
+    if (!input) continue;
+    input.addEventListener("change", () => void commitFontInput(kind));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+  }
+
+  const aboutOpenUsageBtn = $("aboutOpenUsageBtn");
+  aboutOpenUsageBtn?.addEventListener("click", () => {
+    if (!api || typeof api.openUsage !== "function") {
+      showError("当前环境不支持打开用法文档");
+      return;
+    }
+    void api.openUsage().catch((err) => showError(`无法打开用法文档：${(err && err.message) || err}`));
+  });
+
+  function renderAbout() {
+    const about = (model && model.about) || {};
+    const version = (model && model.version) || params.get("version") || "";
+    const versionEl = $("aboutVersion");
+    if (versionEl) versionEl.textContent = `v${version}`;
+    const setFact = (id, value) => {
+      const el = $(id);
+      if (el) el.textContent = value || "—";
+    };
+    setFact("aboutRuntimeEnv", about.runtime);
+    setFact("aboutConnection", about.connection);
+    setFact("aboutEngine", about.engine);
+    setFact("aboutDataDir", about.dataDir);
+    setFact("aboutCloseAction", about.closeAction);
+    const opacityEl = $("aboutOpacity");
+    if (opacityEl) opacityEl.textContent = model ? `${model.opacity.value}%` : about.opacity || "—";
   }
 
   function syncControls() {
@@ -261,6 +434,7 @@
     $("opacityRangeText").textContent = `${model.opacity.min}%–${model.opacity.max}%`;
     renderOpacityLabel();
     buildEngineGroups();
+    renderAbout();
     syncControls();
   }
 
@@ -327,6 +501,7 @@
         model.opacity.value = Number(result.opacity);
         opacityRange.value = String(model.opacity.value);
         renderOpacityLabel();
+        renderAbout();
         syncControls();
       } else {
         renderModel();
@@ -399,8 +574,22 @@
       syncControls();
       model = await api.get();
       dirty = false;
+      if (model && (model.theme === "light" || model.theme === "dark")) {
+        document.documentElement.dataset.theme = model.theme;
+        renderThemeSwitch();
+      }
+      fonts = {
+        ui: normalizeFontInput(model && model.fonts && model.fonts.ui),
+        term: normalizeFontInput(model && model.fonts && model.fonts.term),
+      };
+      if (uiFontInput) uiFontInput.value = fonts.ui;
+      if (termFontInput) termFontInput.value = fonts.term;
+      applyUiFont(fonts.ui);
       renderModel();
       setSaveState("");
+      if (params.get("section") === "about") {
+        window.requestAnimationFrame(() => scrollToSettingsSection("section-about"));
+      }
     } catch (err) {
       model = null;
       showError(`读取设置失败：${(err && err.message) || err}`);
@@ -502,5 +691,10 @@
   }
 
   initSettingsNav();
+  if (api && typeof api.onShowSection === "function") {
+    api.onShowSection((section) => {
+      if (section === "about") scrollToSettingsSection("section-about");
+    });
+  }
   void init();
 })();

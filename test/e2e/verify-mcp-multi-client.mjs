@@ -448,7 +448,7 @@ const ctx = {
 };
 
 async function main() {
-  if (!existsSync(DIST_INDEX)) throw new Error(`missing ${DIST_INDEX}; run npm run build first`);
+  if (!existsSync(DIST_INDEX)) throw new Error(`missing ${DIST_INDEX}; run npm run desktop:assets first`);
   brokerPort = await freePort();
   assert(brokerPort !== 8848, "test broker must not use 8848");
   baseUrl = `http://127.0.0.1:${brokerPort}`;
