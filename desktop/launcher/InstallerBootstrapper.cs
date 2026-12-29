@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -36,8 +37,21 @@ namespace CliServerInstaller
         private const int RunningAppCloseTimeoutMs = 10000;
         private const int LegacyCloseWaitMs = 2000;
         private const int ForcedCloseWaitMs = 4000;
-        private const int QuitRequestExitTimeoutMs = 2500;
+        private const int QuitRequestExitTimeoutMs = 5000;
+        private const uint RmForceShutdown = 1;
         private const string QuitRequestMarker = "--quit-request";
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmStartSession(out uint sessionHandle, int sessionFlags, StringBuilder sessionKey);
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmRegisterResources(uint sessionHandle, uint fileCount, string[] fileNames, uint applicationCount, IntPtr applications, uint serviceCount, IntPtr services);
+
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmShutdown(uint sessionHandle, uint shutdownAction, IntPtr statusCallback);
+
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmEndSession(uint sessionHandle);
 
         private sealed class RunningAppInfo
         {
@@ -187,34 +201,6 @@ namespace CliServerInstaller
                 if (exitCode != 0)
                 {
                     return Fail(silent, "安装程序返回错误码 " + exitCode + "。", exitCode);
-                }
-
-                // 不按 bootstrap 预选目录推断安装位置：读取注册表/常见位置中版本匹配的实际 exe。
-                string installedExe = FindInstalledExe();
-                if (string.IsNullOrEmpty(installedExe) && !string.IsNullOrEmpty(chosenInstallDir))
-                {
-                    string candidate = Path.Combine(chosenInstallDir, AppExeName);
-                    if (File.Exists(candidate)) installedExe = candidate;
-                }
-                if (string.IsNullOrEmpty(installedExe) || !File.Exists(installedExe))
-                {
-                    if (!silent)
-                    {
-                        MessageBox.Show(
-                            "CLI Server 安装程序已完成，但未能确认安装位置。\r\n请通过开始菜单或桌面快捷方式启动。",
-                            "CLI Server 安装完成",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
-                    }
-                    return 0;
-                }
-                string installedDir = Path.GetDirectoryName(installedExe);
-                if (!silent)
-                {
-                    string version = "";
-                    try { version = FileVersionInfo.GetVersionInfo(installedExe).ProductVersion ?? ""; } catch { }
-                    string message = "CLI Server " + version + " 已安装到：\r\n" + installedDir + "\r\n\r\n程序：" + installedExe;
-                    MessageBox.Show(message, "CLI Server 安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 return 0;
             }
@@ -485,9 +471,9 @@ namespace CliServerInstaller
                     RequestWindowClose(apps, dir);
                     continue;
                 }
-                string launcher = Path.Combine(dir, "cli-server-desktop.exe");
                 string runtime = Path.Combine(dir, "cli-server-runtime.exe");
-                string target = File.Exists(launcher) ? launcher : (File.Exists(runtime) ? runtime : null);
+                string launcher = Path.Combine(dir, "cli-server-desktop.exe");
+                string target = File.Exists(runtime) ? runtime : (File.Exists(launcher) ? launcher : null);
                 if (string.IsNullOrEmpty(target)) continue;
                 try
                 {
@@ -529,6 +515,36 @@ namespace CliServerInstaller
         private static void ForceCloseDesktopApps()
         {
             List<RunningAppInfo> apps = FindRunningDesktopApps();
+            List<string> restartResources = new List<string>();
+            for (int i = 0; i < apps.Count; i++)
+            {
+                string exePath = apps[i].ExePath;
+                if (string.IsNullOrEmpty(exePath)) continue;
+                try
+                {
+                    AddRestartManagerResources(restartResources, Path.GetDirectoryName(exePath));
+                }
+                catch
+                {
+                    /* 路径异常时继续通过 PID 兜底 */
+                }
+            }
+            string installedExe = FindInstalledExe();
+            if (!string.IsNullOrEmpty(installedExe))
+            {
+                try
+                {
+                    AddRestartManagerResources(restartResources, Path.GetDirectoryName(installedExe));
+                }
+                catch
+                {
+                    /* 注册表位置异常时继续通过 PID 兜底 */
+                }
+            }
+            ForceShutdownThroughRestartManager(restartResources);
+
+            // Restart Manager 会一并结束无法读取路径或线程已挂起、但仍锁定安装文件的残留进程。
+            apps = FindRunningDesktopApps();
             int selfId = Process.GetCurrentProcess().Id;
             List<int> pids = new List<int>();
             HashSet<int> seen = new HashSet<int>();
@@ -590,6 +606,61 @@ namespace CliServerInstaller
                 }
             }
             for (int i = 0; i < pids.Count; i++) KillProcessTree(pids[i]);
+        }
+
+        private static void AddRestartManagerResources(List<string> resources, string installDir)
+        {
+            if (string.IsNullOrEmpty(installDir)) return;
+            AddRestartManagerResource(resources, Path.Combine(installDir, AppExeName));
+            AddRestartManagerResource(resources, Path.Combine(installDir, "cli-server-runtime.exe"));
+            string brokerRoot = Path.Combine(Path.Combine(installDir, "resources"), "broker");
+            AddRestartManagerResource(resources, Path.Combine(Path.Combine(brokerRoot, "runtime"), "node.exe"));
+        }
+
+        private static void AddRestartManagerResource(List<string> resources, string file)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return;
+                string fullPath = Path.GetFullPath(file);
+                for (int i = 0; i < resources.Count; i++)
+                {
+                    if (string.Equals(resources[i], fullPath, StringComparison.OrdinalIgnoreCase)) return;
+                }
+                resources.Add(fullPath);
+            }
+            catch
+            {
+                /* 单个资源路径异常不影响其余文件 */
+            }
+        }
+
+        /** 使用 Windows Restart Manager 强制关闭所有锁定安装文件的进程，覆盖 pathless、挂起或拒绝退出的残留实例。 */
+        private static void ForceShutdownThroughRestartManager(List<string> resources)
+        {
+            if (resources == null || resources.Count == 0) return;
+            try
+            {
+                uint sessionHandle;
+                StringBuilder sessionKey = new StringBuilder(64);
+                if (RmStartSession(out sessionHandle, 0, sessionKey) != 0) return;
+                try
+                {
+                    string[] files = resources.ToArray();
+                    if (RmRegisterResources(sessionHandle, (uint)files.Length, files, 0, IntPtr.Zero, 0, IntPtr.Zero) == 0)
+                    {
+                        RmShutdown(sessionHandle, RmForceShutdown, IntPtr.Zero);
+                    }
+                }
+                finally
+                {
+                    RmEndSession(sessionHandle);
+                }
+            }
+            catch
+            {
+                /* 系统不支持 Restart Manager 时继续使用 taskkill / Process.Kill 兜底 */
+            }
         }
 
         /** 结束单个 PID 及其子进程树；taskkill 失败时用 Process.Kill 兜底。 */
