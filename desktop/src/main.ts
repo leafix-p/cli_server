@@ -563,19 +563,17 @@ async function createMainWindow(): Promise<BrowserWindow> {
     if (isSafeExternalUrl(url)) void shell.openExternal(url);
   });
 
-  const label = store.prefs.activeProfileId === LOCAL_PROFILE_ID ? "本地引擎" : store.getRemote(store.prefs.activeProfileId)?.name ?? "本地引擎";
-  await showSplashPage(label);
+  await showSplashPage();
   if (!win.isDestroyed()) win.show();
   return win;
 }
 
-async function showSplashPage(label: string): Promise<void> {
+async function showSplashPage(): Promise<void> {
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
-  const message = store.prefs.activeProfileId === LOCAL_PROFILE_ID || label === "本地引擎" ? "正在启动本地引擎…" : `正在连接「${label}」…`;
   try {
     await win.loadFile(splashHtml, {
-      query: { theme: pageTheme, label: message, version: DESKTOP_VERSION, target: label },
+      query: { theme: pageTheme, version: DESKTOP_VERSION },
     });
     splashShownAt = Date.now();
   } catch {
@@ -1017,8 +1015,7 @@ async function activateProfile(id: string, opts: { showSplash?: boolean } = {}):
       console.error(`保存上次连接偏好失败：${(err as Error).message}`);
     }
   }
-  const displayName = desiredId === LOCAL_PROFILE_ID ? "本地引擎" : store.getRemote(desiredId)?.name ?? "远程服务";
-  if (opts.showSplash !== false) await showSplashPage(displayName);
+  if (opts.showSplash !== false) await showSplashPage();
 
   let target: ActiveTarget;
   if (desiredId === LOCAL_PROFILE_ID) {

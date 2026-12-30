@@ -348,7 +348,6 @@ html[data-theme="light"] .setting-select { color-scheme: light; }
   gap: 12px;
   min-height: 52px;
   padding: 12px 0;
-  border-top: 1px solid var(--line);
   background: transparent;
 }
 .save-state { min-width: 0; flex: 1; color: var(--text-3); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }

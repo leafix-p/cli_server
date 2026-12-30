@@ -6,193 +6,96 @@
   <title>CLI Server</title>
   <style>
     :root {
-      /* OpenCode 桌面端 oc-2 深色 */
-      --bg: #161616;
-      --bg-2: #101010;
-      --glow: rgba(250, 178, 131, 0.12);
-      --glow-2: rgba(118, 152, 253, 0.08);
-      --text: #fafafa;
-      --text-2: #aeaeae;
-      --text-3: #808080;
+      color-scheme: dark;
+      --bg: #101010;
+      --version: #8a8a8a;
       --track: rgba(255, 255, 255, 0.08);
-      --accent: #fab283;
-      --accent-2: #f2cf76;
-      --grid: rgba(255, 255, 255, 0.028);
-      --rule: rgba(255, 255, 255, 0.08);
-      --font: "Inter", "Segoe UI Variable Display", "Segoe UI", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --fill: #ededed;
+      --logo-shadow: 0 18px 42px rgba(0, 0, 0, 0.32);
+      --font: "Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
     }
     html[data-theme="light"] {
-      /* OpenCode 桌面端 oc-2 浅色 */
-      --bg: #ffffff;
-      --bg-2: #fafafa;
-      --glow: rgba(255, 134, 72, 0.09);
-      --glow-2: rgba(59, 92, 246, 0.05);
-      --text: #161616;
-      --text-2: #5c5c5c;
-      --text-3: #808080;
+      color-scheme: light;
+      --bg: #fafafa;
+      --version: #6b6b6b;
       --track: rgba(0, 0, 0, 0.08);
-      --accent: #ff8648;
-      --accent-2: #d16427;
-      --grid: rgba(0, 0, 0, 0.035);
-      --rule: rgba(0, 0, 0, 0.08);
+      --fill: #242424;
+      --logo-shadow: 0 14px 34px rgba(0, 0, 0, 0.14);
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body {
       overflow: hidden;
-      user-select: none;
-      color: var(--text);
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+      color: var(--version);
       font-family: var(--font);
-      background:
-        radial-gradient(720px 520px at 50% 34%, var(--glow), transparent 68%),
-        radial-gradient(1000px 680px at 78% 92%, var(--glow-2), transparent 72%),
-        linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
       -webkit-font-smoothing: antialiased;
-      display: flex;
-      flex-direction: column;
-    }
-    /* 极淡的工程网格，让启动页有“工作台”的质感而不抢主体 */
-    .grid {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      background-image:
-        linear-gradient(var(--grid) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-      background-size: 44px 44px;
-      -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 42%, #000 20%, transparent 78%);
-      mask-image: radial-gradient(ellipse 70% 62% at 50% 42%, #000 20%, transparent 78%);
+      user-select: none;
     }
     main {
-      position: relative;
-      flex: 1;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      padding: 32px 32px 72px;
-      text-align: center;
+      padding: 24px;
     }
     .logo {
-      width: 104px;
-      height: 104px;
       display: block;
-      border-radius: 26px;
-      filter: drop-shadow(0 24px 42px rgba(0, 0, 0, 0.38)) drop-shadow(0 0 34px rgba(250, 178, 131, 0.12));
-      animation: logo-in 0.65s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+      box-shadow: var(--logo-shadow);
     }
-    html[data-theme="light"] .logo {
-      filter: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.14));
+    .version {
+      margin-top: 18px;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 20px;
+      letter-spacing: 0.04em;
+      font-variant-numeric: tabular-nums;
     }
-    h1 {
-      margin: 26px 0 0;
-      font-size: 38px;
-      line-height: 1.1;
-      font-weight: 650;
-      letter-spacing: -0.035em;
-      color: var(--text);
-    }
-    .progress-block {
-      margin-top: 46px;
-      width: 260px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 14px;
-    }
-    .status {
-      display: inline-flex;
-      align-items: center;
-      gap: 9px;
-      min-height: 22px;
-      max-width: 520px;
-      color: var(--text-2);
-      font-size: 13.5px;
-      line-height: 22px;
-      letter-spacing: 0.01em;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .spinner {
-      flex: none;
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      border: 1.6px solid var(--track);
-      border-top-color: var(--accent);
-      animation: spin 0.85s linear infinite;
-    }
-    .bar {
+    .progress {
       position: relative;
-      width: 100%;
+      width: 176px;
       height: 3px;
-      border-radius: 99px;
-      background: var(--track);
+      margin-top: 30px;
       overflow: hidden;
+      border-radius: 999px;
+      background: var(--track);
     }
-    .bar::after {
-      content: "";
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      width: 46%;
-      border-radius: 99px;
-      background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent-2) 70%, transparent);
-      animation: slide 1.45s cubic-bezier(0.45, 0.05, 0.4, 0.95) infinite;
+    .progress-thumb {
+      display: block;
+      width: 38%;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--fill);
+      will-change: transform;
+      animation: progress 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
     }
-    footer {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      padding: 0 32px 28px;
-      color: var(--text-3);
-      font-size: 12px;
-      line-height: 18px;
-      letter-spacing: 0.02em;
-    }
-    footer .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--text-3); opacity: 0.7; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    @keyframes slide {
-      0% { left: -50%; }
-      100% { left: 105%; }
-    }
-    @keyframes logo-in {
-      from { opacity: 0; transform: translateY(10px) scale(0.96); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
+    @keyframes progress {
+      from { transform: translateX(-105%); }
+      to { transform: translateX(265%); }
     }
     @media (prefers-reduced-motion: reduce) {
-      .logo, .spinner, .bar::after { animation: none; }
-      .bar::after { left: 27%; opacity: 0.7; }
+      .progress-thumb { animation: none; transform: translateX(82%); }
     }
   </style>
 </head>
 <body>
-  <div class="grid" aria-hidden="true"></div>
   <main>
-    <img class="logo" src="../assets/icon.png" alt="" draggable="false" />
-    <h1>CLI Server</h1>
-    <div class="progress-block" role="status" aria-live="polite">
-      <div class="status"><span class="spinner" aria-hidden="true"></span><span id="statusText">正在启动本地引擎…</span></div>
-      <div class="bar" aria-hidden="true"></div>
+    <img class="logo" src="../assets/icon.png" alt="CLI Server" draggable="false" />
+    <span class="version" id="versionText"></span>
+    <div class="progress" role="progressbar" aria-label="正在启动">
+      <span class="progress-thumb"></span>
     </div>
   </main>
-  <footer>
-    <span id="versionText">CLI Server</span>
-    <span class="dot" aria-hidden="true"></span>
-    <span>无需浏览器 · 会话引擎随应用就绪</span>
-  </footer>
   <script>
     (() => {
       const q = new URLSearchParams(location.search);
-      const theme = q.get("theme") === "light" ? "light" : "dark";
-      document.documentElement.dataset.theme = theme;
-      const label = q.get("label");
-      if (label) document.getElementById("statusText").textContent = label;
+      document.documentElement.dataset.theme = q.get("theme") === "light" ? "light" : "dark";
       const version = q.get("version");
-      document.getElementById("versionText").textContent = version ? `CLI Server v${version}` : "CLI Server";
+      document.getElementById("versionText").textContent = version ? `v${version}` : "";
     })();
   </script>
 </body>
