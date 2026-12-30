@@ -32,12 +32,34 @@ export interface ShellAdapterDeps {
   closeTimeoutMs?: number;
 }
 
+/** 普通终端与管理员终端对会话服务暴露的同一组能力。 */
+export interface ShellProcess {
+  start(): Promise<void>;
+  write(bytes: Uint8Array): Promise<void>;
+  resize(cols: number, rows: number): void;
+  close(): Promise<void>;
+  readonly isClosed: boolean;
+}
+
+/** 根据交互启动方式补齐 PowerShell 历史隔离参数；普通与管理员终端共用同一规则。 */
+export function buildShellLaunchArgs(
+  command: string,
+  args: string[] = [],
+  psReadLineHistory?: string | null,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === "win32" && psReadLineHistory !== undefined && args.length === 0 && powershellFamily(command)) {
+    return ["-NoLogo", "-NoExit", "-Command", psReadLineInitScript(psReadLineHistory)];
+  }
+  return [...args];
+}
+
 export function defaultShell(): string {
   if (process.platform === "win32") return process.env.ComSpec ?? "cmd.exe";
   return process.env.SHELL ?? "/bin/bash";
 }
 
-export class ShellAdapter {
+export class ShellAdapter implements ShellProcess {
   private proc: pty.IPty | null = null;
   private closed = false;
   private closing: Promise<void> | null = null;
@@ -53,12 +75,9 @@ export class ShellAdapter {
     const { shell, args, cwd, cols, rows, env } = this.opts;
     const spawn = this.deps.spawn ?? pty.spawn;
     const command = shell ?? defaultShell();
-    let spawnArgs = args ?? [];
     // 仅在默认交互启动（未传自定义参数）时注入初始化：先设置 PSReadLine 再进入交互循环，
     // 避免它先尝试读写不可写的全局历史文件；用户自带 -Command/-File 等参数原样保留。
-    if (process.platform === "win32" && this.opts.psReadLineHistory !== undefined && spawnArgs.length === 0 && powershellFamily(command)) {
-      spawnArgs = ["-NoLogo", "-NoExit", "-Command", psReadLineInitScript(this.opts.psReadLineHistory)];
-    }
+    const spawnArgs = buildShellLaunchArgs(command, args ?? [], this.opts.psReadLineHistory);
     const proc = spawn(command, spawnArgs, {
       name: "xterm-256color",
       cols,

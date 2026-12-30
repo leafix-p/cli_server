@@ -114,6 +114,7 @@ curl -s -X POST http://127.0.0.1:8848/api/v1/login \
 | `next` | 下一条将分配的 `seq`（= 已分配的最大 seq + 1），可作为“只看新输出”的初始游标 |
 | `createdBy` | 旧字段：`role==="agent" ? "agent" : "operator"`，静态/会话专属 agent 仍据此决定删除 |
 | `params` | 创建参数（串口参数或 shell 启动参数），修改连接参数后会更新 |
+| `shell` | 终端会话为 `{ kind, command, distribution? }`：由服务端解析实际可执行文件后的显示身份（如 `powershell` / `pwsh` / `cmd` / `bash` / `wsl`；WSL 显式指定发行版时带 `distribution`）；串口会话为 `null` |
 | `createdAt` | 会话创建时间（epoch ms） |
 | `lastActivityAt` | 最近一次任意方向 chunk（`out`/`in`/`sys`）的时间；读取与租约操作不更新 |
 | `lastOutputAt` | 最近一次 `out` 输出的时间，尚无输出为 `null` |
@@ -346,11 +347,13 @@ interface AuditRecord {
 | `cols` / `rows` | number | shell | PTY 初始列/行数，默认 120 / 30 |
 | `encoding` | string | 两者 | 可选：`utf8` / `gbk` / `binary`，缺省用 `defaults.encoding`；其他值 `400 BAD_REQUEST` |
 | `writerPolicy` | string | 两者 | 可选：`shared` / `exclusive-lease` / `human-only`；其它值 `400 BAD_REQUEST`；写入 `params.writerPolicy` 并立即生效 |
+| `elevated` | boolean | shell | 可选，默认 false；仅 Windows 上的 `operator` 可设为 true，提交后由 UAC 启动高权限终端宿主。管理员会话强制 `human-only`，对非 operator 隐藏且禁止 MCP 接入；非法类型/串口使用/非 operator 均拒绝 |
 
 - **所有权**：新会话记录 `createdBy`（旧规则 `role==="agent" ? "agent" : "operator"`）、`createdByActor`（创建者 actor）与 `createdByConnectionId`（`AgentConnection` 的 id，否则 `null`）。`GET /sessions`、会话详情及各操作对 `AgentConnection` 按 scope 限制（不可见 `403 SESSION_OUT_OF_SCOPE`）。
 - **设备独占**：同一串口同一时刻只允许一个会话持有。重复创建返回 `409 SESSION_EXISTS`（`detail.existingId` 为已有会话 id）。`?reuse=true` 时若同一 `path` 已有会话且调用者可见，直接返回已有会话（200）而不新建、不占配额；若已有会话不可见则按未命中处理返回 `409 SESSION_EXISTS`。复用只对 serial 的 `path` 生效，终端会话不复用。
 - 串口打开失败会被映射为 `PORT_BUSY`（409）或 `PORT_NOT_FOUND`（404）；创建失败不会在列表中留下残留会话。
 - 终端预设解析失败或进程启动失败返回错误；`shell.default` 默认 Windows 为 `powershell`、Linux 为 `bash`。
+- **管理员终端**：`elevated:true` 通过 UAC 启动独立高权限 Node 宿主，宿主只持有该会话的 ConPTY；普通权限管道桥用 Windows 进程令牌确认客户端已提权后才转发流量，broker、串口和其他会话不提权。`PATCH /sessions/:id` 也可修改 `elevated`，会重启终端并重新请求 UAC，并立即撤销该会话旧 MCP 凭据。列表/详情/日志/导出/WS/MCP 对非 operator 静态凭据（包括 operator 角色 AgentConnection 与 MCP 会话 token）不可见；有效 `writerPolicy` 恒为 `human-only`，不能被改成其他策略。
 - **配额**：全局：会话数达到 `config.limits.maxSessions`（默认 16），或按当前会话数估算的 ring 内存超出 `limits.ringBytesTotal`，返回 `429 QUOTA_EXCEEDED`。每连接：`AgentConnection`（含 operator 角色）的活跃（`starting/running/reconnecting`）自建会话达到 `limits.maxSessions`（默认 8）→ `429 AGENT_LIMIT_REACHED`（先于全局检查，`detail:{connectionId,limit,active}`）；`closed/failed` 不占额。
 - `params` 保存创建参数；`encoding` 会接入会话流式解码；`match` 等未接入字段不会生效（见 [已知限制](configuration.md#已知限制)）。
 

@@ -4,7 +4,8 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { Journal, SessionMetaStore, type SessionMeta } from "../core/journal";
 import { SerialAdapter } from "../adapters/serial";
-import { ShellAdapter } from "../adapters/shell";
+import { ElevatedShellAdapter } from "../adapters/elevated-shell";
+import { ShellAdapter, type ShellProcess } from "../adapters/shell";
 import { powershellFamily, resolveShell } from "../core/shells";
 import { AppError } from "../core/errors";
 import { deviceKeyOfPort } from "../core/ports";
@@ -37,6 +38,8 @@ export interface ReconfigureRequest {
   shell?: string;
   cwd?: string;
   args?: string[];
+  /** 是否使用 Windows UAC 高权限终端宿主重启终端。 */
+  elevated?: boolean;
 }
 
 export interface SessionService {
@@ -67,7 +70,7 @@ export interface SessionService {
 
 interface Attached {
   adapter: SerialAdapter | null;
-  shell: ShellAdapter | null;
+  shell: ShellProcess | null;
 }
 
 export class DefaultSessionService implements SessionService {
@@ -310,7 +313,7 @@ export class DefaultSessionService implements SessionService {
     );
   }
 
-  private buildShell(session: Session, params: Record<string, unknown>): ShellAdapter {
+  private buildShell(session: Session, params: Record<string, unknown>): ShellProcess {
     const spec = resolveShell(params.shell as string | undefined, this.config.shell.default);
     const args = [...spec.args, ...((params.args as string[] | undefined) ?? [])];
     // Windows PowerShell / pwsh 的 PSReadLine 默认读写 %APPDATA% 下的全局历史文件；
@@ -326,21 +329,20 @@ export class DefaultSessionService implements SessionService {
         psReadLineHistory = null;
       }
     }
-    return new ShellAdapter(
-      {
-        shell: spec.command,
-        args,
-        cwd: (params.cwd as string | undefined) || ensureDefaultWorkdirFor(this.config.workspace?.defaultDir),
-        cols: (params.cols as number) ?? 120,
-        rows: (params.rows as number) ?? 30,
-        psReadLineHistory,
-      },
-      {
-        onData: (b: Uint8Array) => session.appendOut(b, "process"),
-        onSys: (event: string, detail?: unknown) => session.appendSys(event, detail),
-        onExit: () => this.handleShellExit(session),
-      },
-    );
+    const options = {
+      shell: spec.command,
+      args,
+      cwd: (params.cwd as string | undefined) || ensureDefaultWorkdirFor(this.config.workspace?.defaultDir),
+      cols: (params.cols as number) ?? 120,
+      rows: (params.rows as number) ?? 30,
+      psReadLineHistory,
+    };
+    const hooks = {
+      onData: (b: Uint8Array) => session.appendOut(b, "process"),
+      onSys: (event: string, detail?: unknown) => session.appendSys(event, detail),
+      onExit: () => this.handleShellExit(session),
+    };
+    return params.elevated === true ? new ElevatedShellAdapter(options, hooks) : new ShellAdapter(options, hooks);
   }
 
   /** 终端进程退出回调；主动关闭/重配旧终端期间的预期退出不算会话自然退出。 */
@@ -426,9 +428,11 @@ export class DefaultSessionService implements SessionService {
     } else {
       if (patch.shell !== undefined) next.shell = patch.shell;
       if (patch.args !== undefined) next.args = patch.args;
+      if (patch.elevated !== undefined) next.elevated = patch.elevated;
+      if (next.elevated === true) next.writerPolicy = "human-only";
       if (patch.cwd !== undefined) next.cwd = patch.cwd === "" ? await ensureDefaultWorkdirForAsync(this.config.workspace?.defaultDir) : patch.cwd;
       else if (next.cwd === undefined || next.cwd === "") next.cwd = await ensureDefaultWorkdirForAsync(this.config.workspace?.defaultDir);
-      const changed = patch.shell !== undefined || patch.cwd !== undefined || patch.args !== undefined;
+      const changed = patch.shell !== undefined || patch.cwd !== undefined || patch.args !== undefined || patch.elevated !== undefined;
       if (changed) {
         session.appendSys("reconfigure", { ...detail, ...patch, shell: next.shell, cwd: next.cwd });
         this.intentionalShellClose.add(session);

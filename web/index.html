@@ -28,6 +28,13 @@
       if (meta) meta.setAttribute("content", light ? "#ffffff" : "#161616");
       // 首屏前应用已保存的界面字体，避免刷新时先闪默认字体；终端字体在 main.ts 中应用到 xterm。
       try {
+        const savedSidebarWidth = Number(localStorage.getItem("ttyhub.sidebarWidth"));
+        if (Number.isFinite(savedSidebarWidth) && savedSidebarWidth >= 220 && savedSidebarWidth <= 440) {
+          document.documentElement.style.setProperty("--auth-rail-w", `${savedSidebarWidth}px`);
+        }
+        if (window.cliServerDesktop && localStorage.getItem("ttyhub.sidebarCollapsed") === "1") {
+          document.documentElement.classList.add("sidebar-collapsed");
+        }
         const rawUiFont = localStorage.getItem("ttyhub.uiFont");
         if (rawUiFont) {
           const cleaned = rawUiFont.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120).trim();
@@ -69,7 +76,9 @@
     <button id="desktopMenu" class="desktop-title-icon" type="button" title="应用菜单" aria-label="打开应用菜单" aria-haspopup="menu">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7.5h14M5 12h14M5 16.5h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
     </button>
-    <span class="desktop-title-spacer"></span>
+    <button id="desktopSidebarToggle" class="desktop-title-icon" type="button" title="收起侧边栏" aria-label="收起侧边栏" aria-controls="appBox" aria-expanded="true">
+      <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M9 5v14" fill="none" stroke="currentColor" stroke-width="1.75"/></svg>
+    </button>
     <button id="desktopTheme" class="desktop-title-icon" type="button" title="切换到浅色模式" aria-label="切换到浅色模式">
       <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="12" cy="12" r="4.8" fill="currentColor" stroke="none" />
@@ -79,7 +88,9 @@
         <path d="M20.4 14.8a8.6 8.6 0 0 1-11.2-11 8.6 8.6 0 1 0 11.2 11Z" />
       </svg>
     </button>
+    <span class="desktop-title-spacer"></span>
   </div>
+  <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="440" aria-valuenow="272" tabindex="0"></div>
   <header>
     <span class="spacer"></span>
     <span id="status" class="status-chip">未登录</span>
@@ -160,7 +171,7 @@
           <ol class="empty-guide-steps">
             <li>
               <strong>添加会话</strong>
-              <span>点击左侧「添加会话」，选择调试串口（可设置波特率、数据位、停止位、校验与流控）或本地终端（预设或自定义路径）。</span>
+              <span>点击左侧「添加会话」，在统一的「会话目标」下拉框中选择串口设备或本地终端；界面会按所选类型显示波特率/帧格式或管理员、自定义参数、工作目录等配置。</span>
             </li>
             <li>
               <strong>操作会话</strong>
@@ -189,9 +200,16 @@
         <p class="sheet-sub" id="sheetSub">选好参数后立即建立会话</p>
       </div>
 
-      <div class="seg" role="group" aria-label="会话类型" id="kindSwitch">
-        <button type="button" class="seg-btn" data-kind="serial" aria-pressed="true">调试串口</button>
-        <button type="button" class="seg-btn" data-kind="shell" aria-pressed="false">本地终端</button>
+      <div class="field">
+        <div class="field-row">
+          <span class="field-label">会话目标</span>
+          <button type="button" id="sheetPortRefresh" class="ghost small" title="重新检测当前连接的串口设备">重新检测串口</button>
+        </div>
+        <select id="sheetTargetSelect" aria-label="选择串口设备或本地终端"></select>
+        <select id="sheetPortSelect" aria-label="串口设备" hidden></select>
+        <select id="sheetShell" aria-label="本地终端类型" hidden></select>
+        <input id="sheetPort" type="text" placeholder="COM11 或 /dev/ttyUSB0" autocomplete="off" spellcheck="false" aria-label="手动输入端口设备节点" aria-describedby="sheetPortHint" hidden />
+        <div id="sheetPortHint" class="hint" aria-live="polite"></div>
       </div>
 
       <label class="field">
@@ -200,15 +218,6 @@
       </label>
 
       <div id="serialFields">
-        <div class="field">
-          <div class="field-row">
-            <span class="field-label">端口</span>
-            <button type="button" id="sheetPortRefresh" class="ghost small" title="重新检测当前连接的串口设备">重新检测</button>
-          </div>
-          <select id="sheetPortSelect" class="port-select" aria-label="串口设备"></select>
-          <input id="sheetPort" type="text" placeholder="COM11 或 /dev/ttyUSB0" autocomplete="off" spellcheck="false" aria-label="手动输入端口设备节点" aria-describedby="sheetPortHint" hidden />
-          <div id="sheetPortHint" class="hint" aria-live="polite"></div>
-        </div>
         <div class="field">
           <span class="field-label">波特率</span>
           <div class="baud-picker">
@@ -261,10 +270,13 @@
       </div>
 
       <div id="shellFields" hidden>
-        <div class="field">
-          <span class="field-label">终端</span>
-          <select id="sheetShell" aria-label="本地终端类型"></select>
-        </div>
+        <label class="elevated-option" id="sheetElevatedField" for="sheetElevated" hidden>
+          <input id="sheetElevated" type="checkbox" />
+          <span>
+            <strong>以管理员身份运行</strong>
+            <small>启动时弹出 Windows UAC。此会话仅 operator 静态凭据可见并强制为 human-only，agent 连接与 MCP 无法读取、写入、重配或接入。</small>
+          </span>
+        </label>
         <div id="shellCustomFields" hidden>
           <label class="field">
             <span class="field-label">可执行文件路径</span>
@@ -419,6 +431,7 @@
           </div>
         </div>
       </section>
+      <div id="settingsShortcutsHost"></div>
       <div id="settingsBody" class="settings-body"></div>
       <div id="settingsErr" class="err" role="status" aria-live="polite"></div>
       <section id="settingsAbout" class="settings-group settings-about" aria-labelledby="settingsAboutName">
@@ -924,8 +937,8 @@
         <section>
           <h3>1. 会话管理</h3>
           <ul>
-            <li><strong>调试串口</strong>：点击左侧「添加会话」→「调试串口」，选择检测到的端口（或手动填写完整设备节点），设置波特率以及数据位、停止位、校验、硬件流控。默认 115200 8N1；同一端口已有会话时会复用已有会话。</li>
-            <li><strong>本地终端</strong>：切换到「本地终端」，选择服务端终端预设（如 PowerShell、PowerShell 7、cmd、Git Bash、WSL），或选择「自定义可执行路径…」填写任意可执行文件路径与启动参数。工作目录可留空使用默认目录，也可点击文件夹按钮选择。</li>
+            <li><strong>串口设备</strong>：点击左侧「添加会话」，在「会话目标」中选择检测到的端口（或底部「手动输入串口设备节点…」），随后只显示波特率、数据位、停止位、校验和硬件流控。默认 115200 8N1；同一端口已有会话时会复用已有会话。</li>
+            <li><strong>本地终端</strong>：在同一个「会话目标」中选择 PowerShell、PowerShell 7、cmd、Git Bash、WSL 等预设，或底部「自定义终端可执行路径…」，随后只显示管理员启动、自定义路径/参数和工作目录配置。终端选项会显示从本机程序提取的真实图标，读取失败才回退通用终端图标。</li>
             <li><strong>修改会话</strong>：点击会话行右侧齿轮打开「会话设置」。改名不影响运行；修改串口连接参数会重新打开串口，修改终端/工作目录/启动参数会重启终端进程。保存时只提交发生变化字段。</li>
             <li><strong>重连与关闭</strong>：标签工具栏「重新连接」用于串口重开或重建终端订阅（不重启终端进程）；会话行右侧「×」关闭并销毁会话、释放设备和租约。</li>
           </ul>
@@ -933,12 +946,13 @@
         <section>
           <h3>2. 终端操作与日志</h3>
           <ul>
-            <li><strong>复制 / 粘贴 / 剪切 / 全选 / 搜索</strong>：在终端中拖选文本后会自动弹出操作菜单；右键终端也可打开同一菜单。<code>viewer</code> 只能复制/全选/搜索，不能粘贴/剪切。</li>
-            <li><strong>会话内搜索</strong>：按 <code>Ctrl+F</code>（macOS 为 <code>Cmd+F</code>）或点菜单「搜索」，终端底部显示搜索栏；有选中文本时自动带入选中内容。输入即查找并高亮当前匹配，<code>Enter</code> / <code>Shift+Enter</code> 切换下一个/上一个，点 <code>×</code> 或按 <code>Esc</code> 关闭并回到终端。</li>
+            <li><strong>复制 / 粘贴 / 剪切 / 全选 / 搜索</strong>：在终端中拖选文本后会自动弹出操作菜单；右键终端也可打开同一菜单，菜单右侧显示当前快捷键。<code>viewer</code> 只能复制/全选/搜索，不能粘贴/剪切。默认复制为 <code>Ctrl+Shift+C</code>、粘贴为 <code>Ctrl+Shift+V</code>、剪切为 <code>Ctrl+Shift+X</code>、全选为 <code>Ctrl+Shift+A</code>、搜索为 <code>Ctrl+F</code>（macOS 使用 <code>Cmd</code> 体系）。可在「系统设置」的「会话右键菜单快捷键」中逐项修改、禁用或恢复默认；重复组合键会被拒绝，输入框聚焦时不会触发会话操作。</li>
+            <li><strong>会话内搜索</strong>：按当前配置的搜索快捷键（默认 <code>Ctrl+F</code>，macOS 为 <code>Cmd+F</code>）或点菜单「搜索」，终端底部显示搜索栏；有选中文本时自动带入选中内容。输入即查找并高亮当前匹配，<code>Enter</code> / <code>Shift+Enter</code> 切换下一个/上一个，点 <code>×</code> 或按 <code>Esc</code> 关闭并回到终端。</li>
             <li><strong>图片粘贴</strong>：Windows 下 Claude Code 等工具可直接按 <code>Alt+V</code>，终端会把组合键原样转发给程序，由程序读取剪贴板图片。</li>
             <li><strong>导出日志</strong>：标签工具栏「导出日志」下载本会话 <code>out</code> 方向历史的文本文件（按 seq 顺序，UTF-8 解码）。</li>
             <li><strong>实时保存</strong>：桌面端会把历史与后续输出持续写入本地文件；远程连接环境不支持时请改用「导出日志」。</li>
             <li><strong>连接断开</strong>：页面会自动按 500ms 起、上限 10 秒的指数退避重新订阅并回放快照，也可点「重新连接」手动触发。</li>
+            <li><strong>管理员终端</strong>：Windows 桌面端的 operator 可在新建或编辑终端会话时勾选「以管理员身份运行」。提交后由 Windows UAC 确认，高权限辅助进程创建 ConPTY 并把输入输出接回当前会话；非 Windows、远程控制台和非 operator 不显示该选项。管理员会话强制为 <code>human-only</code>，对非 operator 完全隐藏且不提供 MCP 接入。</li>
           </ul>
         </section>
         <section>
@@ -988,11 +1002,11 @@
 
   <!-- 终端选区浮动菜单：挂在 body 顶层并 fixed 定位，不会被终端卡片的 overflow 裁切 -->
   <div id="termSelectionMenu" class="term-menu" role="group" aria-label="终端操作" hidden>
-    <button type="button" id="termMenuCopy" class="term-menu-item" data-action="copy" title="复制选中的文本">复制</button>
-    <button type="button" id="termMenuPaste" class="term-menu-item" data-action="paste" title="粘贴剪贴板内容到这个终端（等同 Ctrl+V）">粘贴</button>
-    <button type="button" id="termMenuCut" class="term-menu-item" data-action="cut" title="复制并清除选区（不会删除终端里的内容）">剪切</button>
-    <button type="button" id="termMenuSelectAll" class="term-menu-item" data-action="select-all" title="全选终端缓冲区中的文本">全选</button>
-    <button type="button" id="termMenuSearch" class="term-menu-item" data-action="search" title="搜索选中内容或整个会话（Ctrl+F）">搜索</button>
+    <button type="button" id="termMenuCopy" class="term-menu-item" data-action="copy" title="复制选中的文本"><span>复制</span><kbd class="term-menu-shortcut" data-shortcut></kbd></button>
+    <button type="button" id="termMenuPaste" class="term-menu-item" data-action="paste" title="粘贴剪贴板内容到这个终端"><span>粘贴</span><kbd class="term-menu-shortcut" data-shortcut></kbd></button>
+    <button type="button" id="termMenuCut" class="term-menu-item" data-action="cut" title="复制并清除选区（不会删除终端里的内容）"><span>剪切</span><kbd class="term-menu-shortcut" data-shortcut></kbd></button>
+    <button type="button" id="termMenuSelectAll" class="term-menu-item" data-action="select-all" title="全选终端缓冲区中的文本"><span>全选</span><kbd class="term-menu-shortcut" data-shortcut></kbd></button>
+    <button type="button" id="termMenuSearch" class="term-menu-item" data-action="search" title="搜索选中内容或整个会话"><span>搜索</span><kbd class="term-menu-shortcut" data-shortcut></kbd></button>
   </div>
 
   <datalist id="uiFontSuggestions">

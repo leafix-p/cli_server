@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeStorage } from "electron";
+import shortcutsCore, { type SessionMenuShortcutOverrides } from "../shared/session-shortcuts-core.cjs";
 import { LOCAL_PROFILE_ID, normalizeCloseAction, normalizeFontInput, normalizeOpacity, normalizeProfileInput, migrateLegacyOpacity, PREFS_SCHEMA_VERSION, type CloseAction, type RectLike } from "./shared";
 
 export interface StoredProfile {
@@ -40,6 +41,8 @@ export interface DesktopPrefs {
   uiFont?: string;
   /** 终端字体（字体名称或字体栈；空表示使用默认终端字体）。 */
   termFont?: string;
+  /** 会话右键菜单快捷键覆盖项；缺失字段跟随当前平台默认值，null 表示禁用。 */
+  sessionMenuShortcuts?: SessionMenuShortcutOverrides;
   closeAction: CloseAction;
   /** 主窗口不透明度百分比（20–100），默认 99。 */
   opacity: number;
@@ -107,6 +110,7 @@ export class DesktopStore {
       const active = typeof raw.activeProfileId === "string" && (raw.activeProfileId === LOCAL_PROFILE_ID || profiles.some((p) => p.id === raw.activeProfileId)) ? raw.activeProfileId : LOCAL_PROFILE_ID;
       const savedVersion = raw.version;
       this.migrated = savedVersion !== PREFS_SCHEMA_VERSION;
+      const sessionMenuShortcuts = shortcutsCore.normalizeOverrides(raw.sessionMenuShortcuts);
       return {
         version: PREFS_SCHEMA_VERSION,
         embeddedPort: typeof raw.embeddedPort === "number" && Number.isInteger(raw.embeddedPort) && raw.embeddedPort > 0 && raw.embeddedPort < 65536 ? raw.embeddedPort : undefined,
@@ -117,6 +121,7 @@ export class DesktopStore {
         theme: raw.theme === "light" || raw.theme === "dark" ? raw.theme : undefined,
         uiFont: normalizeFontInput(raw.uiFont) || undefined,
         termFont: normalizeFontInput(raw.termFont) || undefined,
+        sessionMenuShortcuts: Object.keys(sessionMenuShortcuts).length > 0 ? sessionMenuShortcuts : undefined,
         closeAction: normalizeCloseAction(raw.closeAction),
         opacity: migrateLegacyOpacity(raw.opacity, savedVersion),
       };

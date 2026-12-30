@@ -99,12 +99,14 @@ try {
   signFiles([builtInstaller]);
   const csc = path.join(process.env.WINDIR || "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
   const bootstrapSource = path.join(desktopDir, "launcher", "InstallerBootstrapper.cs");
+  const bootstrapManifest = path.join(desktopDir, "launcher", "InstallerBootstrapper.manifest");
   const bootstrapIcon = path.join(desktopDir, "assets", "icon.ico");
   const bootstrapExe = path.join(outDir, `cli-server-desktop-bootstrap-${version}-x64.exe`);
   if (!existsSync(csc)) throw new Error(`缺少 .NET Framework 4.x 编译器：${csc}`);
   if (!existsSync(bootstrapSource)) throw new Error(`缺少安装引导源文件：${bootstrapSource}`);
+  if (!existsSync(bootstrapManifest)) throw new Error(`缺少安装引导权限清单：${bootstrapManifest}`);
   console.log("→ 编译安装引导启动器并嵌入已签名的 NSIS 载荷…");
-  const compiled = spawnSync(csc, ["/nologo", "/target:winexe", "/platform:anycpu", "/optimize+", `/out:${bootstrapExe}`, `/win32icon:${bootstrapIcon}`, `/resource:${builtInstaller},cli-server-inner.bin`, "/reference:System.Windows.Forms.dll", bootstrapSource], { stdio: "inherit", windowsHide: true });
+  const compiled = spawnSync(csc, ["/nologo", "/target:winexe", "/platform:anycpu", "/optimize+", `/out:${bootstrapExe}`, `/win32icon:${bootstrapIcon}`, `/win32manifest:${bootstrapManifest}`, `/resource:${builtInstaller},cli-server-inner.bin`, "/reference:System.Windows.Forms.dll", bootstrapSource], { stdio: "inherit", windowsHide: true });
   if (compiled.error) throw compiled.error;
   if (compiled.status !== 0 || !existsSync(bootstrapExe)) throw new Error(`安装引导启动器编译失败（退出码 ${compiled.status}）`);
   copyFileSync(bootstrapExe, finalInstaller);

@@ -189,6 +189,7 @@ export function assertPackageInputs({ repoRoot, desktopDir, stage }) {
       path.join(repoRoot, "web"),
       path.join(repoRoot, "vite.config.ts"),
       path.join(desktopDir, "shared", "connections-core.js"),
+      path.join(desktopDir, "shared", "session-shortcuts-core.cjs"),
     ],
     buildFile: path.join(repoRoot, "public", "index.html"),
     hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",
@@ -201,7 +202,7 @@ export function assertPackageInputs({ repoRoot, desktopDir, stage }) {
   });
   assertFresh({
     label: "桌面端产物",
-    sources: [path.join(desktopDir, "src")],
+    sources: [path.join(desktopDir, "src"), path.join(desktopDir, "shared", "session-shortcuts-core.cjs")],
     buildFile: path.join(desktopDir, "dist", "main.js"),
     hint: "请先运行 npm run desktop:build，或直接运行 npm run desktop:release。",
   });
@@ -233,6 +234,7 @@ export function assertInstallerInputs({ repoRoot, desktopDir, prepackagedDir }) 
       path.join(repoRoot, "web"),
       path.join(repoRoot, "vite.config.ts"),
       path.join(desktopDir, "shared", "connections-core.js"),
+      path.join(desktopDir, "shared", "session-shortcuts-core.cjs"),
     ],
     buildFile: path.join(repoRoot, "public", "index.html"),
     hint: "请先运行 npm run desktop:assets，或直接运行 npm run desktop:release 完成整条同步链路。",

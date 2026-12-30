@@ -93,6 +93,18 @@ describe("policy 基础函数", () => {
     expect(effectiveWriterPolicy(s, cfg)).toBe("human-only");
   });
 
+  it("管理员终端强制 human-only，并对非 operator 完全隐藏", () => {
+    const cfg = config();
+    const reg = registry();
+    const s = reg.create({ id: "admin1", kind: "shell", params: { elevated: true, writerPolicy: "shared" }, createdBy: "operator" });
+    expect(effectiveWriterPolicy(s, cfg)).toBe("human-only");
+    expect(canSeeSession(staticOp, s.id, reg)).toBe(true);
+    expect(canSeeSession(staticAgent, s.id, reg)).toBe(false);
+    expect(canSeeSession(staticViewer, s.id, reg)).toBe(false);
+    expect(canSeeSession(agentConn({ role: "operator", scope: "all" }), s.id, reg)).toBe(false);
+    expect(catchErr(() => assertSessionVisible(staticAgent, s))?.code).toBe("SESSION_NOT_FOUND");
+  });
+
   it("isLiveSession / liveSessionCountForConnection 仅统计 starting|running|reconnecting 且归属匹配", () => {
     const reg = registry();
     const a = reg.create({

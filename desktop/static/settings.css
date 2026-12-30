@@ -1,14 +1,68 @@
+.settings-titlebar { display: none; }
+html.custom-titlebar .settings-titlebar {
+  position: relative;
+  z-index: 20;
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 148px 0 16px;
+  border-bottom: 1px solid var(--rail-border);
+  background: var(--rail-bg);
+  color: var(--rail-fg);
+  font: 500 12px/18px var(--font);
+  letter-spacing: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.settings-titlebar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 统一「设置」窗口：系统设置、默认工作目录与窗口透明度共用同一套桌面端颜色令牌、卡片和表单样式。 */
 body.settings-page .hero { padding: 40px 0 18px; }
-body.settings-page .content { gap: 12px; padding: 0 0 24px; }
+body.settings-page .content {
+  gap: 16px;
+  /* 设置主区向右延伸 20px 进入页面留白，让滚动条贴近窗口右缘；
+     右侧补偿内边距后卡片位置与宽度仍保持不变。 */
+  margin-right: -20px;
+  padding: 0 22px 24px 0;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+body.settings-page .settings-sidebar {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+/* 与终端统一：8px 可拖动区域、6px 圆角滑块，不显示上下箭头。 */
+body.settings-page .content::-webkit-scrollbar,
+body.settings-page .settings-sidebar::-webkit-scrollbar { width: 8px; height: 8px; }
+body.settings-page .content::-webkit-scrollbar-button,
+body.settings-page .settings-sidebar::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+body.settings-page .content::-webkit-scrollbar-thumb,
+body.settings-page .settings-sidebar::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: var(--scrollbar-thumb);
+  background-clip: content-box;
+}
+body.settings-page .content::-webkit-scrollbar-thumb:hover,
+body.settings-page .settings-sidebar::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); background-clip: content-box; }
+body.settings-page .content::-webkit-scrollbar-track,
+body.settings-page .content::-webkit-scrollbar-corner,
+body.settings-page .settings-sidebar::-webkit-scrollbar-track,
+body.settings-page .settings-sidebar::-webkit-scrollbar-corner { background: transparent; }
 body.settings-page .notice { margin: 0; }
 
 .pref-card {
   flex: none;
-  padding: 14px 16px 13px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   overflow: visible;
   transition: none;
 }
@@ -28,7 +82,7 @@ body.settings-page .notice { margin: 0; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--card-active);
@@ -55,7 +109,7 @@ body.settings-page .notice { margin: 0; }
   grid-template-columns: minmax(0, 1fr) 224px;
   align-items: center;
   gap: 16px;
-  padding: 10px 12px;
+  padding: 12px;
 }
 .font-row + .font-row { border-top: 1px solid var(--line); }
 .font-row-info { min-width: 0; }
@@ -79,7 +133,10 @@ body.settings-page .notice { margin: 0; }
   transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 .theme-switch:hover { border-color: var(--line-strong); color: var(--text); }
-.theme-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-halo), 0 0 0 1px var(--focus-ring);
+}
 .theme-switch-track {
   position: relative;
   flex: none;
@@ -164,7 +221,7 @@ body.settings-page .notice { margin: 0; }
   font: 600 15px/20px var(--mono);
   letter-spacing: -0.02em;
 }
-.opacity-control { display: flex; flex-direction: column; gap: 4px; padding: 0 2px 0 44px; }
+.opacity-control { display: flex; flex-direction: column; gap: 4px; padding: 0 12px; }
 .opacity-control input[type="range"] {
   width: 100%;
   height: 24px;
@@ -174,7 +231,7 @@ body.settings-page .notice { margin: 0; }
   background: transparent;
 }
 .opacity-control input[type="range"]:disabled { cursor: default; opacity: 0.55; }
-.opacity-control input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+.opacity-control input[type="range"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 6px; }
 .opacity-ticks {
   display: flex;
   justify-content: space-between;
@@ -229,13 +286,25 @@ body.settings-page .notice { margin: 0; }
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
   user-select: text;
 }
-.setting-select { padding-right: 8px; cursor: pointer; }
+.setting-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 16px 16px;
+  cursor: pointer;
+}
+.setting-select:hover:not(:disabled),
+.setting-text:hover:not(:disabled),
+.setting-number-input:hover:not(:disabled) { border-color: var(--line-strong); }
 html[data-theme="dark"] .setting-select { color-scheme: dark; }
 html[data-theme="light"] .setting-select { color-scheme: light; }
 .setting-select option { background: var(--card); color: var(--text); }
 .setting-select:focus-visible,
 .setting-text:focus-visible,
-.setting-number-input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.setting-number-input:focus-visible { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo), 0 0 0 1px var(--focus-ring); }
 .setting-select:disabled,
 .setting-text:disabled,
 .setting-number-input:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -268,7 +337,7 @@ html[data-theme="light"] .setting-select { color-scheme: light; }
 }
 .setting-toggle:checked { background: var(--accent); }
 .setting-toggle:checked::after { transform: translateX(14px); background: var(--accent-ink); }
-.setting-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.setting-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .setting-toggle:disabled { opacity: 0.55; cursor: default; }
 
 .pref-footer {
@@ -306,27 +375,33 @@ html[data-theme="light"] .setting-select { color-scheme: light; }
    设置窗口左侧导航侧栏：与主界面左侧导航栏同一套颜色令牌、品牌标与条目样式
    ========================================================================= */
 body.settings-page {
-  /* opencode 设置页：导航与页面同底色，仅选中项用 surface 层高亮 */
-  --rail-bg: #161616;
-  --rail-border: transparent;
-  --rail-fg: #aeaeae;
-  --rail-hover: #242424;
-  --rail-active: #3a3a3a;
-  --rail-active-fg: #fafafa;
-  --rail-icon: #808080;
+  --accent: #a2bcff;
+  --accent-soft: rgba(162, 188, 255, 0.12);
+  --accent-line: rgba(162, 188, 255, 0.36);
+  /* 与主界面会话侧栏共用同一套 rail 色阶；设置目录仍保持更紧凑的高度。 */
+  --rail-bg: #101010;
+  --rail-border: #232323;
+  --rail-fg: #dbdbdb;
+  --rail-hover: rgba(255, 255, 255, 0.06);
+  --rail-active: rgba(255, 255, 255, 0.1);
+  --rail-active-fg: #ffffff;
+  --rail-icon: #aeaeae;
   --rail-muted: #808080;
   --rail-brand-fg: #fafafa;
   --rail-brand-bg: #ededed;
   --rail-brand-ink: #161616;
 }
 html[data-theme="light"] body.settings-page {
-  --rail-bg: #ffffff;
-  --rail-border: transparent;
-  --rail-fg: #5c5c5c;
-  --rail-hover: #fafafa;
-  --rail-active: #eeeeee;
-  --rail-active-fg: #161616;
-  --rail-icon: #808080;
+  --accent: #7698fd;
+  --accent-soft: rgba(118, 152, 253, 0.12);
+  --accent-line: rgba(118, 152, 253, 0.36);
+  --rail-bg: #fafafa;
+  --rail-border: #e8e8e8;
+  --rail-fg: #3a3a3a;
+  --rail-hover: rgba(0, 0, 0, 0.04);
+  --rail-active: rgba(0, 0, 0, 0.08);
+  --rail-active-fg: #0a0a0a;
+  --rail-icon: #5c5c5c;
   --rail-muted: #808080;
   --rail-brand-fg: #171717;
   --rail-brand-bg: #171717;
@@ -337,23 +412,23 @@ html[data-theme="light"] body.settings-page {
 .settings-shell {
   flex: 1 1 auto;
   width: 100%;
-  max-width: 1056px;
-  margin: 0 auto;
-  padding: 0 24px;
-  gap: 28px;
+  max-width: none;
+  margin: 0;
+  padding: 0 24px 0 0;
+  gap: 24px;
   min-width: 0;
   min-height: 0;
   display: flex;
 }
 .settings-sidebar {
   flex: none;
-  width: 240px;
+  width: 272px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 40px 12px 32px 0;
-  background: transparent;
-  border-right: 0;
+  padding: 8px 6px 16px 8px;
+  background: var(--rail-bg);
+  border-right: 1px solid var(--rail-border);
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -361,20 +436,20 @@ html[data-theme="light"] body.settings-page {
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 .settings-nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 16px;
   width: 100%;
-  height: 28px;
-  padding: 0 6px;
+  height: 36px;
+  padding: 0 12px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--rail-fg);
-  font: 440 13px/16px var(--font);
+  font: 500 14px/20px var(--font);
   letter-spacing: 0;
   text-align: left;
   box-shadow: none;
@@ -391,7 +466,7 @@ html[data-theme="light"] body.settings-page {
   color: var(--rail-active-fg);
 }
 .settings-nav-item:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .settings-nav-item[hidden] {
@@ -401,8 +476,8 @@ html[data-theme="light"] body.settings-page {
   display: grid;
   place-items: center;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   color: var(--rail-icon);
 }
 .settings-nav-item:hover .settings-nav-icon,
@@ -411,8 +486,8 @@ html[data-theme="light"] body.settings-page {
 }
 .settings-nav-icon svg {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.6;
@@ -448,6 +523,9 @@ html[data-theme="light"] body.settings-page {
   display: flex;
   flex-direction: column;
   background: transparent;
+}
+.settings-main:focus {
+  outline: none;
 }
 body.settings-page .hero {
   padding: 40px 0 18px;
@@ -541,6 +619,113 @@ body.settings-page .hero-sub {
 .about-repo-text h3 { margin: 0; color: var(--text); font-size: 13px; line-height: 18px; font-weight: 600; }
 .about-repo-text p { margin: 2px 0 0; color: var(--text-2); font-size: 12px; line-height: 18px; }
 .about-repo-link { flex: none; height: 32px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; white-space: nowrap; }
+
+/* 会话右键菜单快捷键：与 Web 系统设置共用 shared/session-shortcuts-core.cjs 生成的 DOM。 */
+.settings-shortcuts-section .shortcut-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.shortcut-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.shortcut-settings-head > div { min-width: 0; }
+.shortcut-settings .settings-group-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.shortcut-settings .settings-group-desc {
+  margin: 3px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-active);
+  overflow: hidden;
+}
+.shortcut-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 286px;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
+.shortcut-row .setting-info { min-width: 0; }
+.shortcut-row .setting-label {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.shortcut-row .setting-desc {
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+.shortcut-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.shortcut-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: 500 12.5px/18px var(--font);
+  text-align: center;
+  outline: none;
+  cursor: pointer;
+}
+.shortcut-input.is-recording,
+.shortcut-input:focus-visible {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-halo), 0 0 0 1px var(--focus-ring);
+}
+.shortcut-input.is-recording { color: var(--text-2); }
+.shortcut-reset {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: 500 12px/16px var(--font);
+  cursor: pointer;
+}
+.shortcut-reset:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
+.shortcut-reset:disabled { opacity: 0.4; cursor: default; }
+.shortcut-status {
+  min-height: 18px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+.shortcut-status[data-state="error"] { color: var(--danger); }
+.shortcut-status[data-state="ok"] { color: var(--good, var(--accent)); }
+.shortcut-status[data-state="warning"] { color: var(--warn, var(--text-2)); }
 [data-settings-section] {
   scroll-margin-top: 8px;
 }

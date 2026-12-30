@@ -10,11 +10,12 @@ import { resolveLanUrl } from "../network";
 import type { ReconfigureRequest, SessionService } from "../service";
 import { newToken } from "../../config";
 import { isEncoding } from "../../core/types";
-import { listShells } from "../../core/shells";
+import { listShells, resolveShellIdentity, shellKindForCommand, wslDistributionFromArgs, type ShellIdentity } from "../../core/shells";
 import type { EventHub } from "../events";
 import {
   assertCanDeleteSession,
   assertSessionVisible,
+  canUseElevatedTerminal,
   canSeeSession,
   createdByFieldsFor,
   effectiveWriterPolicy,
@@ -34,6 +35,21 @@ export interface SessionRouteCtx {
 
 const MCP_ROLES: readonly Role[] = ["viewer", "agent", "operator"];
 
+/** 会话的终端身份只用于显示：成功时给出实际可执行文件，路径已失效时仍保留可识别的预设类别。 */
+function shellIdentityFor(session: Session, config?: AppConfig): ShellIdentity | null {
+  if (session.kind !== "shell") return null;
+  const rawShell = typeof session.params.shell === "string" ? session.params.shell : undefined;
+  const rawArgs = Array.isArray(session.params.args) ? session.params.args.filter((value): value is string => typeof value === "string") : [];
+  try {
+    return resolveShellIdentity(rawShell, rawArgs, config?.shell.default);
+  } catch {
+    const command = rawShell ?? config?.shell.default ?? "";
+    const kind = shellKindForCommand(command, command);
+    const distribution = kind === "wsl" ? wslDistributionFromArgs(rawArgs) : undefined;
+    return { kind, command, ...(distribution ? { distribution } : {}) };
+  }
+}
+
 /** 增强的会话视图（旧字段只增不改；writerPolicy/lease 需要 config/leases 上下文）。 */
 export function view(session: Session, config?: AppConfig, leases?: LeaseManager) {
   const rawPolicy = session.params.writerPolicy;
@@ -51,6 +67,8 @@ export function view(session: Session, config?: AppConfig, leases?: LeaseManager
     next: session.next,
     createdBy: session.createdBy,
     params: session.params,
+    /** 终端程序的可识别身份；串口会话为 null。只增字段，旧客户端可忽略。 */
+    shell: shellIdentityFor(session, config),
     createdAt: session.createdAt,
     lastActivityAt: session.lastActivityAt,
     lastOutputAt: session.lastOutputAt,
@@ -214,7 +232,10 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
 
   const lookupVisible = (identity: Identity, id: string): Session => {
     const session = registry.get(id);
-    if (!session) throw new AppError("SESSION_NOT_FOUND", id);
+    // 管理员终端对非 operator 完全隐藏，避免泄露标题/输出或成为低权限智能体的提权入口。
+    if (!session || (session.params.elevated === true && !canUseElevatedTerminal(identity))) {
+      throw new AppError("SESSION_NOT_FOUND", id);
+    }
     assertSessionVisible(identity, session);
     return session;
   };
@@ -236,6 +257,7 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     const identity = auth.requireRead(req);
     const list = registry
       .list()
+      .filter((s) => s.params.elevated !== true || canUseElevatedTerminal(identity))
       .filter((s) => canSeeSession(identity, s.id, registry))
       .map((s) => view(s, config, leases));
     return { sessions: list };
@@ -256,6 +278,17 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     }
     if (body.writerPolicy !== undefined && !isWriterPolicy(body.writerPolicy)) {
       throw new AppError("BAD_REQUEST", "writerPolicy must be shared, exclusive-lease, or human-only");
+    }
+    if (body.elevated !== undefined && typeof body.elevated !== "boolean") {
+      throw new AppError("BAD_REQUEST", "elevated must be a boolean");
+    }
+    if (body.elevated === true) {
+      if (kind !== "shell") throw new AppError("BAD_REQUEST", "只有终端会话可以以管理员身份启动");
+      if (!canUseElevatedTerminal(identity)) throw new AppError("FORBIDDEN", "只有 operator 静态凭据可以创建管理员终端");
+      if (process.platform !== "win32") throw new AppError("BAD_REQUEST", "管理员终端目前仅支持 Windows");
+      if (body.writerPolicy !== undefined && body.writerPolicy !== "human-only") {
+        throw new AppError("BAD_REQUEST", "管理员终端必须使用 human-only 写策略");
+      }
     }
     const name = body.name === undefined ? undefined : validateSessionName(body.name);
     if (body.encoding !== undefined && !isEncoding(body.encoding)) {
@@ -301,7 +334,7 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
       const session = await sessions.create({
         kind,
         name,
-        params: body,
+        params: body.elevated === true ? { ...body, writerPolicy: "human-only" } : body,
         createdBy: owner.createdBy,
         createdByActor: owner.createdByActor,
         createdByConnectionId: owner.createdByConnectionId,
@@ -349,6 +382,9 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     }
     const { id } = req.params as { id: string };
     const session = lookupVisible(identity, id);
+    if (session.params.elevated === true) {
+      throw new AppError("FORBIDDEN", "管理员终端不提供 MCP 接入，避免把高权限会话交给智能体");
+    }
     return mcpInfoFor(req, identity, session, config, mcpConnections, leases);
   });
 
@@ -365,7 +401,11 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     }
     const { id } = req.params as { id: string };
     const session = lookupVisible(identity, id);
+    if (session.params.elevated === true) {
+      throw new AppError("FORBIDDEN", "管理员终端不提供 MCP 接入，避免把高权限会话交给智能体");
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
+
     const raw = body.role ?? body.permission;
     if (typeof raw !== "string" || !(MCP_ROLES as readonly string[]).includes(raw)) {
       throw new AppError("BAD_REQUEST", "role must be viewer, agent, or operator");
@@ -402,6 +442,13 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     const session = lookupVisible(identity, id);
     const body = (req.body ?? {}) as Record<string, unknown>;
 
+    if (body.elevated !== undefined) {
+      if (typeof body.elevated !== "boolean") throw new AppError("BAD_REQUEST", "elevated must be a boolean");
+      if (session.kind !== "shell") throw new AppError("BAD_REQUEST", "只有终端会话可以修改管理员启动选项");
+      if (!canUseElevatedTerminal(identity)) throw new AppError("FORBIDDEN", "只有 operator 静态凭据可以修改管理员启动选项");
+      if (body.elevated && process.platform !== "win32") throw new AppError("BAD_REQUEST", "管理员终端目前仅支持 Windows");
+    }
+
     // writerPolicy 严格校验：出现且非合法枚举（含 null/数字等）→400，合法则写入 params 立即生效。
     let newWriterPolicy: string | undefined;
     if (body.writerPolicy !== undefined) {
@@ -412,6 +459,10 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
         throw new AppError("FORBIDDEN", "only operator may change writerPolicy");
       }
       newWriterPolicy = body.writerPolicy;
+    }
+    const effectiveElevated = body.elevated === true || (body.elevated === undefined && session.params.elevated === true);
+    if (newWriterPolicy !== undefined && effectiveElevated && newWriterPolicy !== "human-only") {
+      throw new AppError("BAD_REQUEST", "管理员终端必须使用 human-only 写策略");
     }
 
     const patch: ReconfigureRequest = {};
@@ -440,6 +491,10 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
     Object.assign(patch, serialParams);
     const args = parseShellArgs(body.args);
     if (args !== undefined) patch.args = args;
+    if (body.elevated !== undefined) patch.elevated = body.elevated;
+
+    // 提权前立即撤销该会话旧 MCP 凭据，避免普通会话时期签发的 operator token 绕过管理员会话隔离。
+    if (body.elevated === true) mcpConnections.remove(id);
 
     const oldName = session.name ?? null;
     if (sessions.reconfigure) await sessions.reconfigure(session, patch, identity.actor);
@@ -473,6 +528,7 @@ export function registerSessionRoutes(app: FastifyInstance, ctx: SessionRouteCtx
       if (patch.shell !== undefined) changes.push("shell");
       if (patch.cwd !== undefined) changes.push("cwd");
       if (patch.args !== undefined) changes.push("args");
+      if (patch.elevated !== undefined) changes.push("elevated");
     }
     if (newWriterPolicy !== undefined) changes.push("writerPolicy");
     if (changes.length > 0) {

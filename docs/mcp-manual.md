@@ -521,6 +521,7 @@ stdio 写法用 `"command"` + `"args"`（同 4.4，不含 `type`）。保存后�
 ```
 
 - `shell` 可省略（用 broker 配置的默认终端：Windows 为 powershell，Linux 为 bash），也可填预设 `powershell/pwsh/cmd/bash/wsl` 或可执行路径；`args` 传启动参数，`cols/rows` 省略为 120/30。
+- 管理员终端（`elevated:true`）仅由本机桌面端 operator 创建和管理，强制 `human-only`、对非 operator 隐藏且禁止 MCP 接入；MCP 工具不能用它提权，也不能读取、写入或重配这类会话。
 - `reuse:true` 仅对串口 `path` 生效：同一设备已有会话且调用者可见时复用并返回已有会话，不占新配额；终端每次新建。
 - 返回的会话 JSON 包含新 `id`。**创建成功后立即记住返回的 `id`**，不要假设 id 固定、不要复用已关闭会话；之后显式传 `id` 操作它；新会话不会变成 stdio 默认会话。
 - 串口细参数可直接在创建时传：`dataBits`（5/6/7/8，默认 8）、`stopBits`（1/2，默认 1）、`parity`（none/even/odd/mark/space，默认 none）、`rtscts`（默认 false）；`encoding`（utf8/gbk/binary）与创建时 `writerPolicy`（shared/exclusive-lease/human-only）同样可直接传。

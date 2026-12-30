@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { SessionMenuShortcutMap } from "../shared/session-shortcuts-core.cjs";
 
 /**
  * 主窗口（以及加载中的错误页）的预加载脚本。
@@ -22,6 +23,9 @@ ipcRenderer.on("desktop:before-quit", () => {
 const api = {
   /** Web 控制台启动时向主进程取当前连接的地址、token 与展示信息（只在内存里用，不写 localStorage） */
   getBootstrap: (): Promise<unknown> => ipcRenderer.invoke("desktop:bootstrap"),
+  /** 读取本机终端程序的真实图标；找不到时返回 null，由页面保留预置图标 */
+  getTerminalIcon: (request: { kind: string; command?: string; distribution?: string }): Promise<string | null> =>
+    ipcRenderer.invoke("desktop:terminal-icon", request),
   /** 打开「连接」管理窗口（本地引擎 / 远程服务） */
   openConnections: (): Promise<void> => ipcRenderer.invoke("desktop:open-connections"),
   /** 旧版原生应用菜单弹出（标题栏的菜单按钮；页面优先使用自绘菜单 getAppMenu/runAppMenuAction） */
@@ -54,6 +58,17 @@ const api = {
     };
     ipcRenderer.on("desktop:fonts-changed", listener);
     return () => ipcRenderer.removeListener("desktop:fonts-changed", listener);
+  },
+  /** 保存会话右键菜单快捷键；主进程校验并持久化后广播给主窗口 */
+  setSessionMenuShortcuts: (bindings: SessionMenuShortcutMap): Promise<unknown> =>
+    ipcRenderer.invoke("desktop:set-session-menu-shortcuts", bindings),
+  /** 监听独立设置窗口修改的会话菜单快捷键；返回取消监听的函数 */
+  onSessionMenuShortcutsChanged: (callback: (bindings: SessionMenuShortcutMap) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, bindings: unknown) => {
+      if (bindings && typeof bindings === "object") callback(bindings as SessionMenuShortcutMap);
+    };
+    ipcRenderer.on("desktop:session-menu-shortcuts-changed", listener);
+    return () => ipcRenderer.removeListener("desktop:session-menu-shortcuts-changed", listener);
   },
   /** 同步当前活动会话的实时窗口标题（会话名称 + 终端 OSC 0/2 窗口标题），用于原生窗口标题 */
   setWindowTitle: (title: string): void => ipcRenderer.send("desktop:set-title", title),

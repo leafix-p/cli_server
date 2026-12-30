@@ -17,6 +17,14 @@ export interface ShellCandidate {
 }
 
 export type PowerShellFamily = "powershell" | "pwsh";
+export type ShellIconKind = "powershell" | "pwsh" | "cmd" | "bash" | "wsl" | "sh" | "zsh" | "custom";
+
+/** 会话视图公开的已解析终端信息，供客户端按实际程序或 WSL 发行版选择图标。 */
+export interface ShellIdentity {
+  kind: ShellIconKind;
+  command: string;
+  distribution?: string;
+}
 
 /**
  * 判断命令是否为 Windows 上的 PowerShell（Windows PowerShell 5.1 的 powershell.exe 或 PowerShell 7 的 pwsh.exe）。
@@ -28,6 +36,63 @@ export function powershellFamily(command: string, platform: NodeJS.Platform = pr
   if (base === "powershell.exe" || base === "powershell") return "powershell";
   if (base === "pwsh.exe" || base === "pwsh") return "pwsh";
   return null;
+}
+
+/** 从 WSL 启动参数中提取明确选择的发行版；未指定时由 wsl.exe 使用系统默认发行版。 */
+export function wslDistributionFromArgs(args: readonly string[] | undefined): string | undefined {
+  if (!args) return undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]?.trim();
+    if (!token) continue;
+    const lower = token.toLowerCase();
+    if (lower === "--" || lower === "-e" || lower === "--exec") return undefined;
+    if (lower === "-d" || lower === "--distribution" || lower === "--distro") {
+      const value = args[i + 1]?.trim();
+      if (value && !value.startsWith("-")) return value.replace(/^"(.*)"$/, "$1").slice(0, 120);
+      continue;
+    }
+    for (const prefix of ["-d=", "--distribution=", "--distro=", "--distribution:"]) {
+      if (!lower.startsWith(prefix)) continue;
+      const value = token.slice(prefix.length).trim().replace(/^"(.*)"$/, "$1");
+      if (value) return value.slice(0, 120);
+    }
+  }
+  return undefined;
+}
+
+/** 根据已解析的可执行文件和预设名归类图标来源；未知程序保留 custom。 */
+export function shellKindForCommand(command: string, preset?: string): ShellIconKind {
+  const cleaned = command.trim().replace(/^"|"$/g, "");
+  const base = cleaned.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+  if (base === "powershell.exe" || base === "powershell") return "powershell";
+  if (base === "pwsh.exe" || base === "pwsh") return "pwsh";
+  if (base === "cmd.exe" || base === "cmd") return "cmd";
+  if (base === "bash.exe" || base === "bash" || base === "git-bash.exe") return "bash";
+  if (base === "wsl.exe" || base === "wsl") return "wsl";
+  if (base === "sh" || base === "sh.exe") return "sh";
+  if (base === "zsh" || base === "zsh.exe") return "zsh";
+  const normalizedPreset = preset?.trim().toLowerCase();
+  if (normalizedPreset === "powershell") return "powershell";
+  if (normalizedPreset === "pwsh") return "pwsh";
+  if (normalizedPreset === "cmd") return "cmd";
+  if (normalizedPreset === "bash") return "bash";
+  if (normalizedPreset === "wsl") return "wsl";
+  if (normalizedPreset === "sh") return "sh";
+  if (normalizedPreset === "zsh") return "zsh";
+  return "custom";
+}
+
+export function describeShell(spec: ShellSpec, args: readonly string[] = []): ShellIdentity {
+  const kind = shellKindForCommand(spec.command, spec.preset);
+  if (kind !== "wsl") return { kind, command: spec.command };
+  const distribution = wslDistributionFromArgs(args);
+  return { kind, command: spec.command, ...(distribution ? { distribution } : {}) };
+}
+
+/** 解析终端预设与参数并返回可供客户端选图标的描述；解析失败时抛出与启动阶段一致的错误。 */
+export function resolveShellIdentity(input?: string, args?: readonly string[], fallback?: string): ShellIdentity {
+  const spec = resolveShell(input, fallback);
+  return describeShell(spec, args ?? []);
 }
 
 /**

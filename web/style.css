@@ -72,7 +72,7 @@
   --color-seg-inactive-text: #aeaeae;
   --color-code-bg: #101010;
   --color-code-text: #fafafa;
-  --color-term-bg: #101010;
+  --color-term-bg: #1c1c1c;
   --color-term-bar-bg: #1c1c1c;
   --color-term-text: #fafafa;
 
@@ -688,9 +688,9 @@ select option {
 
 .baud-picker {
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
-  gap: 8px;
+  gap: 12px;
 }
 
 .baud-part {
@@ -704,7 +704,7 @@ select option {
 .param-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px 12px;
 }
 
 .param-grid .field {
@@ -721,6 +721,57 @@ select option {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.elevated-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-muted);
+  cursor: pointer;
+}
+
+.elevated-option[hidden] {
+  display: none;
+}
+
+.elevated-option input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--color-border-focus);
+  cursor: pointer;
+}
+
+.elevated-option input:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.elevated-option input:disabled {
+  cursor: not-allowed;
+}
+
+.elevated-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.elevated-option strong {
+  color: var(--color-text);
+  font: 600 13px/18px var(--font-ui);
+}
+
+.elevated-option small {
+  color: var(--color-text-tertiary);
+  font: 440 12px/18px var(--font-ui);
 }
 
 #shellCustomFields[hidden] {
@@ -1121,14 +1172,36 @@ aside li[data-output="1"]::before {
 }
 
 aside li .session-label {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
   min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  letter-spacing: 0;
+}
+
+aside li .session-name,
+aside li .session-window-title {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--color-text);
-  font: 400 14px/20px var(--font-ui);
-  letter-spacing: 0;
+}
+
+aside li .session-name {
+  font: 600 14px/19px var(--font-ui);
+}
+
+aside li .session-window-title {
+  color: var(--color-text-tertiary);
+  font: 440 11px/16px var(--font-ui);
+}
+
+aside li .session-window-title[hidden] {
+  display: none;
 }
 
 .state {
@@ -1150,8 +1223,12 @@ aside li.active:hover {
   box-shadow: none;
 }
 
-aside li.active .session-label {
+aside li.active .session-name {
   color: var(--color-text-strong);
+}
+
+aside li.active .session-window-title {
+  color: var(--color-text-secondary);
 }
 
 aside li.active .state {
@@ -1458,6 +1535,30 @@ body.authed .term-search-btn:disabled {
 
 .xterm .xterm-viewport {
   background-color: transparent !important;
+  /* xterm 6 已由 .xterm-scrollable-element 接管滚动；遗留的 viewport 只需保留占位语义，
+     不能再以 overflow-y: scroll 生成第二条带上下箭头的原生滚动条。 */
+  overflow: hidden !important;
+  scrollbar-width: none;
+}
+
+.xterm .xterm-viewport::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 只保留 xterm 自绘滚动条：8px 可拖动区域，中间绘制 6px 圆角滑块，不显示箭头。 */
+.xterm .xterm-scrollable-element > .scrollbar.vertical {
+  /* 滚动条默认贴着文字内容区右缘，而 .xterm 右侧还有 20px 终端留白；
+     向右移入留白区，使滚动条与面板边缘保持 4px 间距。 */
+  right: -16px !important;
+  width: 8px !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 1px !important;
+  width: 6px !important;
+  border-radius: 999px;
 }
 
 /* 终端选区浮动菜单：body 顶层 + fixed，脱离终端面板的 overflow 裁剪 */
@@ -1469,7 +1570,7 @@ body.authed .term-search-btn:disabled {
   flex-direction: column;
   align-items: stretch;
   gap: 0;
-  min-width: 160px;
+  min-width: 220px;
   max-width: calc(100vw - 16px);
   padding: 2px;
   border: 0;
@@ -1484,7 +1585,8 @@ body.authed .term-search-btn:disabled {
 .term-menu-item {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
+  gap: 24px;
   flex: none;
   width: 100%;
   height: 28px;
@@ -1499,6 +1601,18 @@ body.authed .term-search-btn:disabled {
   text-align: left;
   white-space: nowrap;
   transform: none;
+}
+
+.term-menu-shortcut {
+  flex: none;
+  margin-left: auto;
+  color: var(--menu-text-muted, var(--color-text-tertiary));
+  font: 500 11px/16px var(--font-ui);
+  letter-spacing: 0;
+}
+
+.term-menu-shortcut[hidden] {
+  display: none;
 }
 
 .term-menu-item:hover:not(:disabled) {
@@ -1788,7 +1902,7 @@ dialog.sheet.cwd-sheet {
 .sheet-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   max-height: calc(100vh - 48px);
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
@@ -1815,7 +1929,7 @@ dialog.sheet.cwd-sheet {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 2px;
+  padding-top: 0;
 }
 
 .sheet-note {
@@ -2915,6 +3029,39 @@ button.ui-select-trigger:disabled {
   white-space: nowrap;
 }
 
+.ui-select-leading-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--menu-icon);
+}
+
+.ui-select-leading-icon[hidden] {
+  display: none;
+}
+
+.ui-select-leading-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ui-select-leading-icon img,
+.ui-select-option-icon img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
 .ui-select-chevrons {
   display: grid;
   place-items: center;
@@ -3043,6 +3190,10 @@ button.ui-select-trigger:hover .ui-select-chevrons {
   width: 16px;
   height: 16px;
   color: var(--menu-icon);
+}
+
+.ui-select-option-icon[hidden] {
+  display: none;
 }
 
 .ui-select-option-icon svg {
@@ -3197,6 +3348,58 @@ button.ui-select-trigger:hover .ui-select-chevrons {
   --auth-pressed-bg: #171717;
   --auth-pressed-hover: #303030;
   --auth-pressed-fg: #ffffff;
+}
+
+.sidebar-resizer {
+  display: none;
+}
+
+@media (min-width: 721px) {
+  body.authed .sidebar-resizer {
+    position: fixed;
+    top: var(--auth-rail-top);
+    bottom: calc(var(--auth-rail-foot) + var(--auth-rail-tools));
+    left: calc(var(--auth-rail-w) - 5px);
+    z-index: 35;
+    display: block;
+    width: 10px;
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+
+  body.authed .sidebar-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 2px;
+    border-radius: 1px;
+    background: transparent;
+    transition: background-color var(--duration-fast) var(--ease);
+  }
+
+  body.authed .sidebar-resizer:hover::after,
+  body.authed .sidebar-resizer:focus-visible::after,
+  body.sidebar-resizing .sidebar-resizer::after {
+    background: var(--color-border-focus);
+  }
+
+  body.sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  html.sidebar-collapsed body.authed {
+    padding-left: 0;
+  }
+
+  html.sidebar-collapsed body.authed > header,
+  html.sidebar-collapsed body.authed aside,
+  html.sidebar-collapsed body.authed .sidebar-resizer {
+    display: none !important;
+  }
 }
 
 /* -------- 桌面端：信息架构向实拍对齐——全高导航栏 + 身份区 + 大圆角工作台 -------- */
@@ -3446,9 +3649,9 @@ body.authed #sessionList:empty::after {
 body.authed aside li {
   position: relative;
   gap: 6px;
-  min-height: 36px;
-  height: 36px;
-  padding: 0 4px 0 12px;
+  min-height: 46px;
+  height: auto;
+  padding: 5px 4px 5px 12px;
   border-radius: var(--radius-md);
   background-color: transparent;
   transition: background-color var(--duration-fast) var(--ease);
@@ -3496,21 +3699,40 @@ body.authed aside li.active:focus-visible {
   stroke-linejoin: round;
 }
 
+.session-icon img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
 body.authed aside li .session-label {
   order: 2;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--auth-nav-fg);
-  font: 500 14px/20px var(--font-ui);
   letter-spacing: 0;
 }
 
 body.authed aside li.active .session-icon,
-body.authed aside li.active .session-label {
+body.authed aside li.active .session-name {
   color: var(--auth-nav-active-fg);
+}
+
+body.authed aside li .session-name {
+  font-weight: 600;
+}
+
+body.authed aside li .session-window-title {
+  color: var(--auth-nav-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+body.authed aside li.active .session-window-title {
+  color: var(--auth-nav-active-fg);
+  opacity: 0.72;
 }
 
 /* 状态保留颜色 + 文本双重编码：运行文本留给 title 与读屏，视觉收成行尾状态点 */
@@ -3608,7 +3830,7 @@ body.authed .tab {
 
 body.authed .term-bar {
   background-color: var(--auth-panel-bg);
-  border-bottom-color: var(--auth-panel-divider);
+  border-bottom-color: transparent;
 }
 
 body.authed .term-title {
@@ -3697,8 +3919,8 @@ body.authed .empty-guide-eyebrow {
     padding: 12px 14px 12px;
   }
 
-  body.authed aside li .session-label {
-    font-weight: 400;
+  body.authed aside li .session-name {
+    font-weight: 600;
   }
 }
 
@@ -4177,6 +4399,70 @@ dialog.sheet.settings-sheet {
   opacity: 0.5;
 }
 
+/* 会话右键菜单快捷键：设置在 Web 系统设置与桌面独立设置窗口复用同一套结构 */
+.shortcut-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.shortcut-settings-head > div {
+  min-width: 0;
+}
+.shortcut-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  width: var(--setting-control-w);
+}
+.shortcut-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  font-family: var(--font-ui);
+  text-align: center;
+  cursor: pointer;
+}
+.shortcut-input.is-recording {
+  border-color: var(--color-border-focus);
+  color: var(--color-text-secondary);
+  box-shadow: 0 0 0 3px var(--color-focus-halo);
+}
+.shortcut-reset {
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: 500 12px/16px var(--font-ui);
+  cursor: pointer;
+}
+.shortcut-reset:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+.shortcut-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.shortcut-status {
+  min-height: 18px;
+  color: var(--color-text-tertiary);
+  font: 440 12px/18px var(--font-ui);
+}
+.shortcut-status[data-state="error"] {
+  color: var(--color-danger);
+}
+.shortcut-status[data-state="ok"] {
+  color: var(--color-success);
+}
+.shortcut-status[data-state="warning"] {
+  color: var(--color-warn);
+}
+
 /* 布尔开关：opencode 桌面端紧凑拨动开关（32×18，开启为强调色） */
 .setting-toggle {
   display: inline-flex;
@@ -4340,6 +4626,14 @@ dialog.sheet.settings-sheet {
   .setting-text-input,
   .setting-number {
     width: 100%;
+  }
+
+  .shortcut-controls {
+    width: 100%;
+  }
+
+  .setting-control.shortcut-input {
+    width: auto;
   }
 
   .setting-number .setting-number-input {
@@ -6089,6 +6383,18 @@ html.desktop-shell .desktop-title-icon svg {
   flex: none;
   width: 18px;
   height: 18px;
+}
+
+html.desktop-shell body:not(.authed) #desktopSidebarToggle {
+  display: none !important;
+}
+
+html.desktop-shell .sidebar-toggle-icon {
+  transition: transform var(--duration) var(--ease);
+}
+
+html.sidebar-collapsed .sidebar-toggle-icon {
+  transform: rotate(180deg);
 }
 
 html.desktop-shell #desktopTheme svg {

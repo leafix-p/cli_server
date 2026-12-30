@@ -27,9 +27,9 @@
 
 ### 安装版（Windows 10/11 x64，推荐）
 
-从 [Releases](https://github.com/leafix-p/cli_server/releases) 下载 `cli-server-desktop-setup-0.1.3-x64.exe`，双击进入安装向导。默认按当前用户安装到 `%LOCALAPPDATA%\Programs\cli-server-desktop`（可选安装目录），不需要管理员权限；创建桌面与开始菜单快捷方式，完成后可直接启动。安装向导与卸载器由 electron-builder 的 NSIS 目标生成，安装包约 158.5 MiB，内含与便携目录相同的 Electron/Node 运行时、内嵌 broker 与桌面渲染器，无需另装 Node.js、无需联网。
+从 [Releases](https://github.com/leafix-p/cli_server/releases) 下载 `cli-server-desktop-setup-0.1.3-x64.exe`，双击后先确认 Windows UAC，再进入安装向导。外层安装引导器的 manifest 使用 `requireAdministrator`，以便可靠关闭可能从管理员终端或提权向导启动的旧 CLI Server，并支持写入受保护的安装目录；默认仍按当前用户安装到 `%LOCALAPPDATA%\Programs\cli-server-desktop`（可选安装目录），安装后的 CLI Server 日常运行不需要管理员权限。安装器创建桌面与开始菜单快捷方式，完成后可直接启动。安装向导与卸载器由 electron-builder 的 NSIS 目标生成，安装包约 158.5 MiB，内含与便携目录相同的 Electron/Node 运行时、内嵌 broker 与桌面渲染器，无需另装 Node.js、无需联网。
 
-- **安装前检查并关闭运行中的程序**：自举安装器启动时检测正在运行的 `cli-server-desktop.exe` / `cli-server-runtime.exe`（含 Electron 子进程与托盘实例）。检测到后交互模式先提示确认：点击「确定」后先请求现有桌面端优雅退出——若运行中版本支持 `--quit-request`，安装器直接启动 `cli-server-runtime.exe --quit-request` 发送第二实例退出请求，由运行中的桌面端执行正常 `app.quit()`（停止内嵌引擎、保存窗口状态、销毁托盘）；若为不支持退出请求的旧版本，安装器读取其 `resources/app.asar` 确认能力后向旧版本主窗口发送 `WM_CLOSE` 关闭窗口请求。等待优雅退出超时（支持退出请求的版本最多 10 秒，旧版本 2 秒）后，安装器先通过 Windows Restart Manager 对安装目录中的 launcher、runtime 与内嵌 `node.exe` 执行强制关闭，覆盖线程已挂起、无法读取映像路径或拒绝退出的残留进程，再以 `taskkill /T /F` 与 `Process.Kill()` 兜底，然后继续安装；只有所有方式仍失败（例如权限不足、进程受保护）时才提示手动退出后点「重试」或取消。静默安装（`/S`）自动走同样的关闭流程，强制结束仍失败时返回非零退出码并中止安装。安装成功后由 NSIS 完成页提示，外层引导器不会再次弹出“安装完成”消息。`--quit-request` 在桌面端启动最早期处理，不会探测或创建数据目录、不会启动窗口与引擎，即使数据目录不可写也能安静退出。
+- **安装前检查并关闭运行中的程序**：自举安装器先以管理员权限启动，再检测正在运行的 `cli-server-desktop.exe` / `cli-server-runtime.exe`（含 Electron 子进程与托盘实例）。检测到后交互模式先提示确认：点击「确定」后先请求现有桌面端优雅退出——若运行中版本支持 `--quit-request`，安装器直接启动 `cli-server-runtime.exe --quit-request` 发送第二实例退出请求，由运行中的桌面端执行正常 `app.quit()`（停止内嵌引擎、保存窗口状态、销毁托盘）；若为不支持退出请求的旧版本，安装器读取其 `resources/app.asar` 确认能力后向旧版本主窗口发送 `WM_CLOSE` 关闭窗口请求。等待优雅退出超时（支持退出请求的版本最多 10 秒，旧版本 2 秒）后，安装器先通过 Windows Restart Manager 对安装目录中的 launcher、runtime 与内嵌 `node.exe` 执行强制关闭，覆盖线程已挂起、无法读取映像路径或拒绝退出的残留进程，再以 `taskkill /T /F` 与 `Process.Kill()` 兜底，然后继续安装；只有所有方式仍失败（例如进程受其他账户或安全软件保护）时才提示手动退出后点「重试」或取消。静默安装（`/S`）自动走同样的关闭流程，强制结束仍失败时返回非零退出码并中止安装。安装成功后由 NSIS 完成页提示，外层引导器不会再次弹出“安装完成”消息。`--quit-request` 在桌面端启动最早期处理，不会探测或创建数据目录、不会启动窗口与引擎，即使数据目录不可写也能安静退出。
 
 安装版的数据固定保存在用户目录，不随安装位置或版本变化：
 
@@ -81,7 +81,7 @@
 
 **v0.2.5 应用内窗口与界面同步（Windows x64 安装版 / 便携版）**：
 
-- **应用内会话式窗口**：桌面端把添加会话、MCP 连接、系统设置、智能体接入、确认、实时保存提示与关于放进工作区内的非模态会话式窗口：带标题栏和关闭按钮，可与终端会话标签互相切换；`Esc`、标题栏关闭或内容里的关闭按钮都会关闭并回到之前使用的终端/窗口。**会话设置是例外**：编辑已打开会话时以页面顶层模态弹窗（`showModal`，带遮罩）覆盖在当前终端/窗口上方，不切走当前会话；其内部的工作目录选择器也作为上层模态弹窗，关闭后回到会话设置弹窗。关闭运行中会话的二次确认同样使用顶层模态弹窗。
+- **应用内窗口与会话表单**：桌面端把连接管理、MCP 连接、系统设置、智能体接入、确认、实时保存提示与关于放进工作区内的非模态会话式窗口；添加和编辑会话现在统一为页面顶层模态弹窗（`showModal`，带遮罩），复用同一套表单与窗口外观，不切走当前终端。目录选择器叠在会话弹窗上方，Esc 按层关闭；关闭运行中会话的二次确认同样使用顶层模态弹窗。
 - **侧栏工具入口**：侧栏「智能体接入」下方新增工具入口，可固定/取消固定系统设置、关于、MCP 连接、会话设置（`localStorage` 键 `ttyhub.sidebar.pinned`）；未固定的收在「更多」中，未固定但已打开的窗口会临时列出，关闭后自动收起。（当前版本 MCP 连接已改为仅由会话卡片的「MCP」按钮按会话打开，见上文 v0.1.2。）
 - **Web 与桌面端同步发布**：v0.2.4 的安装包在 Web 改动之前构建，未包含上述新界面；v0.2.5 重新构建并打包全部 Web 产物到桌面端便携目录与安装版，并新增 `npm run desktop:release` 一键同步发布与打包前的新鲜度校验（见下文「重新打包 Windows 便携版与安装版」）。
 - **版本号与产物**：桌面端版本升级为 0.2.5，详细变更与 SHA256 见该版本发布产物中的 `RELEASE-NOTES.md`。
@@ -112,8 +112,10 @@
 **v0.2.1 修复**（v0.2.0 用户请换用 v0.2.1 或更新的版本并重新创建 PowerShell 会话）：
 
 - Windows PowerShell / pwsh 不再读写用户全局 PSReadLine 历史，避免受限账户或便携模式启动时刷出「ConsoleHost_history.txt 访问被拒绝」并在提示符前残留 `ưm` 一类乱码前缀；历史改存到应用数据目录的 `data\psreadline\ConsoleHost_history.txt`。
-- 终端文本区右键会打开「复制 / 粘贴 / 剪切 / 全选」菜单；无选区时复制、剪切置灰，仍可粘贴或全选。原有左键拖选后的就近菜单保留。
+- 终端文本区右键会打开「复制 / 粘贴 / 剪切 / 全选 / 搜索」菜单；无选区时复制、剪切置灰，仍可粘贴、全选或搜索。原有左键拖选后的就近菜单保留。默认快捷键为复制 `Ctrl+Shift+C`、粘贴 `Ctrl+Shift+V`、剪切 `Ctrl+Shift+X`、全选 `Ctrl+Shift+A`、搜索 `Ctrl+F`（macOS 使用 `Cmd` 体系）；可在主窗口「系统设置」或原生「设置…」窗口的「会话右键菜单快捷键」中逐项录制、禁用或恢复默认。快捷键保存在当前设备，修改后菜单提示与触发行为立即同步。仅在对应动作可执行时才会占用组合键，例如没有选区时 `Ctrl+Shift+C` 不会拦截终端输入；原生编辑菜单已有的 `Ctrl+V` 文本粘贴也保持不变。
 - 桌面端未指定工作目录的新终端默认落在应用数据目录的 `workspace\`，不再显示或写入安装目录下的 `resources\broker\tmp_cli`。
+- **会话图标与两行侧栏**：终端会话会由服务端返回解析后的程序身份，桌面主进程再通过 Electron/Windows 图标接口读取本机真实图标，能区分 Windows PowerShell、PowerShell 7、命令提示符 `cmd`、Git Bash、WSL 发行版和自定义可执行文件；WSL 优先匹配 Start Menu 快捷方式或 `WindowsApps` 发行版入口，找不到发行版图标时回退 `wsl.exe` 图标。无法读取、远程主机的专有路径或普通浏览器模式保留预置终端图标。侧栏每行第一行用粗体显示自定义名称（未命名时回退默认会话标识），第二行单独显示终端通过 OSC 0/2 返回并实时更新的窗口标题（例如 Claude 启动后的对话名称）；未收到标题时只显示第一行。
+- **管理员终端**：本机 Windows 桌面端的 `operator` 静态凭据可在新建会话或会话设置中勾选「以管理员身份运行」。提交后普通权限 broker 用 `Start-Process -Verb RunAs` 请求 UAC，获批后启动独立高权限 Node 宿主；普通权限 C# 管道桥通过 `GetNamedPipeClientProcessId` 与 `TokenElevation` 只接受已提权客户端，宿主创建该会话的 ConPTY 并回传输入输出，broker 与 Electron 主进程本身不整体提权。管理员终端不继承 broker/Codex 的 token、密码、Cookie 等敏感环境变量。取消 UAC、非 Windows、非 operator 静态凭据或组件未构建时不会创建会话并显示原因。管理员会话对 agent 连接、MCP 会话 token 等完全隐藏、强制 `human-only`、禁止 MCP 接入，并在切换为管理员模式时撤销旧 MCP token；修改 `elevated` 会重启终端并再次请求 UAC，关闭会话或宿主断线会结束其高权限 PTY。
 
 ### 从源码运行
 
@@ -157,7 +159,7 @@ npm run desktop:release -- --with-tests  # 发布前同时跑根项目/桌面端
 
 打包用 `@electron/packager`：应用代码、启动页、错误页、连接管理页、图标进入 `resources/app.asar`（约 0.5 MiB）；内嵌 broker 放在 `resources/broker`（约 192 MiB，含约 103 MiB 生产依赖与约 87 MiB 自带 Node 24 运行时）；整个目录约 561 MiB。首次打包若本机没有 Electron 缓存需要下载对应版本；发布物目录结构与启动器编译已由 `desktop/scripts/package.mjs` 固化。
 
-安装版由 `desktop/scripts/build-installer.mjs` 生成：它把上一步的便携目录复制到 `desktop/build/installer-stage-<pid>`，加入 `resources/install-mode.json` 与 `INSTALLED-README.txt`，再由 `electron-builder`（`desktop/electron-builder.yml`，NSIS 辅助安装向导、`perMachine:false`、`deleteAppDataOnUninstall:false`）压成 Setup.exe，成功后删除暂存目录。入口 exe 仍是 `cli-server-desktop.exe`，启动器/运行时/自带 broker 与原打包一致。首次构建需联网下载 NSIS/7zip 工具到 `desktop/build/eb-cache`；NSIS 的临时目录固定到 `desktop/build/nsis-temp`；构建日志与中间产物在 `desktop/build/installer-out`，不进入版本库。每次打包/生成安装版开始时会清理历史中断遗留的 `packager-out-*` / `installer-stage-*` 暂存目录；`desktop:release` 成功后清理 `installer-out` 与 `nsis-temp`。
+安装版由 `desktop/scripts/build-installer.mjs` 生成：它把上一步的便携目录复制到 `desktop/build/installer-stage-<pid>`，加入 `resources/install-mode.json` 与 `INSTALLED-README.txt`，再由 `electron-builder`（`desktop/electron-builder.yml`，NSIS 辅助安装向导、`perMachine:false`、`deleteAppDataOnUninstall:false`）压成 Setup.exe，成功后删除暂存目录。最终入口再由 `csc.exe /win32manifest:desktop/launcher/InstallerBootstrapper.manifest` 编译，清单要求 `requireAdministrator`，内嵌 NSIS 子进程继承高完整性级别；主程序 `Launcher.cs` 不嵌入该清单，仍按普通用户权限运行。入口 exe 是外层自举启动器，安装后的主程序入口仍是 `cli-server-desktop.exe`，运行时/自带 broker 与原打包一致。首次构建需联网下载 NSIS/7zip 工具到 `desktop/build/eb-cache`；NSIS 的临时目录固定到 `desktop/build/nsis-temp`；构建日志与中间产物在 `desktop/build/installer-out`，不进入版本库。每次打包/生成安装版开始时会清理历史中断遗留的 `packager-out-*` / `installer-stage-*` 暂存目录；`desktop:release` 成功后清理 `installer-out` 与 `nsis-temp`。
 
 **安装自举层（解决受限会话 TEMP 不可写）**：`electron-builder` 直接产出的 NSIS 程序会先把插件解到运行进程继承的 `TEMP/TMP`；实测在受限 Windows 会话中双击会立刻报 `NSIS Error: Error writing temporary file. Make sure your temp folder is valid.`，而且默认 `%LOCALAPPDATA%\Programs` 也可能不可写。最终交付的 Setup.exe 不是裸 NSIS 包，而是 `desktop/launcher/InstallerBootstrapper.cs` 编译的 .NET Framework 4.x 自举启动器（`winexe`、`anycpu`，约 70 KB 代码 + 内嵌约 166 MB 的已签名 NSIS 载荷资源 `cli-server-inner.bin`）。它：① 依次用可写探针检查 `%TEMP%`、`%TMP%`、`%LOCALAPPDATA%\Temp`、安装器所在目录、当前目录，创建本进程专用的 `.cli-server-setup-<pid>-<随机>` 目录；② 安装位置：调用方显式传 `/D=` 时校验并尊重；否则若注册表已有 `InstallLocation`（含自定义目录、所有用户安装）则不传 `/D=`，让 NSIS 沿用旧目录和向导选择的安装模式；默认 `%LOCALAPPDATA%\Programs\cli-server-desktop` 可写时同样不传 `/D=`，由向导决定 per-user/all-users；只有默认目录不可写且没有既有安装时，才回退到安装器旁的 `<安装包目录>\installed\cli-server-desktop` 并传 `/D=`；③ 把内嵌载荷写到专用临时目录，以 `TEMP=TMP=TMPDIR=该目录` 启动子进程，透传调用方其余参数（`/allusers`、`/currentuser` 等）并按需补 `/S`，`/D=` 放在参数最后；④ 安装成功后从注册表（`HKCU/HKLM\Software\<appId GUID>`）与常见位置读取实际版本匹配的 `cli-server-desktop.exe`（不再按预选目录校验），退出码 1 视为用户取消不报错；交互模式显示实际版本与安装目录，最后清理专用临时目录。启动器不修改系统环境变量、不关闭安全软件、不绕过 SmartScreen。构建时先给内层 NSIS 签名再嵌入，外层启动器再签名；两者都带版本资源与时间戳。用户在能写默认路径的普通桌面会话看到正常中文向导；受限会话看到的目标路径自动落在可写的安装包旁目录。`desktop/electron-builder.yml` 的 `appId` 是升级/卸载标识，发布后不要修改（`InstallerBootstrapper.cs` 内的 `AppGuid` 与 `appId` 对应，修改时需同步）。
 
@@ -183,7 +185,7 @@ npm run desktop:release -- --with-tests  # 发布前同时跑根项目/桌面端
 
 ![同一个设置窗口向下滚动：终端与读写的下拉框、数字输入与单位](images/desktop-settings-terminal.png)
 
-打开方式：按 `Ctrl+,`，或标题栏汉堡菜单、应用「文件」菜单、托盘右键菜单里的「设置…」（应用菜单「关于 CLI Server」会打开设置并直接定位到「关于」分区）。窗口为不透明的模态子窗口（默认 920×820，最小 800×600），标题 `设置 · CLI Server`，页面主标题「设置」；内容按 OpenCode 设置页式居中双栏布局（左侧 240px 导航：默认工作目录 / 窗口外观 / 终端与读写 / 关于，右侧 728px 页面列，最大 1056px 容器），复用 OpenCode oc-2 深浅色颜色令牌、12px 圆角卡片、强调色图标与固定底部保存栏。左下角没有设置入口；独立浏览器控制台入口与页面内系统设置不再作为产品功能提供。
+打开方式：按 `Ctrl+,`，或标题栏汉堡菜单、应用「文件」菜单、托盘右键菜单里的「设置…」（应用菜单「关于 CLI Server」会打开设置并直接定位到「关于」分区）。窗口为不透明的模态子窗口（默认 920×820，最小 800×600），标题 `设置 · CLI Server`，页面主标题「设置」；Windows 下与主窗口共用 44px 自绘标题栏、原生窗口按钮和随主题更新的 `titleBarOverlay`。内容采用左侧 240px 导航（默认工作目录 / 窗口外观 / 会话快捷键 / 终端与读写 / 关于）与右侧最大 728px 页面列的组合，导航色阶、焦点环、输入框、主/次按钮、扁平卡片和滚动条与主会话界面共用同一套 oc-2 视觉规则；设置导航保持更紧凑的 28px 条目高度，终端画布与会话列表仍保留各自的信息密度。
 
 - **亮暗主题**：「窗口外观」分区提供亮暗主题切换开关，切换立即应用到主窗口与设置窗口并写入 `desktop-prefs.json` 的 `theme`；主窗口页面通过 `desktop:theme-changed` 同步主题并更新 `ttyhub.theme`，无需点击保存。
 - **字体设置**：「窗口外观」分区可分别设置「界面字体」和「终端字体」（字体名称，可用逗号提供多个字体；留空恢复默认），输入框提供常用字体建议，按回车或移开焦点后立即生效并写入 `desktop-prefs.json` 的 `uiFont` / `termFont`，无需点击保存。界面字体同步到主窗口、设置窗口与连接管理窗口；终端字体仅应用到 xterm 终端（已有终端立即更新，新开/恢复终端沿用），并同步到主窗口本地 `ttyhub.uiFont` / `ttyhub.termFont`；主窗口启动时由 `desktop:bootstrap` 携带已保存字体应用。

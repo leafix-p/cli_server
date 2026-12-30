@@ -4,6 +4,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const source = readFileSync(fileURLToPath(new URL("../launcher/InstallerBootstrapper.cs", import.meta.url)), "utf8");
+const manifest = readFileSync(fileURLToPath(new URL("../launcher/InstallerBootstrapper.manifest", import.meta.url)), "utf8");
+const buildScript = readFileSync(fileURLToPath(new URL("../scripts/build-installer.mjs", import.meta.url)), "utf8");
+
+test("外层安装引导器申请管理员权限，确保能关闭提权运行的旧进程", () => {
+  assert.match(manifest, /<requestedExecutionLevel\s+level="requireAdministrator"\s+uiAccess="false"\s*\/>/);
+  assert.match(buildScript, /launcher["'],\s*["']InstallerBootstrapper\.manifest/);
+  assert.match(buildScript, /`\/win32manifest:\$\{bootstrapManifest\}`/);
+});
 
 function methodBody(name, nextName) {
   const start = source.indexOf(`private static ${name}`);

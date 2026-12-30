@@ -3,9 +3,9 @@
  *
  * - 所有 dialog.sheet（关闭会话的模态确认弹窗除外）在初始化时移入 #tabs，套用会话标签的 .tab 外框，并注入统一标题栏；
  * - 打开时使用非模态 dialog.show()，同一时间只显示一个窗口，可与终端会话标签来回切换；
- * - 会话设置例外：编辑已打开会话时以页面顶层模态弹窗（showModal）覆盖显示，不切走当前终端/窗口；
+ * - 会话表单例外：添加与编辑会话都以页面顶层模态弹窗（showModal）覆盖显示，不切走当前终端/窗口；
  *   它的工作目录选择器也作为上层模态弹窗。对话框暂时切到模态形态时移除 .window-tab 类并移出 #tabs，
- *   关闭后再恢复为工作区窗口形态（供「添加会话」继续使用）；
+ *   关闭后再恢复登记形态，供下一次模态打开复用；
  * - 侧栏「智能体接入」下方提供入口菜单：「添加会话」「智能体接入」强制固定；系统设置、连接管理可按
  *   「更多」折叠区里的图钉固定到侧栏；未固定的入口收在「更多」中，点开后临时移到外层并从「更多」
  *   移出，关闭后收起回「更多」；会话设置只由会话卡片的设置按钮以模态弹窗打开，关于合并在系统设置
@@ -438,9 +438,7 @@ function renderSidebarNav(): void {
   const entries = pinnableEntries().filter((entry) => entry.visible());
   const represented = new Set<HTMLDialogElement>();
 
-  // 强制固定的入口本身代表这些窗口：创建/编辑会话共用 sessionDialog，智能体接入代表 agentsDialog
-  const sessionDialog = dialogById("sessionDialog");
-  if (sessionDialog && sessionDialog.dataset.windowMode !== "edit") represented.add(sessionDialog);
+  // 智能体接入是常驻入口；添加/编辑会话均为模态弹窗，不占用工作区窗口导航。
   const agentsDialog = dialogById("agentsDialog");
   if (agentsDialog) represented.add(agentsDialog);
 
@@ -600,7 +598,7 @@ export function detachDialogAsModal(dialog: HTMLDialogElement): void {
   updateEmptyState();
 }
 
-/** 把切到模态形态的对话框恢复为工作区窗口（不打开），供「添加会话」等工作区窗口继续使用 */
+/** 把切到模态形态的对话框恢复为工作区窗口登记形态（不打开），供目录选择器等工作区窗口继续使用 */
 export function attachDialogAsWindow(dialog: HTMLDialogElement): void {
   if (!registry.has(dialog)) return;
   dialog.classList.remove("sheet-modal");

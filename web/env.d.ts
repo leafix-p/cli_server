@@ -23,6 +23,27 @@ interface DesktopBootstrap {
   version: string;
   platform: string;
   fonts?: { ui: string; term: string };
+  sessionMenuShortcuts?: DesktopSessionMenuShortcutMap;
+}
+
+type DesktopSessionMenuAction = "copy" | "paste" | "cut" | "select-all" | "search";
+
+interface DesktopSessionMenuShortcutBinding {
+  code: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+}
+
+type DesktopSessionMenuShortcutMap = Record<DesktopSessionMenuAction, DesktopSessionMenuShortcutBinding | null>;
+type DesktopSessionMenuShortcutOverrides = Partial<Record<DesktopSessionMenuAction, DesktopSessionMenuShortcutBinding | null>>;
+
+interface DesktopSessionMenuShortcutSaveResult {
+  ok: boolean;
+  bindings?: DesktopSessionMenuShortcutMap;
+  error?: string;
+  warning?: string;
 }
 
 /** 连接管理（本地引擎 / 远程服务）的 IPC 类型；返回值只含视图字段，不含 token。 */
@@ -110,6 +131,12 @@ interface DesktopAboutInfo {
   opacity: string;
 }
 
+interface DesktopTerminalIconRequest {
+  kind: string;
+  command?: string;
+  distribution?: string;
+}
+
 /** 桌面端标题栏应用菜单（自绘，opencode 菜单规范）；由主进程提供项目与动作执行。 */
 interface DesktopAppMenuItem {
   id: string;
@@ -131,6 +158,8 @@ interface DesktopAppMenuPayload {
 
 interface CliServerDesktopBridge {
   getBootstrap(): Promise<DesktopBootstrap>;
+  /** 读取本机终端程序图标并返回 data URL；无法获取时为 null */
+  getTerminalIcon?(request: DesktopTerminalIconRequest): Promise<string | null>;
   openConnections(): Promise<void>;
   openMenu(): Promise<void>;
   getAppMenu?(): Promise<DesktopAppMenuPayload>;
@@ -141,6 +170,10 @@ interface CliServerDesktopBridge {
   onThemeChanged?(callback: (theme: "dark" | "light") => void): () => void;
   /** 监听桌面设置窗口修改的界面/终端字体，并同步当前页面与终端 */
   onFontsChanged?(callback: (fonts: { ui: string; term: string }) => void): () => void;
+  /** 保存当前设备的会话菜单快捷键；主进程校验并广播给已打开的主窗口 */
+  setSessionMenuShortcuts?(bindings: DesktopSessionMenuShortcutMap): Promise<DesktopSessionMenuShortcutSaveResult>;
+  /** 监听独立设置窗口修改快捷键，并立即更新当前页面 */
+  onSessionMenuShortcutsChanged?(callback: (bindings: DesktopSessionMenuShortcutMap) => void): () => void;
   setWindowTitle(title: string): void;
   connections?: DesktopConnectionsBridge;
   retry(): Promise<void>;

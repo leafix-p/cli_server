@@ -18,6 +18,8 @@ import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node
 import path from "node:path";
 import { EmbeddedEngine, EngineError, type EngineEndpoint } from "./engine";
 import { DesktopStore } from "./prefs";
+import { TerminalIconResolver, type TerminalIconRequest } from "./terminal-icons";
+import shortcutsCore, { type SessionMenuShortcutMap } from "../shared/session-shortcuts-core.cjs";
 import {
   APP_NAME,
   buildExplorerContextMenuEntries,
@@ -154,6 +156,7 @@ interface OpenPathTarget {
 
 let store: DesktopStore;
 let engine: EmbeddedEngine;
+const terminalIconResolver = new TerminalIconResolver();
 let mainWindow: BrowserWindow | null = null;
 let connectionsWindow: BrowserWindow | null = null;
 let preferencesWindow: BrowserWindow | null = null;
@@ -391,6 +394,13 @@ function applyNativeTheme(theme: "dark" | "light"): void {
   }
   if (preferencesWindow && !preferencesWindow.isDestroyed()) {
     preferencesWindow.setBackgroundColor(theme === "light" ? "#ffffff" : "#161616");
+    if (isWin) {
+      preferencesWindow.setTitleBarOverlay({
+        color: theme === "light" ? WINDOW_BG_LIGHT : WINDOW_BG_DARK,
+        symbolColor: theme === "light" ? "#3a3a3a" : "#dbdbdb",
+        height: TITLEBAR_HEIGHT,
+      });
+    }
   }
 }
 
@@ -712,6 +722,7 @@ interface DesktopPreferencesPayload {
   theme: "dark" | "light";
   version: string;
   fonts: { ui: string; term: string };
+  shortcuts: { bindings: SessionMenuShortcutMap };
   about: DesktopAboutInfo;
   /** 设置窗口加载时的活动连接目标标识；保存时回传，用于拒绝向已切换的连接写入旧表单。 */
   targetKey: string | null;
@@ -803,6 +814,7 @@ function buildPreferencesPayload(
     theme: pageTheme,
     version: DESKTOP_VERSION,
     fonts: normalizeFontPrefs({ ui: store.prefs.uiFont, term: store.prefs.termFont }),
+    shortcuts: { bindings: shortcutsCore.resolveBindings(store.prefs.sessionMenuShortcuts, process.platform === "darwin") },
     about: buildDesktopAboutInfo(),
     targetKey: options.targetKey,
     opacity: { value: store.prefs.opacity, min: MIN_OPACITY, max: MAX_OPACITY, default: DEFAULT_OPACITY },
@@ -899,6 +911,14 @@ function openPreferencesWindow(section?: "about"): void {
     title: "设置 · CLI Server",
     icon: existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
+    titleBarStyle: isWin ? "hidden" : "default",
+    titleBarOverlay: isWin
+      ? {
+          color: pageTheme === "light" ? WINDOW_BG_LIGHT : WINDOW_BG_DARK,
+          symbolColor: pageTheme === "light" ? "#3a3a3a" : "#dbdbdb",
+          height: TITLEBAR_HEIGHT,
+        }
+      : undefined,
     minimizable: false,
     maximizable: false,
     webPreferences: {
@@ -924,7 +944,9 @@ function openPreferencesWindow(section?: "about"): void {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  void win.loadFile(preferencesHtml, { query: { theme: pageTheme, version: DESKTOP_VERSION, section: section ?? "" } });
+  void win.loadFile(preferencesHtml, {
+    query: { theme: pageTheme, version: DESKTOP_VERSION, section: section ?? "", customTitlebar: isWin ? "1" : "0" },
+  });
 }
 
 // ---------------------------------------------------------------- 引擎与连接切换
@@ -1154,10 +1176,12 @@ async function bootstrapPayload(): Promise<{
   version: string;
   platform: string;
   fonts: { ui: string; term: string };
+  sessionMenuShortcuts: SessionMenuShortcutMap;
 }> {
   const target = activeTarget;
   if (!target) throw new Error("桌面端尚未选择连接");
   const fonts = normalizeFontPrefs({ ui: store.prefs.uiFont, term: store.prefs.termFont });
+  const sessionMenuShortcuts = shortcutsCore.resolveBindings(store.prefs.sessionMenuShortcuts, process.platform === "darwin");
   let token: string;
   if (target.kind === "local") {
     const endpoint = engine.getEndpoint();
@@ -1172,6 +1196,7 @@ async function bootstrapPayload(): Promise<{
       version: DESKTOP_VERSION,
       platform: process.platform,
       fonts,
+      sessionMenuShortcuts,
     };
   }
   token = store.remoteToken(target.id);
@@ -1181,6 +1206,7 @@ async function bootstrapPayload(): Promise<{
     version: DESKTOP_VERSION,
     platform: process.platform,
     fonts,
+    sessionMenuShortcuts,
   };
 }
 
@@ -1441,12 +1467,42 @@ async function runAppMenuAction(id: string): Promise<void> {
   }
 }
 
+/** 校验并保存当前设备的菜单快捷键；失败回滚内存，成功后立即通知主窗口。 */
+function saveSessionMenuShortcuts(raw: unknown): { ok: true; bindings: SessionMenuShortcutMap } | { ok: false; error: string } {
+  const validated = shortcutsCore.validateBindings(raw);
+  if (!validated.ok) return { ok: false, error: validated.error };
+  const isMac = process.platform === "darwin";
+  const nextOverrides = shortcutsCore.overridesFromBindings(validated.bindings, isMac);
+  const previous = store.prefs.sessionMenuShortcuts;
+  store.prefs.sessionMenuShortcuts = Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined;
+  try {
+    store.save();
+  } catch (err) {
+    store.prefs.sessionMenuShortcuts = previous;
+    return { ok: false, error: `保存快捷键偏好失败：${(err as Error).message}` };
+  }
+  const bindings = shortcutsCore.resolveBindings(store.prefs.sessionMenuShortcuts, isMac);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("desktop:session-menu-shortcuts-changed", bindings);
+  }
+  return { ok: true, bindings };
+}
+
 // ---------------------------------------------------------------- IPC
 
 function registerIpc(): void {
   ipcMain.handle("desktop:bootstrap", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
     return bootstrapPayload();
+  });
+  ipcMain.handle("desktop:set-session-menu-shortcuts", async (event, bindings: unknown) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    return saveSessionMenuShortcuts(bindings);
+  });
+  ipcMain.handle("desktop:terminal-icon", async (event, request: unknown) => {
+    if (!isMainSender(event)) throw new Error("unauthorized");
+    if (!request || typeof request !== "object" || Array.isArray(request)) return null;
+    return terminalIconResolver.resolve(request as TerminalIconRequest, activeTarget?.kind === "local");
   });
   ipcMain.handle("desktop:open-connections", async (event) => {
     if (!isMainSender(event)) throw new Error("unauthorized");
@@ -1639,6 +1695,11 @@ function registerIpc(): void {
       mainWindow.webContents.send("desktop:theme-changed", theme);
     }
     return { ok: true, theme };
+  });
+
+  ipcMain.handle("preferences:set-session-menu-shortcuts", async (event, bindings: unknown) => {
+    if (!isPreferencesSender(event)) throw new Error("unauthorized");
+    return saveSessionMenuShortcuts(bindings);
   });
 
   ipcMain.handle("preferences:set-fonts", async (event, input: unknown) => {

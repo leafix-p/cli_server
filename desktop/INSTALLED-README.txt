@@ -4,14 +4,16 @@ CLI Server 桌面端 v0.1.3 · Windows x64 安装版使用说明
 一、安装与启动
   双击 cli-server-desktop-setup-0.1.3-x64.exe，按安装向导操作。它是自举安装器：自动选择可写的临时目录，
   默认装到当前用户目录；如果受限会话无法写默认的 LocalAppData 位置，会自动改为安装包旁的 installed\cli-server-desktop。
-  默认按当前用户安装到 %LOCALAPPDATA%\Programs\cli-server-desktop，不需要管理员权限；
+  外层安装器会请求管理员权限（Windows UAC）；默认仍按当前用户安装到
+  %LOCALAPPDATA%\Programs\cli-server-desktop，安装后的 CLI Server 日常运行不需要管理员权限。
+  请求提权是为了可靠关闭可能由管理员终端或提权向导启动的旧 CLI Server，并支持写入受保护的安装目录；
   安装向导中可改安装目录或选择“为所有用户安装”。已有安装升级时沿用原安装目录（也可在向导中改选）。
   安装完成后桌面与开始菜单会有「CLI Server」快捷方式，可直接启动。
   本安装程序、cli-server-desktop.exe 与 cli-server-runtime.exe 已用本机自签名发布者证书签名（公钥见发布目录的
   cli-server-local-codesign.cer，私钥只在本机证书存储）。自签名没有公共 SmartScreen 声誉，Windows 仍可能提示
   “无法识别的应用”；展开“更多信息”确认发行者为 cli server, cli server（自签名证书主题，升级时保持不变）并核对发布目录 SHA256 后，可选择“仍要运行”完成安装。
   安装/升级开始时会检查 CLI Server 桌面端是否正在运行（包括最小化到托盘的实例）：检测到后提示确认，
-  点击「确定」会先请求现有程序正常退出（停止内嵌引擎、保存窗口状态、清理托盘）；
+  外层安装器已以管理员权限运行；点击「确定」会先请求现有程序正常退出（停止内嵌引擎、保存窗口状态、清理托盘）；
   若等待超时仍未退出，安装器会通过 Windows Restart Manager 强制关闭锁定安装文件的
   CLI Server、Electron 子进程与内嵌 broker，再以 taskkill 兜底，然后继续安装，无需手动关闭。
   支持退出请求的新版本会立即优雅退出；旧版本会先尝试关闭主窗口，短暂等待后仍未退出即强制结束。

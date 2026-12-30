@@ -12,6 +12,13 @@ import { patchXtermSelectionAnchor } from "./xterm-selection-anchor";
 import { initDesktopAppMenu } from "./app-menu";
 import { LiveSaveSession } from "./live-save";
 import { applySessionOrder, parseSessionOrder } from "./session-order";
+import shortcutsCore, {
+  type SessionMenuAction,
+  type SessionMenuShortcutMap,
+  type SessionMenuShortcutOverrides,
+  type ShortcutEditorController,
+  type ShortcutEditorResult,
+} from "../desktop/shared/session-shortcuts-core.cjs";
 import {
   attachDialogAsWindow,
   detachDialogAsModal,
@@ -37,6 +44,12 @@ interface SessionInfo {
   state: string;
   head: number;
   next: number;
+  /** 服务端解析后的终端程序身份；仅终端会话有值，供桌面端读取真实程序图标。 */
+  shell?: {
+    kind: string;
+    command: string;
+    distribution?: string;
+  } | null;
   params?: {
     path?: string;
     baudRate?: number;
@@ -47,11 +60,13 @@ interface SessionInfo {
     shell?: string;
     cwd?: string;
     args?: string[];
+    elevated?: boolean;
   };
 }
 
 interface ShellInfo {
   name: string;
+  command: string;
   available: boolean;
 }
 
@@ -80,6 +95,11 @@ const PORT_MANUAL_VALUE = "__ttyhub_manual_port__";
 const PORT_PLACEHOLDER_VALUE = "__ttyhub_no_port__";
 const BAUD_CUSTOM_VALUE = "__ttyhub_custom_baud__";
 const SHELL_CUSTOM_VALUE = "__ttyhub_custom_shell__";
+const TARGET_SERIAL_PREFIX = "serial:";
+const TARGET_SHELL_PREFIX = "shell:";
+const TARGET_SERIAL_NONE_VALUE = "__ttyhub_no_serial_target__";
+const TARGET_SERIAL_MANUAL_VALUE = "__ttyhub_manual_serial_target__";
+const TARGET_SHELL_CUSTOM_VALUE = "__ttyhub_custom_shell_target__";
 type SerialParity = "none" | "even" | "odd" | "mark" | "space";
 const DEFAULT_DATA_BITS = 8;
 const DEFAULT_STOP_BITS = 1;
@@ -103,11 +123,28 @@ const STORAGE_OPEN_TABS = "ttyhub.openTabs";
 const STORAGE_ACTIVE_TAB = "ttyhub.activeTab";
 /** 左侧会话卡片拖拽后的顺序（本机浏览器偏好） */
 const STORAGE_SESSION_ORDER = "ttyhub.sessionOrder";
+const STORAGE_SESSION_MENU_SHORTCUTS = "ttyhub.sessionMenuShortcuts";
+const STORAGE_SIDEBAR_WIDTH = "ttyhub.sidebarWidth";
+const STORAGE_SIDEBAR_COLLAPSED = "ttyhub.sidebarCollapsed";
+const SIDEBAR_DEFAULT_WIDTH = 272;
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH = 440;
 
 /** 仅在 CLI Server 桌面端存在：预加载脚本通过 contextBridge 注入，未注入桌面桥接时为 undefined。 */
 const desktopBridge = window.cliServerDesktop;
+const isMacPlatform = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+function loadStoredSessionMenuShortcuts(): SessionMenuShortcutMap {
+  try {
+    return shortcutsCore.resolveBindingsFromRaw(localStorage.getItem(STORAGE_SESSION_MENU_SHORTCUTS), isMacPlatform);
+  } catch {
+    return shortcutsCore.resolveBindings({}, isMacPlatform);
+  }
+}
+let sessionMenuShortcuts = loadStoredSessionMenuShortcuts();
+let sessionMenuShortcutEditor: ShortcutEditorController | null = null;
 /** 桌面端主进程 bootstrap 返回的应用版本；未注入桌面桥接时为空，关于界面回退为构建注入的版本。 */
 let desktopAppVersion = "";
+let desktopPlatform = "";
 if (desktopBridge) {
   document.documentElement.classList.add("desktop-shell");
   // 桌面端只做后台自动认证：从可访问性树与 DOM 状态上同样移除 Web 手动登录/退出入口（CSS 已在首帧前隐藏）。
@@ -119,10 +156,10 @@ if (desktopBridge) {
 
 /** xterm 主题：深色/浅色各一套，颜色值和 style.css 的令牌保持一致。 */
 const TERM_THEME_DARK: ITheme = {
-  background: "#101010",
+  background: "#1c1c1c",
   foreground: "#fafafa",
   cursor: "#ededed",
-  cursorAccent: "#101010",
+  cursorAccent: "#1c1c1c",
   selectionBackground: "rgba(118, 152, 253, 0.32)",
   black: "#5c5c5c",
   red: "#f17471",
@@ -292,6 +329,116 @@ function applyTerminalFont(): void {
   }
 }
 
+/** 侧栏宽度与折叠状态是本机界面偏好；窄窗口自动压低最大可用宽度，保证终端仍可操作。 */
+function initSidebarLayout(): void {
+  const root = document.documentElement;
+  const resizer = document.getElementById("sidebarResizer");
+  const toggle = document.getElementById("desktopSidebarToggle") as HTMLButtonElement | null;
+  if (!resizer) return;
+  let preferredWidth = SIDEBAR_DEFAULT_WIDTH;
+  try {
+    const saved = Number(localStorage.getItem(STORAGE_SIDEBAR_WIDTH));
+    if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_WIDTH && saved <= SIDEBAR_MAX_WIDTH) preferredWidth = saved;
+  } catch {
+    /* 存储不可用时使用默认宽度 */
+  }
+  let collapsed = Boolean(desktopBridge && root.classList.contains("sidebar-collapsed"));
+
+  const widthLimit = (): number => Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, window.innerWidth - 520));
+  const effectiveWidth = (): number => Math.min(widthLimit(), Math.max(SIDEBAR_MIN_WIDTH, preferredWidth));
+  const persist = (key: string, value: string | null): void => {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    } catch {
+      /* 存不住时仅在本次窗口内生效 */
+    }
+  };
+  const refit = (): void => {
+    requestAnimationFrame(() => {
+      for (const rec of terminals.values()) {
+        if (terminalAlive(rec) && rec.tab.classList.contains("active")) rec.fit.fit();
+      }
+    });
+  };
+  const applyWidth = (persistWidth: boolean): void => {
+    const value = effectiveWidth();
+    root.style.setProperty("--auth-rail-w", `${value}px`);
+    resizer.setAttribute("aria-valuenow", String(value));
+    resizer.setAttribute("aria-valuemax", String(widthLimit()));
+    if (persistWidth) persist(STORAGE_SIDEBAR_WIDTH, String(value));
+  };
+  const applyCollapsed = (next: boolean, persistState: boolean): void => {
+    collapsed = next;
+    root.classList.toggle("sidebar-collapsed", collapsed);
+    resizer.hidden = collapsed;
+    if (toggle) {
+      const label = collapsed ? "展开侧边栏" : "收起侧边栏";
+      toggle.title = label;
+      toggle.setAttribute("aria-label", label);
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+    }
+    if (persistState) persist(STORAGE_SIDEBAR_COLLAPSED, collapsed ? "1" : null);
+    refit();
+  };
+
+  applyWidth(false);
+  applyCollapsed(collapsed, false);
+  toggle?.addEventListener("click", () => applyCollapsed(!collapsed, true));
+
+  let drag: { pointerId: number; startX: number; startWidth: number } | null = null;
+  resizer.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || collapsed) return;
+    event.preventDefault();
+    drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: effectiveWidth() };
+    resizer.setPointerCapture(event.pointerId);
+    document.body.classList.add("sidebar-resizing");
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    preferredWidth = Math.min(widthLimit(), Math.max(SIDEBAR_MIN_WIDTH, drag.startWidth + event.clientX - drag.startX));
+    applyWidth(false);
+    refit();
+  });
+  const finishDrag = (event: PointerEvent): void => {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag = null;
+    document.body.classList.remove("sidebar-resizing");
+    try {
+      resizer.releasePointerCapture(event.pointerId);
+    } catch {
+      /* 指针捕获可能已由浏览器释放 */
+    }
+    preferredWidth = effectiveWidth();
+    applyWidth(true);
+    refit();
+  };
+  resizer.addEventListener("pointerup", finishDrag);
+  resizer.addEventListener("pointercancel", finishDrag);
+  resizer.addEventListener("dblclick", () => {
+    preferredWidth = SIDEBAR_DEFAULT_WIDTH;
+    applyWidth(true);
+    refit();
+  });
+  resizer.addEventListener("keydown", (event) => {
+    if (collapsed) return;
+    let next: number | null = null;
+    if (event.key === "ArrowLeft") next = effectiveWidth() - (event.shiftKey ? 32 : 16);
+    else if (event.key === "ArrowRight") next = effectiveWidth() + (event.shiftKey ? 32 : 16);
+    else if (event.key === "Home") next = SIDEBAR_MIN_WIDTH;
+    else if (event.key === "End") next = widthLimit();
+    if (next === null) return;
+    event.preventDefault();
+    preferredWidth = Math.min(widthLimit(), Math.max(SIDEBAR_MIN_WIDTH, next));
+    applyWidth(true);
+    refit();
+  });
+  window.addEventListener("resize", () => {
+    applyWidth(false);
+    refit();
+  });
+}
+
 function syncFontInputs(): void {
   const uiInput = document.getElementById("settingsUiFont") as HTMLInputElement | null;
   if (uiInput && document.activeElement !== uiInput) uiInput.value = uiFontSetting;
@@ -430,6 +577,11 @@ function applyRole(): void {
     button.disabled = readOnly;
   }
   refreshWindowSidebar();
+}
+
+/** 管理员终端只由本机 Windows 桌面端 operator 发起；远程控制台不会在服务器主机上弹 UAC。 */
+function canUseElevatedShell(): boolean {
+  return Boolean(desktopBridge && desktopPlatform === "win32" && role === "operator");
 }
 
 /** 串口设备：自动枚举当前连接着的设备；弹窗开着时每 2 秒再刷一次 */
@@ -572,6 +724,7 @@ function renderPortDevices(): void {
   }
 
   syncPortSelection();
+  if (document.getElementById("sheetTargetSelect") instanceof HTMLSelectElement) renderSessionTargetOptions();
 }
 
 /** 把当前选择状态同步到下拉、手动输入框显隐与提示。 */
@@ -579,7 +732,7 @@ function syncPortSelection(): void {
   const input = $("sheetPort") as HTMLInputElement;
   const select = $("sheetPortSelect") as HTMLSelectElement;
   const manual = portSelectionMode === "manual";
-  input.hidden = !manual;
+  input.hidden = !manual || sheetKind !== "serial";
   if (manual) {
     select.value = PORT_MANUAL_VALUE;
   } else if (portSelectionMode === "detected") {
@@ -592,6 +745,8 @@ function syncPortSelection(): void {
   updatePortHint();
   select.title = select.selectedOptions[0]?.textContent ?? "";
   syncEnhancedSelect(select);
+  const targetSelect = document.getElementById("sheetTargetSelect");
+  if (targetSelect instanceof HTMLSelectElement && customSelects.has(targetSelect)) syncEnhancedSelect(targetSelect);
 }
 
 /** 打开/切换会话时根据已有参数或上次记忆决定端口选择状态。 */
@@ -680,20 +835,122 @@ async function refreshShellList(): Promise<void> {
     const opt = document.createElement("option");
     opt.value = s.name;
     opt.textContent = s.name;
+    attachShellOptionIcon(opt, s);
     select.appendChild(opt);
   }
   const custom = document.createElement("option");
   custom.value = SHELL_CUSTOM_VALUE;
   custom.textContent = "自定义可执行路径…";
+  custom.dataset.iconKind = "plus";
   select.appendChild(custom);
   if (current) select.value = current;
   syncEnhancedSelect(select);
+  if (document.getElementById("sheetTargetSelect") instanceof HTMLSelectElement) renderSessionTargetOptions();
 }
 
 /** 只在选择「自定义…」时显示可执行路径与参数输入框。 */
 function syncShellCustomFields(): void {
   const select = $("sheetShell") as HTMLSelectElement;
   $("shellCustomFields").hidden = select.value !== SHELL_CUSTOM_VALUE;
+}
+
+/** 统一会话目标下拉：串口、终端预设与两个自定义入口共用同一列表，并保留程序真实图标。 */
+function renderSessionTargetOptions(): void {
+  const select = $("sheetTargetSelect") as HTMLSelectElement;
+  if (!select) return;
+  const editingKind = sheet.mode === "edit" ? sheet.session?.kind ?? null : null;
+  const fragment = document.createDocumentFragment();
+
+  if (!editingKind || editingKind === "serial") {
+    if (portCache.length === 0) {
+      const placeholder = document.createElement("option");
+      placeholder.value = TARGET_SERIAL_NONE_VALUE;
+      placeholder.textContent = "未检测到串口设备";
+      placeholder.disabled = true;
+      placeholder.dataset.iconKind = "serial";
+      fragment.appendChild(placeholder);
+    }
+    for (const port of portCache) {
+      const option = document.createElement("option");
+      option.value = `${TARGET_SERIAL_PREFIX}${encodeURIComponent(port.path)}`;
+      option.textContent = formatPortOption(port);
+      option.dataset.iconKind = "serial";
+      fragment.appendChild(option);
+    }
+  }
+
+  if (!editingKind || editingKind === "shell") {
+    for (const shell of shellCache) {
+      const option = document.createElement("option");
+      option.value = `${TARGET_SHELL_PREFIX}${encodeURIComponent(shell.name)}`;
+      option.textContent = shell.name;
+      attachShellOptionIcon(option, shell);
+      fragment.appendChild(option);
+    }
+  }
+
+  if (!editingKind || editingKind === "serial") {
+    const manual = document.createElement("option");
+    manual.value = TARGET_SERIAL_MANUAL_VALUE;
+    manual.textContent = "手动输入串口设备节点…";
+    manual.dataset.iconKind = "plus";
+    fragment.appendChild(manual);
+  }
+  if (!editingKind || editingKind === "shell") {
+    const custom = document.createElement("option");
+    custom.value = TARGET_SHELL_CUSTOM_VALUE;
+    custom.textContent = "自定义终端可执行路径…";
+    custom.dataset.iconKind = "plus";
+    fragment.appendChild(custom);
+  }
+  select.replaceChildren(fragment);
+
+  if (sheetKind === "serial") {
+    if (portSelectionMode === "manual") select.value = TARGET_SERIAL_MANUAL_VALUE;
+    else if (portSelectionMode === "detected" && portDetectedValue) {
+      const value = `${TARGET_SERIAL_PREFIX}${encodeURIComponent(portDetectedValue)}`;
+      select.value = Array.from(select.options).some((option) => option.value === value) ? value : TARGET_SERIAL_MANUAL_VALUE;
+    } else select.value = TARGET_SERIAL_NONE_VALUE;
+  } else {
+    const shell = $("sheetShell") as HTMLSelectElement;
+    select.value = shell.value === SHELL_CUSTOM_VALUE
+      ? TARGET_SHELL_CUSTOM_VALUE
+      : `${TARGET_SHELL_PREFIX}${encodeURIComponent(shell.value)}`;
+  }
+  syncEnhancedSelect(select);
+}
+
+function applySessionTargetSelection(value: string): void {
+  if (value === TARGET_SERIAL_NONE_VALUE) return;
+  if (value.startsWith(TARGET_SERIAL_PREFIX)) {
+    sheetKind = "serial";
+    syncSheetKind();
+    chooseDetectedPort(decodeURIComponent(value.slice(TARGET_SERIAL_PREFIX.length)));
+  } else if (value === TARGET_SERIAL_MANUAL_VALUE) {
+    sheetKind = "serial";
+    syncSheetKind();
+    enterManualPortMode();
+  } else if (value.startsWith(TARGET_SHELL_PREFIX)) {
+    sheetKind = "shell";
+    const shell = $("sheetShell") as HTMLSelectElement;
+    shell.value = decodeURIComponent(value.slice(TARGET_SHELL_PREFIX.length));
+    syncSheetKind();
+    syncShellCustomFields();
+    syncEnhancedSelect(shell);
+  } else if (value === TARGET_SHELL_CUSTOM_VALUE) {
+    sheetKind = "shell";
+    const shell = $("sheetShell") as HTMLSelectElement;
+    shell.value = SHELL_CUSTOM_VALUE;
+    syncSheetKind();
+    syncShellCustomFields();
+    syncEnhancedSelect(shell);
+    const input = $("sheetShellCustom") as HTMLInputElement;
+    if (!input.value.trim()) {
+      input.focus();
+      input.select();
+    }
+  }
+  syncEnhancedSelect($("sheetTargetSelect") as HTMLSelectElement);
 }
 
 function normalizeDataBits(raw: unknown): 5 | 6 | 7 | 8 {
@@ -780,10 +1037,27 @@ const SESSION_ICON_SERIAL =
 
 /** 终端程序通过 OSC 0/2 设置的实时窗口标题（按会话 id 保存）。 */
 const terminalTitles = new Map<string, string>();
+/** 同一终端程序的真实图标只向桌面主进程请求一次；null 也缓存，避免失败项反复读取磁盘。 */
+const terminalIconRequests = new Map<string, Promise<string | null>>();
 
-/** 导航行以图标区分串口/终端类型，有自定义名称时只展示名称，完整标识保留在 title 与无障碍名称中。 */
+function shellDisplayLabel(shell: NonNullable<SessionInfo["shell"]>): string {
+  if (shell.kind === "powershell") return "Windows PowerShell";
+  if (shell.kind === "pwsh") return "PowerShell 7";
+  if (shell.kind === "cmd") return "命令提示符";
+  if (shell.kind === "bash") return "Bash";
+  if (shell.kind === "wsl") return shell.distribution ? `WSL · ${shell.distribution}` : "WSL";
+  if (shell.kind === "sh") return "sh";
+  if (shell.kind === "zsh") return "zsh";
+  const base = shell.command.replace(/\\/g, "/").split("/").pop()?.replace(/\.exe$/i, "") ?? "";
+  return base || "终端";
+}
+
+/** 侧栏主标题优先显示自定义名称；未命名终端使用更易读的程序名，完整启动标识仍保留在工具提示中。 */
 function sessionRowLabel(s: SessionInfo): string {
-  return s.name ? s.name : sessionLabel(s);
+  const custom = s.name?.trim();
+  if (custom) return custom;
+  if (s.kind === "shell" && s.shell) return shellDisplayLabel(s.shell);
+  return sessionLabel(s);
 }
 
 /** 清理终端程序通过 OSC 0/2 设置的窗口标题：去掉控制字符、压缩空白并限制长度。 */
@@ -795,18 +1069,83 @@ function cleanTerminalTitle(raw: string): string {
     .slice(0, 160);
 }
 
-/** 终端卡片标题：会话标签后追加终端实时窗口标题。 */
+/** 终端卡片标题：终端程序返回的窗口标题优先显示，会话自定义名称与类型排在其后。 */
 function tabTitleFor(s: SessionInfo): string {
   const winTitle = terminalTitles.get(s.id);
   const base = sessionLabel(s);
-  return winTitle ? `${base} · ${winTitle}` : base;
+  return winTitle ? `${winTitle} · ${base}` : base;
 }
 
-/** 侧栏会话行标题：会话名称后追加终端实时窗口标题。 */
+/** 组合窗口标题同样以前置的会话返回标题为准；侧栏视觉仍保持第一行自定义名称、第二行返回标题。 */
 function sessionRowTitleFor(s: SessionInfo): string {
   const winTitle = terminalTitles.get(s.id);
   const base = sessionRowLabel(s);
-  return winTitle ? `${base} · ${winTitle}` : base;
+  return winTitle ? `${winTitle} · ${base}` : base;
+}
+
+/** 侧栏第一行始终是自定义名称（未命名时回退会话标识），第二行单独承载终端返回的实时窗口标题。 */
+function syncSessionRowText(row: HTMLElement, s: SessionInfo): void {
+  const name = row.querySelector<HTMLElement>(".session-name");
+  if (name) name.textContent = sessionRowLabel(s);
+  const windowTitle = terminalTitles.get(s.id) ?? "";
+  const subtitle = row.querySelector<HTMLElement>(".session-window-title");
+  if (subtitle) {
+    subtitle.textContent = windowTitle;
+    subtitle.hidden = !windowTitle;
+  }
+  row.classList.toggle("has-window-title", Boolean(windowTitle));
+  row.title = `${sessionRowTitleFor(s)} · ${sessionStateLabel(s.state, s.kind)}${s.params?.elevated === true ? " · 管理员" : ""}`;
+}
+
+function requestSessionProgramIcon(shell: NonNullable<SessionInfo["shell"]>): Promise<string | null> {
+  const bridge = desktopBridge?.getTerminalIcon;
+  if (!bridge) return Promise.resolve(null);
+  const key = `${shell.kind}|${shell.distribution ?? ""}|${shell.command}`;
+  const cached = terminalIconRequests.get(key);
+  if (cached) return cached;
+  const pending = bridge.call(desktopBridge, {
+    kind: shell.kind,
+    command: shell.command,
+    ...(shell.distribution ? { distribution: shell.distribution } : {}),
+  }).catch(() => null);
+  terminalIconRequests.set(key, pending);
+  return pending;
+}
+
+function shellCandidateIdentity(s: ShellInfo): NonNullable<SessionInfo["shell"]> {
+  const name = s.name.toLowerCase();
+  const base = s.command.replace(/\\/g, "/").split("/").pop()?.toLowerCase().replace(/\.exe$/, "") ?? "";
+  const known = new Set(["powershell", "pwsh", "cmd", "bash", "wsl", "sh", "zsh"]);
+  const kind = known.has(name) ? name : known.has(base) ? base : "custom";
+  return { kind, command: s.command };
+}
+
+/** 给会话目标下拉的终端选项异步补真实程序图标；读取失败时保留内置终端图标。 */
+function attachShellOptionIcon(option: HTMLOptionElement, shell: ShellInfo): void {
+  option.dataset.iconKind = "terminal";
+  void requestSessionProgramIcon(shellCandidateIdentity(shell)).then((url) => {
+    if (!url || !option.isConnected) return;
+    option.dataset.icon = url;
+    const select = option.parentElement;
+    if (select instanceof HTMLSelectElement && customSelects.has(select)) syncEnhancedSelect(select);
+  });
+}
+
+/** 有本机真实图标时替换预置 SVG；程序无法识别、读取失败或浏览器模式都保留预置图标。 */
+function applySessionProgramIcon(row: HTMLElement, icon: HTMLElement, s: SessionInfo): void {
+  icon.innerHTML = s.kind === "serial" ? SESSION_ICON_SERIAL : SESSION_ICON_TERMINAL;
+  icon.dataset.iconSource = "preset";
+  icon.dataset.shellKind = s.kind === "serial" ? "serial" : s.shell?.kind ?? "terminal";
+  if (s.kind !== "shell" || !s.shell) return;
+  void requestSessionProgramIcon(s.shell).then((url) => {
+    if (!row.isConnected || !url || !url.startsWith("data:image/")) return;
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = "";
+    image.draggable = false;
+    icon.replaceChildren(image);
+    icon.dataset.iconSource = "program";
+  });
 }
 
 /** 当前活动会话的名称 + 实时窗口标题，用于浏览器标签与桌面原生窗口标题。 */
@@ -843,11 +1182,7 @@ function applyTerminalTitle(rec: TabRecord, rawTitle: string): void {
     titleEl.title = text;
   }
   const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === rec.id);
-  if (row) {
-    const label = row.querySelector<HTMLElement>(".session-label");
-    if (label) label.textContent = sessionRowTitleFor(session);
-    row.title = `${tabTitleFor(session)} · ${sessionStateLabel(session.state, session.kind)}`;
-  }
+  if (row) syncSessionRowText(row, session);
   if (activeId === rec.id) syncWindowTitle();
 }
 
@@ -878,19 +1213,23 @@ async function refreshSessions(): Promise<void> {
   for (const s of sessions) {
     const li = document.createElement("li");
     li.dataset.id = s.id;
+    if (s.params?.elevated === true) li.dataset.elevated = "true";
     if (outputBlinkTimers.has(s.id)) li.dataset.output = "1";
-    // 行内会被拉长省略，悬停给完整信息（含实时窗口标题与可读状态）
-    li.title = `${tabTitleFor(s)} · ${sessionStateLabel(s.state, s.kind)}`;
     if (s.id === activeId && !hasActiveWindow()) li.classList.add("active");
 
     const icon = document.createElement("span");
     icon.className = "session-icon";
     icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = s.kind === "serial" ? SESSION_ICON_SERIAL : SESSION_ICON_TERMINAL;
 
     const label = document.createElement("span");
     label.className = "session-label";
-    label.textContent = sessionRowTitleFor(s);
+    const name = document.createElement("span");
+    name.className = "session-name";
+    name.textContent = sessionRowLabel(s);
+    const windowTitle = document.createElement("span");
+    windowTitle.className = "session-window-title";
+    windowTitle.hidden = true;
+    label.append(name, windowTitle);
 
     const state = document.createElement("span");
     state.className = "state";
@@ -938,6 +1277,8 @@ async function refreshSessions(): Promise<void> {
       items[items.indexOf(li) + (ev.key === "ArrowDown" ? 1 : -1)]?.focus();
     };
     ul.appendChild(li);
+    syncSessionRowText(li, s);
+    applySessionProgramIcon(li, icon, s);
   }
   if (mcpSessionId) setMcpDialogTitle(mcpSessionId);
   refreshWindowSidebar();
@@ -1317,7 +1658,7 @@ function updateSidebarSessionState(id: string, state: string, kind: string): voi
   const stateEl = row.querySelector<HTMLElement>(".state");
   if (stateEl) stateEl.textContent = label;
   const session = lastSessions.find((item) => item.id === id);
-  if (session) row.title = `${tabTitleFor(session)} · ${label}`;
+  if (session) syncSessionRowText(row, session);
 }
 
 function applyTabConnectionState(rec: TabRecord, state: string): void {
@@ -1609,6 +1950,71 @@ async function runSelectionMenuAction(action: TerminalMenuAction, owner: TabReco
   // 全选只改本地终端选区，不向 PTY 发送任何内容，也不受只读角色限制。
   owner.term.selectAll();
   refocusTerminal(owner);
+}
+
+/** 把当前本机快捷键同步到右键菜单的文字、无障碍属性和设置区。 */
+function applySessionMenuShortcuts(bindings: SessionMenuShortcutMap): void {
+  sessionMenuShortcuts = shortcutsCore.resolveBindings(shortcutsCore.overridesFromBindings(bindings, isMacPlatform), isMacPlatform);
+  const buttonIds: Record<TerminalMenuAction, string> = {
+    copy: "termMenuCopy",
+    paste: "termMenuPaste",
+    cut: "termMenuCut",
+    "select-all": "termMenuSelectAll",
+    search: "termMenuSearch",
+  };
+  for (const action of shortcutsCore.ACTIONS) {
+    const button = document.getElementById(buttonIds[action]) as HTMLButtonElement | null;
+    if (!button) continue;
+    const binding = sessionMenuShortcuts[action];
+    const label = button.querySelector<HTMLElement>("[data-shortcut]");
+    if (label) {
+      label.textContent = shortcutsCore.formatShortcut(binding, isMacPlatform);
+      label.hidden = !binding;
+    }
+    const aria = shortcutsCore.ariaKeyShortcuts(binding);
+    if (aria) button.setAttribute("aria-keyshortcuts", aria);
+    else button.removeAttribute("aria-keyshortcuts");
+  }
+  sessionMenuShortcutEditor?.setBindings(sessionMenuShortcuts);
+}
+
+function saveBrowserSessionMenuShortcuts(next: SessionMenuShortcutMap): boolean {
+  const overrides = shortcutsCore.overridesFromBindings(next, isMacPlatform);
+  try {
+    if (Object.keys(overrides).length > 0) localStorage.setItem(STORAGE_SESSION_MENU_SHORTCUTS, JSON.stringify(overrides));
+    else localStorage.removeItem(STORAGE_SESSION_MENU_SHORTCUTS);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 桌面端写入主进程偏好并广播，Web 页面写入当前浏览器；两条路径都立即刷新当前菜单。 */
+async function saveSessionMenuShortcuts(next: SessionMenuShortcutMap): Promise<ShortcutEditorResult> {
+  const validated = shortcutsCore.validateBindings(next);
+  if (!validated.ok) return { ok: false, error: validated.error };
+  const overrides: SessionMenuShortcutOverrides = shortcutsCore.overridesFromBindings(validated.bindings, isMacPlatform);
+  if (desktopBridge?.setSessionMenuShortcuts) {
+    const result = await desktopBridge.setSessionMenuShortcuts(validated.bindings);
+    if (!result.ok) return { ok: false, error: result.error || "保存快捷键失败" };
+    const saved = result.bindings || shortcutsCore.resolveBindings(overrides, isMacPlatform);
+    applySessionMenuShortcuts(saved);
+    return { ok: true, bindings: sessionMenuShortcuts, warning: result.warning };
+  }
+  const stored = saveBrowserSessionMenuShortcuts(validated.bindings);
+  applySessionMenuShortcuts(validated.bindings);
+  return stored
+    ? { ok: true, bindings: sessionMenuShortcuts }
+    : { ok: true, bindings: sessionMenuShortcuts, warning: "快捷键已立即生效，但当前浏览器无法持久保存，刷新后会恢复默认。" };
+}
+
+/** 快捷键只在对应菜单动作当前确实可执行时占用按键，避免覆盖终端控制字符。 */
+function canRunSessionMenuShortcut(action: SessionMenuAction, owner: TabRecord): boolean {
+  const hasSelection = owner.term.getSelection().length > 0;
+  if (action === "copy") return hasSelection;
+  if (action === "cut") return hasSelection && canWriteTerminal();
+  if (action === "paste") return canWriteTerminal();
+  return true;
 }
 
 /* ---------------------------------------------------------------- 会话内搜索 */
@@ -1965,6 +2371,7 @@ function initTerminalSelectionMenu(): void {
     ["select-all", $("termMenuSelectAll") as HTMLButtonElement],
     ["search", $("termMenuSearch") as HTMLButtonElement],
   ];
+  applySessionMenuShortcuts(sessionMenuShortcuts);
   // 鼠标点菜单不把焦点从终端 textarea 移走，选区高亮不闪、也不触发焦点上报
   menu.addEventListener("mousedown", (ev) => ev.preventDefault());
   for (const [action, button] of actions) {
@@ -1989,17 +2396,21 @@ function initTerminalSelectionMenu(): void {
   document.addEventListener("pointerdown", dismissOutside, true);
   document.addEventListener("mousedown", dismissOutside, true);
 
-  // Ctrl+F / Cmd+F：打开当前会话内搜索；有选中文本时直接以选中内容搜索。
+  // 会话右键菜单快捷键：按当前配置匹配，动作不可执行时放行终端原本的按键语义。
   document.addEventListener(
     "keydown",
     (ev) => {
-      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.shiftKey) return;
-      if (!(ev.ctrlKey || ev.metaKey) || ev.key.toLowerCase() !== "f") return;
+      if (ev.defaultPrevented || ev.isComposing || ev.repeat) return;
       const rec = activeTerminalForSearch();
       if (!rec) return;
+      const action = shortcutsCore.matchAction(sessionMenuShortcuts, ev);
+      if (!action) return;
       const target = ev.target;
-      if (target === rec.search.input) {
+      const searchInput = target === rec.search.input;
+      if (searchInput) {
+        if (action !== "search") return;
         ev.preventDefault();
+        ev.stopPropagation();
         rec.search.input.focus();
         rec.search.input.select();
         return;
@@ -2007,9 +2418,11 @@ function initTerminalSelectionMenu(): void {
       const xtermTextarea =
         target instanceof HTMLTextAreaElement && target.classList.contains("xterm-helper-textarea");
       if (!xtermTextarea && isEditableElement(target)) return;
+      if (!canRunSessionMenuShortcut(action, rec)) return;
       ev.preventDefault();
       ev.stopPropagation();
-      openTerminalSearch(rec);
+      hideSelectionMenu();
+      void runSelectionMenuAction(action, rec);
     },
     true,
   );
@@ -2395,6 +2808,10 @@ function createTab(s: SessionInfo): TabRecord {
   );
   saveButton.setAttribute("aria-pressed", "false");
   const mcpButton = mkButton("mcp", "MCP", "配置这个会话的 MCP 连接权限并复制连接配置");
+  if (s.params?.elevated === true) {
+    mcpButton.disabled = true;
+    mcpButton.title = "管理员终端不提供 MCP 接入";
+  }
   actions.append(reconnect, exportButton, saveButton, mcpButton);
 
   const body = document.createElement("div");
@@ -2694,9 +3111,10 @@ async function closeDialogAndWait(dialog: HTMLDialogElement): Promise<void> {
 function syncSheetKind(): void {
   $("serialFields").hidden = sheetKind !== "serial";
   $("shellFields").hidden = sheetKind !== "shell";
-  for (const btn of $("kindSwitch").querySelectorAll<HTMLButtonElement>("button")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.kind === sheetKind));
-  }
+  $("sheetElevatedField").hidden = sheetKind !== "shell" || !canUseElevatedShell();
+  $("sheetPortHint").hidden = sheetKind !== "serial";
+  if (sheetKind !== "serial") ($("sheetPort") as HTMLInputElement).hidden = true;
+  $("sheetPortRefresh").hidden = sheetKind !== "serial";
 }
 
 /** 只接受正的安全整数；解析与输入校验共用同一套规则 */
@@ -2730,11 +3148,11 @@ function syncBaudPreset(): void {
   syncEnhancedSelect(select);
 }
 
-/** 打开弹窗：create 用记忆的默认值，edit 用这条会话当前的参数回填；编辑会话使用顶层模态弹窗，不切走当前终端。 */
+/** 打开弹窗：create 用记忆的默认值，edit 用当前会话参数回填；两者都使用顶层模态弹窗，不切走当前终端。 */
 async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise<void> {
   const dialog = dialogEl();
   const editing = mode === "edit" && target ? target : null;
-  const wantModal = mode === "edit";
+  const wantModal = true;
 
   // 先收起可能打开的工作目录选择器，避免跨形态切换后残留在后台
   const picker = $("cwdPickerDialog") as HTMLDialogElement;
@@ -2745,7 +3163,7 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
     });
   }
 
-  // 会话设置以页面顶层模态弹窗显示；添加会话仍使用工作区窗口
+  // 添加与编辑都使用页面顶层模态弹窗，保持同一套弹出式窗口形态。
   const currentlyModal = dialog.classList.contains("sheet-modal");
   if (dialog.open && currentlyModal !== wantModal) await closeDialogAndWait(dialog);
   if (wantModal) detachDialogAsModal(dialog);
@@ -2753,6 +3171,9 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
 
   sheet = { mode, session: target ?? null };
   dialog.dataset.windowMode = mode;
+  const elevated = $("sheetElevated") as HTMLInputElement;
+  elevated.checked = editing?.kind === "shell" && editing.params?.elevated === true;
+  elevated.disabled = !canUseElevatedShell();
 
   $("sheetTitle").textContent = editing ? "会话设置" : "添加会话";
   $("sheetSub").textContent = editing
@@ -2765,9 +3186,6 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
     | "serial"
     | "shell";
   syncSheetKind();
-  for (const btn of $("kindSwitch").querySelectorAll<HTMLButtonElement>("button")) {
-    btn.disabled = Boolean(editing);
-  }
 
   ($("sheetName") as HTMLInputElement).value = editing?.name ?? "";
   const desiredPort =
@@ -2835,6 +3253,7 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
   }
   syncShellCustomFields();
   syncEnhancedSelect(shellSelect);
+  renderSessionTargetOptions();
 
   if (wantModal) {
     lastCustomSelectEscapeAt = 0;
@@ -2844,15 +3263,9 @@ async function openSheet(mode: "create" | "edit", target?: SessionInfo): Promise
     openWindowTab(dialog);
   }
   startPortPolling();
-  const portSelect = $("sheetPortSelect") as HTMLSelectElement;
-  const focusTarget =
-    editing?.kind === "serial"
-      ? (portSelectionMode as PortSelectionMode) === "manual"
-        ? portInput
-        : (customSelects.get(portSelect)?.trigger ?? portSelect)
-      : ($("sheetName") as HTMLInputElement);
+  const targetSelect = $("sheetTargetSelect") as HTMLSelectElement;
+  const focusTarget = customSelects.get(targetSelect)?.trigger ?? targetSelect;
   focusTarget.focus();
-  if (focusTarget instanceof HTMLInputElement) focusTarget.select();
 }
 
 /** 改名只发名字；改连接参数才带 path/baudRate 或 shell/cwd */
@@ -2860,6 +3273,8 @@ async function submitSheet(ev: Event): Promise<void> {
   ev.preventDefault();
   const submit = $("sheetSubmit") as HTMLButtonElement;
   const err = $("sheetErr");
+  const sheetSub = $("sheetSub");
+  const originalSheetSub = sheetSub.textContent ?? "";
   err.textContent = "";
   submit.disabled = true;
   try {
@@ -2920,6 +3335,10 @@ async function submitSheet(ev: Event): Promise<void> {
       const args = customMode ? parseShellArgs(argsRaw) : undefined;
       // 工作目录是完整文件系统路径：只有空字符串表示未填，非空值（含合法首尾空格）原样提交
       const cwd = ($("sheetCwd") as HTMLInputElement).value || "";
+      const elevated = canUseElevatedShell() && ($("sheetElevated") as HTMLInputElement).checked;
+      if (elevated && (!editing || editing.params?.elevated !== true)) {
+        sheetSub.textContent = "正在请求 Windows 管理员授权，请在 UAC 窗口中确认…";
+      }
       if (editing) {
         const body: Record<string, unknown> = {};
         if (name !== (editing.name ?? "")) body.name = name;
@@ -2935,6 +3354,7 @@ async function submitSheet(ev: Event): Promise<void> {
           body.args = [];
         }
         if (cwd !== (editing.params?.cwd ?? "")) body.cwd = cwd;
+        if (canUseElevatedShell() && elevated !== (editing.params?.elevated === true)) body.elevated = elevated;
         if (Object.keys(body).length === 0) return void dialogEl().close();
         await api(`/api/v1/sessions/${editing.id}`, { method: "PATCH", body: JSON.stringify(body) });
         await refreshSessions();
@@ -2948,6 +3368,7 @@ async function submitSheet(ev: Event): Promise<void> {
             ...(args && args.length > 0 ? { args } : {}),
             ...(cwd ? { cwd } : {}),
             ...(name ? { name } : {}),
+            ...(elevated ? { elevated: true } : {}),
           }),
         })) as SessionInfo;
         if (shell) localStorage.setItem(STORAGE_SHELL, shell);
@@ -2960,6 +3381,7 @@ async function submitSheet(ev: Event): Promise<void> {
     }
     dialogEl().close();
   } catch (e) {
+    sheetSub.textContent = originalSheetSub;
     err.textContent = (e as Error).message;
   } finally {
     submit.disabled = false;
@@ -2976,12 +3398,10 @@ function afterReconfigure(id: string, note: string): void {
     applyTabConnectionState(rec, updated.state);
     const title = rec.tab.querySelector(".term-title");
     if (title) title.textContent = tabTitleFor(updated);
+    rec.buttons.mcp.disabled = updated.params?.elevated === true;
+    rec.buttons.mcp.title = updated.params?.elevated === true ? "管理员终端不提供 MCP 接入" : "配置这个会话的 MCP 连接权限并复制连接配置";
     const row = Array.from(document.querySelectorAll<HTMLLIElement>("#sessionList li")).find((li) => li.dataset.id === id);
-    if (row) {
-      const label = row.querySelector<HTMLElement>(".session-label");
-      if (label) label.textContent = sessionRowTitleFor(updated);
-      row.title = `${tabTitleFor(updated)} · ${sessionStateLabel(updated.state, updated.kind)}`;
-    }
+    if (row) syncSessionRowText(row, updated);
     syncWindowTitle();
   }
   setBarStatus(rec, note, "ok", 5000);
@@ -3337,6 +3757,7 @@ interface CustomSelectController {
   select: HTMLSelectElement;
   wrap: HTMLDivElement;
   trigger: HTMLButtonElement;
+  iconEl: HTMLSpanElement;
   valueEl: HTMLSpanElement;
   menu: HTMLDivElement;
   menuId: string;
@@ -3356,6 +3777,16 @@ let lastCustomSelectEscapeAt = 0;
 /** 上层模态目录选择器刚因 Esc 触发 cancel 的时间戳；阻止同一次 Esc 继续关闭下层的会话设置弹窗 */
 let lastCwdModalCancelAt = 0;
 const customSelectConfigs = new Map<string, CustomSelectConfig>([
+  [
+    "sheetTargetSelect",
+    {
+      heading: "会话目标",
+      optionIcon: "",
+      actionValues: new Set([TARGET_SERIAL_MANUAL_VALUE, TARGET_SHELL_CUSTOM_VALUE]),
+      placeholder: "选择串口设备或本地终端",
+      minWidth: 260,
+    },
+  ],
   [
     "sheetPortSelect",
     {
@@ -3489,6 +3920,33 @@ const customSelectConfigs = new Map<string, CustomSelectConfig>([
 ]);
 let customSelectSeq = 0;
 
+function renderCustomSelectIcon(
+  icon: HTMLElement,
+  option: HTMLOptionElement | null | undefined,
+  config: CustomSelectConfig,
+): void {
+  icon.replaceChildren();
+  const iconUrl = option?.dataset.icon ?? "";
+  if (iconUrl.startsWith("data:image/")) {
+    const image = document.createElement("img");
+    image.src = iconUrl;
+    image.alt = "";
+    image.draggable = false;
+    icon.append(image);
+    icon.hidden = false;
+    return;
+  }
+  const semantic = option?.dataset.iconKind as keyof typeof CUSTOM_SELECT_ICONS | undefined;
+  const action = option ? config.actionValues.has(option.value) : false;
+  const markup = action ? CUSTOM_SELECT_ICONS.plus : semantic && CUSTOM_SELECT_ICONS[semantic] ? CUSTOM_SELECT_ICONS[semantic] : config.optionIcon;
+  if (markup) {
+    icon.innerHTML = markup;
+    icon.hidden = false;
+  } else {
+    icon.hidden = true;
+  }
+}
+
 function syncEnhancedSelect(select: HTMLSelectElement): void {
   const c = customSelects.get(select);
   if (!c) return;
@@ -3498,6 +3956,7 @@ function syncEnhancedSelect(select: HTMLSelectElement): void {
   if (disabled || select.hidden) closeCustomSelect(c);
   const chosen = select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
   const label = chosen?.textContent ?? c.config.placeholder;
+  renderCustomSelectIcon(c.iconEl, chosen, c.config);
   c.valueEl.textContent = label;
   c.trigger.title = label;
   rebuildCustomSelectMenu(c);
@@ -3547,15 +4006,12 @@ function rebuildCustomSelectMenu(c: CustomSelectController): void {
     el.setAttribute("aria-selected", String(selected));
     if (option.disabled) el.setAttribute("aria-disabled", "true");
 
-    // 前导图标只放业务含义（串口/终端/自定义动作）；当前值由行末对勾标记（见 .ui-select-option::after）
-    const iconMarkup = action ? CUSTOM_SELECT_ICONS.plus : c.config.optionIcon;
-    if (iconMarkup) {
-      const icon = document.createElement("span");
-      icon.className = "ui-select-option-icon";
-      icon.setAttribute("aria-hidden", "true");
-      icon.innerHTML = iconMarkup;
-      el.append(icon);
-    }
+    // 前导图标显示程序真实图标；无图标时回退到串口/终端语义图标或自定义动作图标。
+    const icon = document.createElement("span");
+    icon.className = "ui-select-option-icon";
+    icon.setAttribute("aria-hidden", "true");
+    renderCustomSelectIcon(icon, option, c.config);
+    if (!icon.hidden) el.append(icon);
 
     const text = document.createElement("span");
     text.className = "ui-select-option-label";
@@ -3770,13 +4226,17 @@ function enhanceCustomSelect(select: HTMLSelectElement, config: CustomSelectConf
   trigger.setAttribute("aria-controls", menuId);
   const nativeLabel = select.getAttribute("aria-label");
   if (nativeLabel) trigger.setAttribute("aria-label", nativeLabel);
+  const iconEl = document.createElement("span");
+  iconEl.className = "ui-select-leading-icon";
+  iconEl.setAttribute("aria-hidden", "true");
+  iconEl.hidden = true;
   const valueEl = document.createElement("span");
   valueEl.className = "ui-select-value";
   const chevrons = document.createElement("span");
   chevrons.className = "ui-select-chevrons";
   chevrons.setAttribute("aria-hidden", "true");
   chevrons.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-  trigger.append(valueEl, chevrons);
+  trigger.append(iconEl, valueEl, chevrons);
 
   const menu = document.createElement("div");
   menu.className = "ui-select-menu";
@@ -3790,6 +4250,7 @@ function enhanceCustomSelect(select: HTMLSelectElement, config: CustomSelectConf
     select,
     wrap,
     trigger,
+    iconEl,
     valueEl,
     menu,
     menuId,
@@ -4285,6 +4746,7 @@ if (desktopBridge) {
     persistFontStorage(fonts.ui, fonts.term);
     applyFontSettings(fonts.ui, fonts.term);
   });
+  desktopBridge.onSessionMenuShortcutsChanged?.((bindings) => applySessionMenuShortcuts(bindings));
   desktopBridge.onOpenPath?.((target) => enqueueOpenPathTarget(target));
   const retryBtn = $("desktopRetryBtn") as HTMLButtonElement;
   const manageBtn = $("desktopManageBtn") as HTMLButtonElement;
@@ -4305,11 +4767,13 @@ if (desktopBridge) {
     try {
       const boot = await desktopBridge.getBootstrap();
       desktopAppVersion = boot.version;
+      desktopPlatform = boot.platform;
       desktopProfileKind = boot.profile.kind;
       if (boot.fonts) {
         persistFontStorage(boot.fonts.ui, boot.fonts.term);
         applyFontSettings(boot.fonts.ui, boot.fonts.term);
       }
+      if (boot.sessionMenuShortcuts) applySessionMenuShortcuts(boot.sessionMenuShortcuts);
       enableInlineConnections();
       await login(boot.token, false);
       $("loginErr").textContent = "";
@@ -4422,13 +4886,7 @@ document.querySelector("aside")?.addEventListener("scroll", updateAsideFades, { 
 window.addEventListener("resize", updateAsideFades);
 
 $("sessionForm").addEventListener("submit", (ev) => void submitSheet(ev));
-for (const btn of $("kindSwitch").querySelectorAll<HTMLButtonElement>("button")) {
-  btn.onclick = () => {
-    if (btn.disabled) return;
-    sheetKind = btn.dataset.kind === "shell" ? "shell" : "serial";
-    syncSheetKind();
-  };
-}
+$("sheetTargetSelect").addEventListener("change", (ev) => applySessionTargetSelection((ev.currentTarget as HTMLSelectElement).value));
 for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-close]")) {
   btn.onclick = () => btn.closest("dialog")?.close();
 }
@@ -4451,6 +4909,7 @@ portSelect.addEventListener("change", () => {
 const shellSelectEl = $("sheetShell") as HTMLSelectElement;
 shellSelectEl.addEventListener("change", () => {
   syncShellCustomFields();
+  syncEnhancedSelect($("sheetTargetSelect") as HTMLSelectElement);
   if (shellSelectEl.value === SHELL_CUSTOM_VALUE) {
     const input = $("sheetShellCustom") as HTMLInputElement;
     if (!input.value.trim()) {
@@ -4538,6 +4997,16 @@ async function openSystemSettingsInternal(): Promise<void> {
 function openSystemSettings(): void {
   void openSystemSettingsInternal();
 }
+function initSessionMenuShortcutSettings(): void {
+  const host = document.getElementById("settingsShortcutsHost");
+  if (!host || sessionMenuShortcutEditor) return;
+  sessionMenuShortcutEditor = shortcutsCore.mountShortcutEditor({
+    container: host,
+    isMac: isMacPlatform,
+    bindings: sessionMenuShortcuts,
+    onChange: saveSessionMenuShortcuts,
+  });
+}
 const statusTrigger = $("status");
 statusTrigger.addEventListener("click", openSystemSettings);
 statusTrigger.addEventListener("keydown", (ev) => {
@@ -4603,9 +5072,11 @@ sheetDialog.addEventListener("close", () => {
 
 applyTheme(currentTheme());
 applyFontSettings(uiFontSetting, termFontSetting);
+initSidebarLayout();
 initBaudOptions();
 initCustomSelects();
 initTerminalSelectionMenu();
+initSessionMenuShortcutSettings();
 initSessionDragSorting();
 initCwdPicker();
 initWindowTabs({

@@ -48,6 +48,7 @@ describe("终端会话", () => {
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().state).toBe("running");
+    expect(created.json().shell).toMatchObject({ kind: "cmd" });
     const id = created.json().id;
 
     await new Promise((r) => setTimeout(r, 800));
@@ -91,6 +92,7 @@ describe("终端会话", () => {
     });
     expect(implicit.statusCode).toBe(201);
     expect(implicit.json().params.cwd).toBe(defaultCwd);
+    expect(implicit.json().shell).toMatchObject({ kind: "cmd" });
     expect(path.basename(implicit.json().params.cwd)).toBe("tmp_cli");
 
     const empty = await app.inject({

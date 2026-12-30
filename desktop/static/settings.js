@@ -1,6 +1,7 @@
 (() => {
   "use strict";
   const api = window.cliServerPreferences;
+  const shortcutsCore = window.CliServerSessionShortcuts;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const theme = params.get("theme") === "light" ? "light" : "dark";
@@ -46,6 +47,7 @@
     "fangsong",
   ]);
   let fonts = { ui: "", term: "" };
+  let shortcutEditor = null;
 
   function normalizeFontInput(value) {
     if (typeof value !== "string") return "";
@@ -176,6 +178,30 @@
       fonts = previous;
       input.value = previous[kind];
       if (kind === "ui") applyUiFont(previous.ui);
+    }
+  }
+
+  function renderSessionShortcuts(bindings) {
+    const host = $("sessionShortcutsHost");
+    if (!host) return;
+    if (!shortcutsCore) {
+      showError("快捷键设置组件未加载，请重新打开设置窗口");
+      return;
+    }
+    if (!shortcutEditor) {
+      shortcutEditor = shortcutsCore.mountShortcutEditor({
+        container: host,
+        isMac: /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent),
+        bindings: bindings || {},
+        onChange: async (next) => {
+          if (!api || typeof api.setSessionMenuShortcuts !== "function") {
+            return { ok: false, error: "当前环境不支持在设置窗口修改快捷键" };
+          }
+          return api.setSessionMenuShortcuts(next);
+        },
+      });
+    } else {
+      shortcutEditor.setBindings(bindings || {});
     }
   }
 
@@ -585,7 +611,9 @@
       if (uiFontInput) uiFontInput.value = fonts.ui;
       if (termFontInput) termFontInput.value = fonts.term;
       applyUiFont(fonts.ui);
+      renderSessionShortcuts(model && model.shortcuts && model.shortcuts.bindings);
       renderModel();
+      document.querySelector(".settings-main")?.focus({ preventScroll: true });
       setSaveState("");
       if (params.get("section") === "about") {
         window.requestAnimationFrame(() => scrollToSettingsSection("section-about"));

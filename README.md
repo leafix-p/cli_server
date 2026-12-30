@@ -181,6 +181,12 @@ scripts/      内嵌 API 与 MCP 冒烟工具
 
 后续若直接复制、改写或封装第三方源码，请保留原版权与许可证全文，并在上表更新为「基于 / 改编自」关系。
 
+## 反馈
+
+终端、调试串口转发工具，实现人和 AI 操作同一设备，防止一方占用导致另一方不可读写。
+
+遇到问题请反馈邮箱：[leafix_p@126.com](mailto:leafix_p@126.com)
+
 ## 贡献
 
 欢迎通过 [Issues](https://github.com/leafix-p/cli_server/issues) 反馈问题，或提交 Pull Request 改进功能与文档。提交前请运行 `npm run typecheck` 与 `npm test`（涉及桌面端时再运行 `npm run desktop:test`）。
